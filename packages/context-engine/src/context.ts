@@ -248,13 +248,17 @@ export function withFileRecoveries(messages: StoredMessage[], recoveries: readon
   return out;
 }
 
+/** 估算单条消息的基础 token（不含工具说明书），供 fitHardBudget 增量扣减使用，避免 O(N²) 重算。 */
+function estimateMessageTokens(m: ChatMessage) {
+  let n = 4 + estimateTokens(m.content ?? "") + estimateTokens(m.reasoning ?? "");
+  for (const c of m.toolCalls ?? []) n += estimateTokens(c.name) + estimateTokens(c.arguments);
+  return n;
+}
+
 /** 估算这次请求的输入 token：消息 + 工具说明书。只是估算，用来判断要不要压缩 */
 export function estimateRequest(msgs: ChatMessage[], tools?: ToolSpec[]) {
   let n = tools?.length ? estimateTokens(JSON.stringify(tools)) : 0;
-  for (const m of msgs) {
-    n += 4 + estimateTokens(m.content ?? "") + estimateTokens(m.reasoning ?? "");
-    for (const c of m.toolCalls ?? []) n += estimateTokens(c.name) + estimateTokens(c.arguments);
-  }
+  for (const m of msgs) n += estimateMessageTokens(m);
   return n;
 }
 
@@ -329,56 +333,110 @@ function workingState(messages: StoredMessage[], inputId?: string) {
 
 /**
  * 最终发送前硬预算护栏：
- * 当压缩、tight 模式以及撤掉附加卡片/环境快照后，估算输入仍超过 hardLimit（例如第 0 步超长用户输入或单步大量内联输出）时，
- * 逐级收缩历史工具正文、旧参数与旧消息，始终保持 system 和 assistant/tool 协议完整配对。
+ * 当压缩、tight 模式以及撤掉附加卡片/环境快照后，估算输入仍超过 hardLimit（例如第 0 步超长用户输入、
+ * 单轮大量工具调用或超长历史）时，逐级收缩并增量更新 token 计数（O(N) 复杂度）：
+ *   1. 按从旧到新收缩 tool 结果正文（600 → 200）；
+ *   2. 清理 assistant 思考与超长工具参数，收缩较长非系统消息（末尾 user 留给第 3 级按密度处理）；
+ *   3. 按消息实际字符/token 密度收敛裁短超长 user 消息，保住头尾；
+ *   4. 若仍超限（例如几十上百条历史消息累计超出小窗口），按完整协议块从最早消息起安全丢弃，
+ *      始终保留 system、首条 user 锚点与最近协议块，确保 assistant/tool 配对完整。
  */
 export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined, hardLimit: number, scale = 1): ChatMessage[] {
-  if (calibratedRequestTokens(msgs, tools, scale) <= hardLimit) return msgs;
+  const factor = Number.isFinite(scale) ? Math.max(1, scale) : 1;
+  let rawTokens = estimateRequest(msgs, tools);
+  if (Math.ceil(rawTokens * factor) <= hardLimit) return msgs;
   const copy = msgs.map((m) => ({
     ...m,
     toolCalls: m.toolCalls?.map((call) => ({ ...call })),
   }));
-  const fits = () => calibratedRequestTokens(copy, tools, scale) <= hardLimit;
+  const fits = () => Math.ceil(rawTokens * factor) <= hardLimit;
+  const mutateMsg = (index: number, fn: (m: ChatMessage) => void) => {
+    const before = estimateMessageTokens(copy[index]);
+    fn(copy[index]);
+    rawTokens += estimateMessageTokens(copy[index]) - before;
+  };
 
   // 1. 先按从旧到新收缩 tool 结果正文（不删消息，保持 tool_call/tool 配对）
   for (const limit of [600, 200]) {
     for (let i = 1; i < copy.length && !fits(); i++) {
       if (copy[i].role === "tool" && copy[i].content.length > limit) {
-        copy[i].content = clip(copy[i].content, limit);
+        mutateMsg(i, (m) => { m.content = clip(m.content, limit); });
       }
     }
     if (fits()) return copy;
   }
 
-  // 2. 去掉较早 assistant 的思考与超长工具参数，并收缩较早的非系统消息
-  for (let i = 1; i < copy.length - 1 && !fits(); i++) {
-    const m = copy[i];
-    if (m.role === "assistant") {
-      m.reasoning = undefined;
-      m.raw = undefined;
-      if (m.toolCalls?.length) {
-        m.toolCalls = m.toolCalls.map((call) => (call.arguments.length > 300 ? { ...call, arguments: omitArgs(call.arguments) } : call));
+  // 2. 去掉 assistant 的思考与超长工具参数，并收缩较长的非系统消息（末尾 user 留给第 3 级按密度精细裁剪）
+  for (let i = 1; i < copy.length && !fits(); i++) {
+    const isLastUser = i === copy.length - 1 && copy[i].role === "user";
+    if (isLastUser) continue;
+    mutateMsg(i, (m) => {
+      if (m.role === "assistant") {
+        m.reasoning = undefined;
+        m.raw = undefined;
+        if (m.toolCalls?.length) {
+          m.toolCalls = m.toolCalls.map((call) => (call.arguments.length > 300 ? { ...call, arguments: omitArgs(call.arguments) } : call));
+        }
       }
-    }
-    if (m.content.length > 400) m.content = clip(m.content, 400);
+      if (m.content.length > 400) m.content = clip(m.content, 400);
+    });
   }
   if (fits()) return copy;
 
   // 3. 极端兜底（例如单条超长用户输入本身就超出整个窗口）：按该消息实际字/token 密度计算裁剪量，
   // 避免纯英文/代码/日志（约 4 字 = 1 token）只裁掉 excessTokens * 1.25 字符后仍远超 hardLimit。
-  const factor = Number.isFinite(scale) ? Math.max(1, scale) : 1;
   for (let i = copy.length - 1; i >= 1 && !fits(); i--) {
     if (copy[i].role !== "user" || copy[i].content.length <= 400) continue;
     for (let round = 0; round < 4 && !fits() && copy[i].content.length > 400; round++) {
-      const excessTokens = calibratedRequestTokens(copy, tools, scale) - hardLimit;
+      const excessTokens = Math.ceil(rawTokens * factor) - hardLimit;
       const msgTokens = Math.max(1, estimateTokens(copy[i].content) * factor);
       const charsPerToken = Math.max(1, copy[i].content.length / msgTokens);
       const trimChars = Math.max(1, Math.ceil(excessTokens * charsPerToken * 1.15));
       const targetChars = Math.max(400, copy[i].content.length - trimChars);
       const clipped = clip(copy[i].content, targetChars);
       if (clipped.length >= copy[i].content.length) break;
-      copy[i].content = clipped;
+      mutateMsg(i, (m) => { m.content = clipped; });
     }
+  }
+  if (fits()) return copy;
+
+  // 4. 终极兜底（多轮/大量工具累计仍超硬上限）：把非系统消息切分为不可拆分的协议块（assistant+紧随其后的 tool 为一块），
+  // 保住 system、首条 user 锚点与最新协议块，从最早的中间块开始整块丢弃，绝不拆坏 tool_call/tool 配对。
+  const blocks: { msgs: ChatMessage[]; tokens: number }[] = [];
+  for (let i = 1; i < copy.length; ) {
+    const start = i;
+    const m = copy[i++];
+    if (m.role === "assistant" && m.toolCalls?.length) {
+      while (i < copy.length && copy[i].role === "tool") i++;
+    }
+    const slice = copy.slice(start, i);
+    blocks.push({ msgs: slice, tokens: slice.reduce((sum, item) => sum + estimateMessageTokens(item), 0) });
+  }
+  if (blocks.length > 1) {
+    // 保留第 0 块（若是 user 则作为对话锚点）与最后 1 块，优先从第 1 块开始向后丢弃旧协议块
+    const keepHead = blocks[0].msgs[0].role === "user" ? 1 : 0;
+    let dropIdx = keepHead;
+    while (!fits() && dropIdx < blocks.length - 1) {
+      rawTokens -= blocks[dropIdx].tokens;
+      dropIdx++;
+    }
+    const keptBlocks = [...blocks.slice(0, keepHead), ...blocks.slice(dropIdx)];
+    const rebuilt: ChatMessage[] = [copy[0], ...keptBlocks.flatMap((b) => b.msgs)];
+    // 若仅剩锚点+最后一块仍略超，再将剩余 tool 正文与参数压到最小合法形式
+    if (!fits()) {
+      for (let i = 1; i < rebuilt.length && Math.ceil(rawTokens * factor) > hardLimit; i++) {
+        const before = estimateMessageTokens(rebuilt[i]);
+        const m = rebuilt[i];
+        if (m.role === "tool" && m.content.length > 80) m.content = clip(m.content, 80);
+        else if (m.role === "assistant" && m.toolCalls?.length) {
+          m.toolCalls = m.toolCalls.map((call) => (call.arguments.length > 80 ? { ...call, arguments: omitArgs(call.arguments, 0) } : call));
+        } else if (m.content.length > 200) {
+          m.content = clip(m.content, 200);
+        }
+        rawTokens += estimateMessageTokens(m) - before;
+      }
+    }
+    return rebuilt;
   }
   return copy;
 }
@@ -392,15 +450,17 @@ function formatToolResultPointer(m: StoredMessage, ref = m.toolResult!) {
   return `${toolStatus(m) === "ok" ? "已完成" : STATUS_LABEL[toolStatus(m)]} ${ref.name}，结果存储在 ${m.id}（约 ${totalChars} 字，用 read_tool_result 回读）。${fieldsText}${ref.preview ? `\n${ref.preview}` : ""}`;
 }
 
-/** 第 1 层：瘦身。只改发给模型的副本，不改数据库里的消息 */
-function slim(messages: StoredMessage[], tight = false): ChatMessage[] {
+/** 第 1 层：瘦身。只改发给模型的副本，不改数据库里的消息；forceOld 用于按旧轮口径估算跨轮摘要净省。 */
+function slim(messages: StoredMessage[], tight = false, forceOld = false): ChatMessage[] {
   // 当前轮 = 最后一条用户真正发的消息之后（自动反馈、补充想法、/任务要求指令都不算新的一轮）
-  let turnStart = 0;
-  for (let i = messages.length - 1; i >= 0; i--)
-    if (isRealUser(messages[i])) {
-      turnStart = i;
-      break;
-    }
+  let turnStart = forceOld ? messages.length : 0;
+  if (!forceOld) {
+    for (let i = messages.length - 1; i >= 0; i--)
+      if (isRealUser(messages[i])) {
+        turnStart = i;
+        break;
+      }
+  }
   // 正常模式下当前轮的工具结果保持“只追加、不回头修改”以保护服务端 Prompt Cache；
   // 只有触发紧急 tight 模式时，才仅保留最近 RECENT_TOOLS 条并裁剪更早的非卸载结果。
   const recent = tight
@@ -439,24 +499,38 @@ function slim(messages: StoredMessage[], tight = false): ChatMessage[] {
   });
 }
 
-/** 保留开头 70% 和结尾 30%，中间说明省略了多少；【A.ai 自动检查】提示一定保留 */
+/** 尾部自动检查提示的最大保留长度，避免工具正文里偶然包含字面量标记时整段绕过裁剪。 */
+const MAX_CLIP_HINT_CHARS = 800;
+
+/** 保留开头 70% 和结尾 30%，中间说明省略了多少；系统追加在末尾的【A.ai 自动检查】提示原样保留 */
 function clip(s: string, limit: number) {
   if (s.length <= limit) return s;
-  const tag = s.indexOf(FEEDBACK_TAG);
-  const body = tag >= 0 ? s.slice(0, tag) : s;
-  const hint = tag >= 0 ? s.slice(tag) : "";
+  const marker = `\n\n${FEEDBACK_TAG}`;
+  const idx = s.lastIndexOf(marker);
+  const hasTrailingHint = idx >= 0 && s.length - (idx + 2) <= MAX_CLIP_HINT_CHARS;
+  const body = hasTrailingHint ? s.slice(0, idx) : s;
+  const hint = hasTrailingHint ? s.slice(idx + 2) : "";
   if (body.length <= limit) return s;
   const head = Math.floor(limit * 0.7);
   const tail = limit - head;
-  return `${body.slice(0, head)}\n…【上下文压缩：此处省略 ${body.length - limit} 字，需要时请重新获取】…\n${body.slice(-tail)}${hint ? "\n\n" + hint : ""}`;
+  const notice = `\n…【上下文压缩：此处省略 ${body.length - limit} 字，需要时请重新获取】…\n`;
+  // 当正文仅比 limit 多出寥寥数十字时，避免省略提示语把结果反向拉长
+  const clippedBody = head + tail + notice.length < body.length
+    ? `${body.slice(0, head)}${notice}${body.slice(-tail)}`
+    : `${body.slice(0, Math.max(1, head))}…${tail > 1 ? body.slice(-(tail - 1)) : ""}`;
+  return hint ? `${clippedBody}\n\n${hint}` : clippedBody;
 }
 
-/** 超长参数换成一个仍然合法的 JSON（有的 API 会校验历史里的 arguments） */
-function omitArgs(args: string) {
-  return JSON.stringify({
-    _omitted: `参数共 ${args.length} 字，已在上下文中省略`,
-    preview: args.slice(0, 300)
-  });
+/** 超长参数换成一个仍然合法且严格更短的 JSON（有的 API 会校验历史里的 arguments） */
+function omitArgs(args: string, previewChars = 300) {
+  const note = `参数共 ${args.length} 字，已在上下文中省略`;
+  for (const size of [previewChars, 120, 0]) {
+    const candidate = size > 0
+      ? JSON.stringify({ _omitted: note, preview: args.slice(0, size) })
+      : JSON.stringify({ _omitted: note });
+    if (candidate.length < args.length) return candidate;
+  }
+  return args;
 }
 
 /**
@@ -481,10 +555,12 @@ export function planCompact(messages: StoredMessage[], opts: { allowIntraTurn?: 
     if (turnUserIndex < 0) return null;
     const part = messages.slice(from, keepIndex).filter((m) => m.feedback?.kind !== "compact");
     if (!part.length) return null;
-    // 单轮内压缩会保留一份有界的用户锚点，估算净省下的 token 时扣除新锚点、加回被替换的旧锚点，
-    // 避免省下的空间不如多调一次摘要模型花的多。
+    // 单轮内压缩会保留一份有界的用户锚点，估算净省下的 token 时扣除新锚点、加回被替换的旧锚点；
+    // 跨轮切分（keepIndex 是新的一轮真实用户）时，part 在发送前本来就按旧轮裁剪过，需按相同旧轮口径估算，
+    // 避免虚报净省触发必败的摘要调用。
     const newAnchor = turnUserIndex < keepIndex ? estimateRequest([anchorUser(messages[turnUserIndex])]) : 0;
-    const tokens = estimateRequest(slim(part)) + oldAnchor - newAnchor;
+    const crossTurn = isRealUser(messages[keepIndex]);
+    const tokens = estimateRequest(slim(part, false, crossTurn)) + oldAnchor - newAnchor;
     if (tokens < MIN_COMPACT_TOKENS) return null;
     return {
       previous: c?.message.content ?? "",
@@ -619,7 +695,7 @@ export async function summarize(
       signal?.throwIfAborted();
       totalUsage = mergeUsage(totalUsage, usage ?? estimateUsage(messages.map((m) => m.content).join("\n"), text));
       counted = true;
-      const cleaned = text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+      const cleaned = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
       const summary = validateSummary(cleaned, plan.sources);
       return { summary, usage: totalUsage };
     } catch (error) {
@@ -627,7 +703,7 @@ export async function summarize(
       if (!counted && text) totalUsage = mergeUsage(totalUsage, usage ?? estimateUsage(messages.map((m) => m.content).join("\n"), text));
       lastError = error;
       const reason = error instanceof Error ? error.message : String(error);
-      retryFeedback = { reply: text.replace(/<think>[\s\S]*?<\/think>/g, "").trim(), reason };
+      retryFeedback = { reply: text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim(), reason };
     }
   }
   throw lastError;

@@ -94,6 +94,27 @@ function baseName(filePath: string) {
   return parts[parts.length - 1] || filePath;
 }
 
+/**
+ * 按路径/词边界检查命令或脚本是否真正提及了目标文件：
+ * 避免 "python scripts/data.py" 因后缀子串匹配而把未运行的 "a.py" 误判为已验证。
+ */
+function mentionsPath(text: string, candidate: string): boolean {
+  if (!text || !candidate) return false;
+  const normalized = text.replace(/\\/g, "/");
+  let from = 0;
+  while (from <= normalized.length - candidate.length) {
+    const idx = normalized.indexOf(candidate, from);
+    if (idx < 0) return false;
+    const prev = idx > 0 ? normalized[idx - 1] : "";
+    const next = idx + candidate.length < normalized.length ? normalized[idx + candidate.length] : "";
+    const leftOk = !prev || !/[A-Za-z0-9_.-]/.test(prev);
+    const rightOk = !next || !/[A-Za-z0-9_.-]/.test(next);
+    if (leftOk && rightOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
 function failureTarget(tool: string, args: Record<string, unknown>): string | undefined {
   const raw = args.path ?? args.file ?? args.url ?? args.command ?? args.pattern ?? args.query;
   return typeof raw === "string" && raw.trim() ? cleanLine(raw, 80) : undefined;
@@ -216,6 +237,10 @@ export function deriveWorkingState(
               if (items.length) {
                 planItems = items.slice(0, MAX_PLAN_ITEMS);
                 planSeq = i;
+              } else {
+                // todo_write 显式提交空数组表示清空当前待办列表，不能继续残留旧计划。
+                planItems = undefined;
+                planSeq = -1;
               }
             }
           } catch {
@@ -246,7 +271,7 @@ export function deriveWorkingState(
           const codeOrCmd = typeof args.code === "string" ? args.code : typeof args.command === "string" ? args.command : "";
           for (const track of filesMap.values()) {
             if (track.modifiedSeq < 0) continue;
-            if (codeOrCmd.includes(track.path) || codeOrCmd.includes(baseName(track.path))) {
+            if (mentionsPath(codeOrCmd, track.path) || mentionsPath(codeOrCmd, baseName(track.path))) {
               track.verified = true;
               track.verifiedSeq = i;
             }

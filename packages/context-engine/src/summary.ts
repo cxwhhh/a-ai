@@ -42,9 +42,21 @@ function quoteMatchesSource(source: StoredMessage, quote: string) {
   return false;
 }
 
+/** 从模型回复中提取 JSON 对象正文：兼容纯 JSON、前置说明 + ```json 围栏以及单行围栏。 */
+function extractJsonObject(text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed;
+  const fenced = /```(?:json)?[ \t]*(?:\r?\n)?([\s\S]*?)```/i.exec(trimmed);
+  if (fenced) return fenced[1].trim();
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start >= 0 && end > start) return trimmed.slice(start, end + 1);
+  return trimmed;
+}
+
 /** 原文引语和工具状态按保存的消息回检，再以固定 JSON 形状交给下一次模型请求。 */
 export function validateSummary(text: string, sources: ReadonlyMap<string, StoredMessage>) {
-  const state = object(JSON.parse(text.replace(/^\s*```(?:json)?\s*\r?\n([\s\S]*?)\r?\n?```\s*$/i, "$1")));
+  const state = object(JSON.parse(extractJsonObject(text)));
   function sourceOf(item: Record<string, unknown>) {
     const id = summaryText(item.sourceId);
     const source = sources.get(id);

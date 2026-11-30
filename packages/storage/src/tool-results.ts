@@ -159,28 +159,32 @@ export function readToolResult(
   const trimmedQuery = query?.trim();
   if (trimmedQuery) {
     const needle = trimmedQuery.toLowerCase();
-    const lines = message.content.split(/\r?\n/);
+    // 保留实际换行符长度（\r\n 为 2 字符，\n 为 1 字符），并按 Unicode 码点切片，
+    // 确保返回的 offset 与无 query 分页完全一致，且截断 Emoji/4 字节字符时绝不劈裂代理对。
+    const parts = message.content.split(/(\r?\n)/);
     const hits: { line: number; offset: number; text: string }[] = [];
     let pos = 0;
     let totalMatches = 0;
     let budget = limit;
     let nextOffset: number | null = null;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const lineLen = Array.from(line).length;
+    for (let i = 0, lineNo = 1; i < parts.length; i += 2, lineNo++) {
+      const line = parts[i];
+      const eol = parts[i + 1] ?? "";
+      const lineChars = Array.from(line);
+      const lineLen = lineChars.length;
       if (pos + lineLen > offset && line.toLowerCase().includes(needle)) {
         totalMatches++;
-        const snippet = line.length > 360 ? line.slice(0, 360) + "…" : line;
+        const snippetChars = lineLen > 360 ? [...lineChars.slice(0, 360), "…"] : lineChars;
         // 至少保证每页推进 1 条命中；若本页已有命中且剩余预算装不下整行，改由下一页从该行完整开始，
         // 避免把命中行拦腰截断（丢失行尾关键词）或让后续短行越序插队。
-        if (nextOffset === null && (hits.length === 0 || snippet.length <= budget)) {
-          hits.push({ line: i + 1, offset: pos, text: snippet.slice(0, Math.max(1, budget)) });
-          budget = Math.max(0, budget - snippet.length - 1);
+        if (nextOffset === null && (hits.length === 0 || snippetChars.length <= budget)) {
+          hits.push({ line: lineNo, offset: pos, text: snippetChars.slice(0, Math.max(1, budget)).join("") });
+          budget = Math.max(0, budget - snippetChars.length - 1);
         } else if (nextOffset === null) {
           nextOffset = pos;
         }
       }
-      pos += lineLen + 1;
+      pos += lineLen + eol.length;
     }
     return {
       resultId, status: toolStatus(message), tool: message.toolResult?.name,

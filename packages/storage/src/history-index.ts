@@ -44,9 +44,10 @@ function entities(text: string): string[] {
 
 /** 消息、段落和检索词在同一事务内更新。只提取索引所需字段，原始结果继续保留在 messages。 */
 export function indexHistoryMessage(d: DatabaseSync, sessionId: string, seq: number, message: StoredMessage) {
-  if (message.feedback && message.feedback.kind !== "note") return;
+  // 摘要/自动反馈与独立 /任务要求 指令都不是新的历史问答轮次，不能新建幽灵段落或污染已有轮次归属。
+  if ((message.feedback && message.feedback.kind !== "note") || message.taskRequirements !== undefined) return;
   const start = message.role === "user" && !message.feedback;
-  const text = (message.role === "tool" ? "" : message.taskRequirements === undefined ? message.content : "更新当前任务要求").slice(0, 1600);
+  const text = (message.role === "tool" ? "" : message.content).slice(0, 1600);
   if (start) {
     const topic = text.trim().split(/\r?\n/, 1)[0].slice(0, 140);
     d.prepare("INSERT INTO history_segments(input_id,session_id,start_seq,end_seq,topic) VALUES (?,?,?,?,?)")

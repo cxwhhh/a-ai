@@ -178,7 +178,7 @@ async function* executeTurn(opts: {
   const reservedOutput = outputReserve(contextWindow);
   const maxSteps = opts.maxSteps ?? DEFAULT_MAX_STEPS;
   const currentInputId = opts.execution?.inputId ??
-    session.messages[lastIndex(session.messages, (message) => message.role === "user" && !message.feedback)]?.id;
+    session.messages[lastIndex(session.messages, (message) => message.role === "user" && !message.feedback && message.taskRequirements === undefined)]?.id;
   const subagentOrigin = opts.execution ?? { runId: newId("run-"), inputId: newId("input-") };
   // 运行代码的工具都用不了时，反馈闭环没法要求“运行验证”，干脆关掉，免得逼模型去调不存在的工具
   const canRun = !disabled.run_python || !disabled.run_command;
@@ -619,13 +619,13 @@ async function* executeTurn(opts: {
     ReturnType<typeof buildContext> & { budgetMode: "normal" | "tight" | "hard-guard"; recalledCards: number }
   > {
     const measure = (msgs: ChatMessage[]) => calibratedRequestTokens(msgs, stepTools, inputScale);
-    const assemble = (base: ChatMessage[], includeSnapshot: boolean) => {
-      const withEnv = includeSnapshot ? withSnapshot(base) : base;
+    const assemble = (base: ChatMessage[], includeSnapshot: boolean, turnIdx: number | null) => {
+      const withEnv = includeSnapshot ? withSnapshot(base, turnIdx) : base;
       return hint ? [...withEnv, { role: "user" as const, content: hint }] : withEnv;
     };
 
-    const { context, activeHistory, tight } = yield* compactIfNeeded(step, stepTools, (msgs) => measure(assemble(msgs, true)));
-    let messages = assemble(context.messages, true);
+    const { context, activeHistory, tight } = yield* compactIfNeeded(step, stepTools, (msgs, turnIdx) => measure(assemble(msgs, true, turnIdx)));
+    let messages = assemble(context.messages, true, context.turnStart);
     const { retainedFrom, turnStart } = context;
     let recalledCards = 0;
 
@@ -676,16 +676,19 @@ async function* executeTurn(opts: {
 
     // 最终发送前硬预算护栏：撤掉历史卡片，必要时再切 tight、撤环境快照，最后由 fitHardBudget 保底
     const tightContext = tight ? context : buildContext(activeHistory, system, { tight: true, inputId: currentInputId, artifacts: session.artifacts });
-    let guarded = assemble(tightContext.messages, true);
-    if (measure(guarded) > hardLimit) guarded = assemble(tightContext.messages, false);
+    let guarded = assemble(tightContext.messages, true, tightContext.turnStart);
+    if (measure(guarded) > hardLimit) guarded = assemble(tightContext.messages, false, tightContext.turnStart);
     if (measure(guarded) > hardLimit) guarded = fitHardBudget(guarded, stepTools, hardLimit, inputScale);
     return { ...tightContext, messages: guarded, budgetMode: "hard-guard", recalledCards: 0 };
   }
 
-  /** 本轮的环境快照附在用户这一轮的消息末尾（发给模型的副本，不改数据库） */
-  function withSnapshot(messages: ChatMessage[]): ChatMessage[] {
+  /** 本轮的环境快照附在用户这一轮的真实消息末尾（优先用 buildContext 算出的 turnStart，避免误挂到 /任务要求 占位消息上） */
+  function withSnapshot(messages: ChatMessage[], turnStart: number | null): ChatMessage[] {
     if (!snapshot) return messages;
-    const i = lastIndex(messages, (m) => m.role === "user" && !m.content.startsWith(FEEDBACK_TAG) && !m.content.startsWith(NOTE_TAG));
+    const i = turnStart !== null && messages[turnStart]?.role === "user"
+      ? turnStart
+      : lastIndex(messages, (m) => m.role === "user" && !m.content.startsWith(FEEDBACK_TAG) && !m.content.startsWith(NOTE_TAG)
+        && m.content !== "用户已替换当前任务要求。" && m.content !== "用户已清除当前任务要求。");
     if (i < 0) return messages;
     const copy = [...messages];
     copy[i] = {
@@ -702,7 +705,7 @@ async function* executeTurn(opts: {
   async function* compactIfNeeded(
     step: number,
     stepTools: ToolSpec[] | undefined,
-    measureFull: (msgs: ChatMessage[]) => number,
+    measureFull: (msgs: ChatMessage[], turnStart: number | null) => number,
   ): AsyncGenerator<AgentEvent, { context: ReturnType<typeof buildContext>; activeHistory: StoredMessage[]; tight: boolean }> {
     let activeHistory = withFileRecoveries(session.messages, opts.recovery?.files ?? []);
     const inputId = currentInputId;
@@ -714,7 +717,7 @@ async function* executeTurn(opts: {
       ? [{ inTurn: false, allowIntraTurn: false }, { inTurn: true, allowIntraTurn: false }]
       : [{ inTurn: false, allowIntraTurn: true }];
     for (const { inTurn, allowIntraTurn } of attempts) {
-      const before = measureFull(context.messages);
+      const before = measureFull(context.messages, context.turnStart);
       if (before <= threshold) return { context, activeHistory, tight: false };
       const plan = inTurn ? planWorkingState(activeHistory, inputId) : planCompact(activeHistory, { allowIntraTurn });
       if (!plan || failedCompactKeepFrom.has(plan.keepFrom)) continue;
@@ -758,7 +761,7 @@ async function* executeTurn(opts: {
         };
         const nextHistory = [...activeHistory, m];
         const candidate = buildContext(nextHistory, system, { inputId, artifacts: session.artifacts });
-        m.compact!.tokensAfter = measureFull(candidate.messages);
+        m.compact!.tokensAfter = measureFull(candidate.messages, candidate.turnStart);
         if (m.compact!.tokensAfter >= before) throw new Error("摘要未缩小请求上下文");
         m.feedback!.summary += `（约 ${fmtK(before)} → ${fmtK(m.compact!.tokensAfter)} tokens）`;
         // 提交失败时继续使用上一份活动视图，避免这一步看到重启后无法恢复的摘要。
@@ -776,7 +779,7 @@ async function* executeTurn(opts: {
         console.warn("[context] 压缩失败：", e instanceof Error ? e.message : e);
       }
     }
-    if (measureFull(context.messages) > threshold) {
+    if (measureFull(context.messages, context.turnStart) > threshold) {
       return { context: buildContext(activeHistory, system, { tight: true, inputId, artifacts: session.artifacts }), activeHistory, tight: true };
     }
     return { context, activeHistory, tight: false };
