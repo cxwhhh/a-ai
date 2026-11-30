@@ -10,6 +10,7 @@ const INPUT_BYTES = 64 * 1024 * 1024;
 const OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 8_192;
 const reserved = new Set([".git", ".runs", ".task-home", ".npmrc", ".pypirc", ".git-credentials"]);
+const hasReservedSegment = (target: string) => target.replace(/\\/g, "/").split("/").some((part) => reserved.has(part.toLowerCase()));
 
 async function fileBytes(file: string, limit: number, signal?: AbortSignal) {
   const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -67,9 +68,11 @@ export async function scopedCommandWorkspace<T>(context: ToolContext, run: (dire
     const copy = async (requested: string, optional = false) => {
       if (++entries > MAX_FILES) throw new Error("项目副本条目过多，请缩小任务的 paths 范围");
       signal?.throwIfAborted();
-      if (isSensitivePath(requested) || requested.split("/").some((part) => reserved.has(part.toLowerCase()))) return;
+      if (isSensitivePath(requested) || hasReservedSegment(requested)) return;
       const item = readPath(requested);
       if (!item.inWorkspace) throw new Error("子任务的命令只接收会话工作区内的输入");
+      // 解析真实路径后再按规范分隔符二次拦截，防止 Windows 反斜杠（如 sub\.npmrc）或路径别名绕过黑名单。
+      if (isSensitivePath(item.full) || isSensitivePath(item.shown) || hasReservedSegment(item.shown)) return;
       if (added.has(item.shown)) return;
       added.add(item.shown);
       const info = await fs.lstat(item.full).catch((error: NodeJS.ErrnoException) => {

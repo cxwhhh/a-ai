@@ -86,7 +86,8 @@ function chatActive(row: Row) {
 }
 
 function read(row: Row): TaskRecord {
-  const { progress, evidence, messages, pendingMessages, unansweredMessages, interruptedFrom, fileWrites } = JSON.parse(String(row.snapshot)) as Checkpoint;
+  const { progress, evidence, messages, pendingMessages, unansweredMessages, interruptedFrom, fileWrite, fileWrites } = JSON.parse(String(row.snapshot)) as Checkpoint;
+  const recordedWrites = fileWrites?.length ? fileWrites : fileWrite ? [fileWrite] : undefined;
   const { dependencyIds, assignment, ...contract } = JSON.parse(String(row.contract)) as TaskContract & {
     dependencyIds?: string[]; assignment?: TaskAssignment;
   };
@@ -97,7 +98,7 @@ function read(row: Row): TaskRecord {
     role: row.role as SubagentRole, status: row.status as TaskStatus,
     chatActive: chatActive(row),
     contract, assignment, dependencyIds, limits: { idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS, ...JSON.parse(String(row.limits)) },
-    progress, evidence, messages, pendingMessages, interruptedFrom, writeAttempts: fileWrites?.map(({ path }) => path),
+    progress, evidence, messages, pendingMessages, interruptedFrom, writeAttempts: recordedWrites?.map(({ path }) => path),
     unansweredMessages: interruptedFrom ? unansweredMessages : undefined, result: row.result ? JSON.parse(String(row.result)) : undefined,
     createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
   };
@@ -130,23 +131,32 @@ export function settleInterrupted(owner: TaskOwner) {
   }
 }
 
-/** 旧记录没有执行模式，存在写调用时仍按可能已写入处理。 */
+/**
+ * 识别单文件微调任务：
+ * 1. 新记录以显式 assignment.mode === "revision" 为准；
+ * 2. 历史未记录 mode 时：显式带 revisionPath，或非 implementation（旧版不存在 implementation 与 writePaths）且消息中调用过 edit_file。
+ */
 export function isFileRevision(task: TaskRecord) {
-  return task.assignment?.mode === "revision" || (!task.assignment?.mode &&
-    !!task.messages?.some(({ toolCalls }) => toolCalls?.some(({ name }) => name === "edit_file")));
+  if (task.assignment?.mode) return task.assignment.mode === "revision";
+  if (task.assignment?.revisionPath) return true;
+  return task.role !== "implementation" && !task.contract.writePaths?.length &&
+    !!task.messages?.some(({ toolCalls }) => toolCalls?.some(({ name }) => name === "edit_file"));
 }
 
-/** 同一线程的后续聊天可改变目标，上游引用只跟随原契约的重试。 */
+/** 同一线程的后续聊天可改变目标，上游引用只跟随原契约的重试；同父节点同时存在续聊与重试时跳过续聊分支。 */
 export function latestTaskRetry(owner: TaskOwner, task: TaskRecord): TaskRecord {
   let latest = task;
-  const next = db().prepare(`SELECT t.* FROM subagent_tasks t WHERE ${owned} AND retry_of=?`);
-  for (let row = next.get(owner.sessionId, owner.userId, latest.id); row; row = next.get(owner.sessionId, owner.userId, latest.id)) {
-    const attempt = read(row);
-    // 未保存执行模式的旧记录用后续用户消息的 ID 区分续聊与重试。缺少历史时保留原分工。
-    const legacyRetry = !attempt.assignment && attempt.contract.task === latest.contract.task &&
-      attempt.messages?.length && !attempt.messages.some(({ id }) => id === `${attempt.id}:followup`);
-    if (attempt.assignment?.mode !== "retry" && !legacyRetry) break;
-    latest = attempt;
+  const next = db().prepare(`SELECT t.* FROM subagent_tasks t WHERE ${owned} AND retry_of=? ORDER BY created_at DESC, id DESC`);
+  while (true) {
+    const rows = next.all(owner.sessionId, owner.userId, latest.id);
+    const retryAttempt = rows.map(read).find((attempt) => {
+      // 未保存执行模式的旧记录用后续用户消息的 ID 区分续聊与重试。缺少历史时保留原分工。
+      const legacyRetry = !attempt.assignment && attempt.contract.task === latest.contract.task &&
+        attempt.messages?.length && !attempt.messages.some(({ id }) => id === `${attempt.id}:followup`);
+      return attempt.assignment?.mode === "retry" || Boolean(legacyRetry);
+    });
+    if (!retryAttempt) break;
+    latest = retryAttempt;
   }
   return latest;
 }
@@ -179,20 +189,40 @@ export function listRunningDelegations(owner: TaskOwner, runId: string) {
 
 export type RunningDelegation = ReturnType<typeof listRunningDelegations>[number];
 
-/** 线程列表只读每条分支最近的尝试。重新尝试前的对话仍归属于该分支。 */
+/** 线程列表按根任务（retry_of 为空的祖先）去重，每条逻辑线程只返回最新/活跃代表行，避免续聊与重试分叉后分裂并重复计费。 */
 export function listSubagentThreads(owner: TaskOwner, before?: string, currentOnly = false) {
   settleInterrupted(owner);
   const cursor = before ? lookup(owner, before) : undefined;
   if (before && !cursor) throw new SubagentRequestError("任务分页游标不存在", 404);
-  const rows = db().prepare(`SELECT t.id, t.status, t.chat_active, t.role, t.contract, t.created_at, t.updated_at,
-    json_extract(t.snapshot, '$.progress') AS progress
-    FROM subagent_tasks t WHERE ${owned}
-      AND NOT EXISTS (SELECT 1 FROM subagent_tasks next WHERE next.session_id=t.session_id AND next.retry_of=t.id)
-      ${currentOnly ? "AND t.status IN ('queued','running')" : ""}
-      ${cursor ? "AND (t.created_at, t.id) < (?, ?)" : ""}
-    ORDER BY t.created_at DESC, t.id DESC LIMIT 50`)
-    .all(owner.sessionId, owner.userId, ...(cursor ? [cursor.createdAt, cursor.id] : []));
-  const attempts = currentOnly ? undefined : threadAttempts(owner.sessionId, rows.map(({ id }) => String(id)));
+  const rows = db().prepare(`WITH RECURSIVE roots(id, root_id) AS (
+      SELECT t.id, t.id FROM subagent_tasks t
+      WHERE t.session_id = ? AND (
+        t.retry_of IS NULL OR NOT EXISTS (SELECT 1 FROM subagent_tasks p WHERE p.id = t.retry_of AND p.session_id = t.session_id)
+      )
+      UNION ALL
+      SELECT t.id, r.root_id FROM subagent_tasks t
+      JOIN roots r ON t.retry_of = r.id
+      WHERE t.session_id = ?
+    ),
+    ranked AS (
+      SELECT t.id, r.root_id, t.status, t.chat_active, t.role, t.contract, t.created_at, t.updated_at,
+        json_extract(t.snapshot, '$.progress') AS progress,
+        ROW_NUMBER() OVER (
+          PARTITION BY r.root_id
+          ORDER BY CASE WHEN t.status IN ('queued','running') THEN 0 ELSE 1 END, t.created_at DESC, t.id DESC
+        ) AS rn
+      FROM subagent_tasks t
+      JOIN roots r ON r.id = t.id
+      WHERE ${owned}
+    )
+    SELECT id, root_id, status, chat_active, role, contract, created_at, updated_at, progress
+    FROM ranked
+    WHERE rn = 1
+      ${currentOnly ? "AND status IN ('queued','running')" : ""}
+      ${cursor ? "AND (created_at, id) < (?, ?)" : ""}
+    ORDER BY created_at DESC, id DESC LIMIT 50`)
+    .all(owner.sessionId, owner.sessionId, owner.sessionId, owner.userId, ...(cursor ? [cursor.createdAt, cursor.id] : []));
+  const attempts = currentOnly ? undefined : threadAttemptsByRoot(owner.sessionId, rows.map(({ root_id }) => String(root_id)));
   const now = Date.now();
   return rows.map((row) => {
     const contract = JSON.parse(String(row.contract)) as TaskContract;
@@ -202,7 +232,7 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
       role: row.role as SubagentRole,
       status: row.status as TaskStatus, chatActive: chatActive(row), createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
       tokens: progress.inputTokens + progress.outputTokens, estimated: progress.estimated,
-      metrics: attempts && summarizeAttempts(attempts.get(String(row.id)) ?? [], now),
+      metrics: attempts && summarizeAttempts(attempts.get(String(row.root_id)) ?? [], now),
     };
   });
 }
@@ -213,24 +243,24 @@ export function subagentName({ name, purpose, task }: TaskContract) {
   return name || (purpose || task).split(/[。！？\n]/, 1)[0].trim().slice(0, 24) || "子任务";
 }
 
-/** 重试仍属于同一线程。按本页的最新尝试回溯，跨会话的旧记录不会参与统计。 */
-function threadAttempts(sessionId: string, ids: string[]) {
+/** 按逻辑线程的根任务向后汇总整棵尝试树（含重试与续聊分叉），单线程只统计一次，杜绝祖先节点重复计费。 */
+function threadAttemptsByRoot(sessionId: string, rootIds: string[]) {
   const groups = new Map<string, Row[]>();
-  if (!ids.length) return groups;
-  const rows = db().prepare(`WITH RECURSIVE history(thread, attempt) AS (
+  if (!rootIds.length) return groups;
+  const rows = db().prepare(`WITH RECURSIVE tree(root_id, attempt) AS (
     SELECT value, value FROM json_each(?)
     UNION
-    SELECT history.thread, t.retry_of FROM history
-      JOIN subagent_tasks t ON t.id=history.attempt AND t.session_id=? WHERE t.retry_of IS NOT NULL
+    SELECT tree.root_id, t.id FROM tree
+      JOIN subagent_tasks t ON t.retry_of = tree.attempt AND t.session_id = ?
   )
-  SELECT history.thread, t.id, t.status, t.created_at, t.updated_at, t.snapshot FROM history
-    JOIN subagent_tasks t ON t.id=history.attempt AND t.session_id=?`)
-    .all(JSON.stringify(ids), sessionId, sessionId);
+  SELECT tree.root_id, t.id, t.status, t.created_at, t.updated_at, t.snapshot FROM tree
+    JOIN subagent_tasks t ON t.id = tree.attempt AND t.session_id = ?`)
+    .all(JSON.stringify(rootIds), sessionId, sessionId);
   for (const row of rows) {
-    const thread = String(row.thread);
-    const group = groups.get(thread);
+    const root = String(row.root_id);
+    const group = groups.get(root);
     if (group) group.push(row);
-    else groups.set(thread, [row]);
+    else groups.set(root, [row]);
   }
   return groups;
 }

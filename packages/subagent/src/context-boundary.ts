@@ -3,7 +3,7 @@ import type { Session } from "../../protocol/src/lib/shared";
 import { estimateRequest } from "../../context-engine/src/context";
 import { estimateTokens } from "../../protocol/src/lib/tokens";
 import type { CapabilityScope } from "./capability-scope";
-import type { Evidence } from "./result-contract";
+import { unwrapJsonOutput, type Evidence } from "./result-contract";
 import { SubagentRequestError, type TaskContract } from "./task-contract";
 
 const EXCERPT_CHARS = 1_500;
@@ -143,11 +143,15 @@ export function planChildCompaction(messages: readonly ChatMessage[], prefixCoun
   if (groups.length < 4) return null;
   const keepFromGroup = groups.length - 2;
   const keepFrom = groups[keepFromGroup].start;
-  const part = messages.slice(prefixCount, keepFrom);
+  const rawPart = messages.slice(prefixCount, keepFrom);
+  // 控制面（用户运行中补充）与数据面分离：运行中收到的【用户直接补充】单独提取保留，防止被有损摘要遗漏。
+  const preservedGuidance = rawPart.filter((msg) => msg.role === "user" && msg.content.startsWith("【用户直接补充】"));
+  const part = rawPart.filter((msg) => !(msg.role === "user" && msg.content.startsWith("【用户直接补充】")));
   if (part.length < 3) return null;
   return {
     prefix: messages.slice(0, prefixCount),
     part,
+    preservedGuidance,
     tail: messages.slice(keepFrom),
   };
 }
@@ -167,7 +171,7 @@ function excerptContains(text: string | undefined, quote: string) {
 
 /** 回检子任务阶段工作态：只保留能在已保存证据原文中核对到的引文，过滤幻觉引用。 */
 export function validateChildCompaction(raw: string, excerpts: ReadonlyMap<string, string>) {
-  const cleaned = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "");
+  const cleaned = unwrapJsonOutput(raw);
   const parsed: unknown = JSON.parse(cleaned);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("子任务摘要必须是 JSON 对象");
   const obj = parsed as Record<string, unknown>;

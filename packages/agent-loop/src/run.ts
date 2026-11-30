@@ -1028,13 +1028,38 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
     const parsed = parseToolArgs(call.arguments);
     if (!parsed.ok) throw new Error(parsed.error);
     const args = parsed.args;
-    let releaseParentWrite: (() => void) | undefined;
-    if (ctx.subagents && WRITE_TOOLS.has(call.name) && typeof args.path === "string" && args.path.trim()) {
+    const parentWriteReleases: (() => void)[] = [];
+    if (ctx.subagents) {
+      // 主对话所有会修改、删除或移动工作区文件的工具都要登记占位，避免绕过 WRITE_TOOLS 删除子任务独占文件。
+      const targets: { raw: unknown; includeDescendants?: boolean }[] = [];
+      if (WRITE_TOOLS.has(call.name)) targets.push({ raw: args.path });
+      else if (call.name === "file_op") {
+        const action = typeof args.action === "string" ? args.action : "";
+        if (action === "delete") targets.push({ raw: args.path, includeDescendants: true });
+        else if (action === "move") targets.push({ raw: args.path, includeDescendants: true }, { raw: args.to, includeDescendants: true });
+        else if (action === "copy") targets.push({ raw: args.to, includeDescendants: true });
+      } else if (call.name === "archive") {
+        const action = typeof args.action === "string" ? args.action : "";
+        if (action === "extract" || action === "unzip") targets.push({ raw: args.to ?? args.dest ?? ".", includeDescendants: true });
+        else if (action === "zip" || action === "create") targets.push({ raw: args.to ?? args.output });
+      }
       try {
-        const target = resolvePath(ctx.workspace, args.path, "write");
-        if (target.inWorkspace) releaseParentWrite = ctx.subagents.trackParentWrite({ sessionId: ctx.sessionId, userId: ctx.userId }, target.shown);
+        for (const item of targets) {
+          if (typeof item.raw !== "string" || !item.raw.trim()) continue;
+          let target;
+          try { target = resolvePath(ctx.workspace, item.raw, "write"); }
+          catch { continue; }
+          if (target.inWorkspace) {
+            parentWriteReleases.push(ctx.subagents.trackParentWrite(
+              { sessionId: ctx.sessionId, userId: ctx.userId },
+              target.shown,
+              item.includeDescendants,
+            ));
+          }
+        }
       } catch (error) {
-        if (error instanceof Error && error.message.includes("独占")) throw error;
+        for (const release of parentWriteReleases) release();
+        throw error;
       }
     }
     const checkpoint = ctx.checkpointFileWrite;
@@ -1093,7 +1118,7 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
         },
       });
     } finally {
-      releaseParentWrite?.();
+      for (const release of parentWriteReleases) release();
     }
     result.content = r.content;
     result.artifactId = r.artifactId;

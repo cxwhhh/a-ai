@@ -422,13 +422,18 @@ test("implementation 普通续聊收敛为只读权限与只读提示词，不�
   await saveFixture(path.join(workspace, "app.ts"), "export const v = 1;\n");
   const realMode = sandbox.sandboxInfo;
   sandbox.sandboxInfo = () => ({ ...realMode(), mode: "docker" });
-  const restore = useTools([readText, writeFile, editFile, runPython, runCommand]);
+  const mockPython = { ...runPython, async run() { return { content: JSON.stringify({ exitCode: 0, timedOut: false, stdout: "ok" }) }; } };
+  const restore = useTools([readText, writeFile, editFile, mockPython, runCommand]);
   try {
     const initialProvider = { id: "impl-init", async *stream({ messages }) {
-      if (!messages.some(({ role }) => role === "tool")) {
+      const toolCount = messages.filter(({ role }) => role === "tool").length;
+      if (toolCount === 0) {
         yield call("write_file", { path: "app.ts", content: "export const v = 2;\n" });
         yield toolsDone;
-      } else { yield reply("已更新 app.ts"); yield done; }
+      } else if (toolCount === 1) {
+        yield call("run_python", { code: "print('ok')" });
+        yield toolsDone;
+      } else { yield reply("已更新 app.ts 并验证通过"); yield done; }
     } };
     // 省略 tools，验证原契约未显式传 tools 时，普通续聊依然会被收敛为只读工具。
     const first = await service.start(

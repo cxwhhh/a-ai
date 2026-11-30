@@ -54,6 +54,8 @@ export function capabilityScope(task: TaskContract, roleTools: readonly string[]
 }) {
   const { workspace, disabled, registry, revisionFile, readOnlyFollowup, priorTools } = options;
   const implementation = task.role === "implementation" && !readOnlyFollowup;
+  // 敏感文件隔离与执行降权正交：readOnlyFollowup 只收紧写入/命令能力，绝不能顺带放开 .env/密钥读取权限。
+  const blockSensitive = task.role === "implementation";
   if (!implementation && task.writePaths !== undefined) throw new SubagentRequestError("只有 implementation 可声明 writePaths", 403);
   const targets = new Map<string, string>();
   for (const requested of task.writePaths ?? []) {
@@ -107,7 +109,7 @@ export function capabilityScope(task: TaskContract, roleTools: readonly string[]
   function readPath(requested?: string) {
     const resolved = resolvePath(workspace, requested, "read");
     if (revisionFile && resolved.full !== revisionFile.full) throw new Error("只能读取所选微调文件");
-    if (implementation && isSensitivePath(resolved.full)) throw new Error("子任务不能读取敏感文件");
+    if (blockSensitive && isSensitivePath(resolved.full)) throw new Error("子任务不能读取敏感文件");
     if (roots && !targets.has(resolved.shown) && !roots.some((root) => {
       const relative = path.relative(root, resolved.full);
       return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
