@@ -1,0 +1,1750 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-preview-theme="light" data-nav-style="glass">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A.ai 设置界面 · Apple × Claude 精雕预览</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* Claude 温润纸感中性骨架 × Apple 三层通透表面 */
+    html[data-preview-theme="light"] {
+      --p-stage: #ebe8e1;
+      --p-shell: #f6f5f1;       /* Claude 暖润米白主画布 */
+      --p-nav: #ffffff;         /* Apple 同心圆角悬浮侧栏 */
+      --p-card: #ffffff;
+      --p-well: #efede7;        /* 温润控件凹槽 */
+      --p-fg: #1c1917;          /* 暖墨黑 */
+      --p-fg-2: #57534e;
+      --p-fg-3: #8c857b;
+      --p-edge: rgba(28, 25, 23, 0.068);
+      --p-edge-strong: rgba(28, 25, 23, 0.12);
+      --p-hover: rgba(28, 25, 23, 0.036);
+      --p-shadow-modal: 0 28px 72px -18px rgba(28, 25, 23, 0.16), 0 0 0 1px rgba(28, 25, 23, 0.075);
+      --p-shadow-nav: 0 2px 10px -4px rgba(28, 25, 23, 0.06), 0 0 0 1px rgba(28, 25, 23, 0.055);
+      --p-shadow-card: 0 1px 2px rgba(28, 25, 23, 0.03), 0 4px 14px -8px rgba(28, 25, 23, 0.06);
+      --p-shadow-pill: 0 1px 3px rgba(28, 25, 23, 0.09), 0 0 0 0.5px rgba(28, 25, 23, 0.06);
+      --p-tip-bg: rgba(255, 254, 251, 0.92);
+      --p-empty-cell: rgba(28, 25, 23, 0.06);
+      --p-code-bg: #f3f1eb;
+      --p-kbd-bg: #ffffff;
+      --p-kbd-shadow: 0 1px 0 rgba(28, 25, 23, 0.14);
+      --p-header-scrolled: rgba(246, 245, 241, 0.82);
+      --p-header-shadow: 0 8px 20px -14px rgba(28, 25, 23, 0.16);
+      --p-warn: #b45309;
+      --p-warn-bg: rgba(217, 119, 6, 0.1);
+    }
+    html[data-preview-theme="dark"] {
+      --p-stage: #0a0908;
+      --p-shell: #141312;       /* 温润暖炭黑 */
+      --p-nav: #1b1a18;         /* 悬浮深炭侧栏 */
+      --p-card: #1d1c1a;
+      --p-well: #272522;
+      --p-fg: #f4f2ee;
+      --p-fg-2: #a8a29e;
+      --p-fg-3: #78716c;
+      --p-edge: rgba(255, 250, 240, 0.075);
+      --p-edge-strong: rgba(255, 250, 240, 0.14);
+      --p-hover: rgba(255, 250, 240, 0.048);
+      --p-shadow-modal: 0 32px 86px -14px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(255, 250, 240, 0.09);
+      --p-shadow-nav: 0 4px 18px -6px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 250, 240, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      --p-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      --p-shadow-pill: 0 2px 6px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      --p-tip-bg: rgba(31, 29, 27, 0.94);
+      --p-empty-cell: rgba(255, 250, 240, 0.07);
+      --p-code-bg: #151412;
+      --p-kbd-bg: #2a2825;
+      --p-kbd-shadow: 0 1px 0 rgba(0, 0, 0, 0.65);
+      --p-header-scrolled: rgba(20, 19, 18, 0.84);
+      --p-header-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.65);
+      --p-warn: #fbbf24;
+      --p-warn-bg: rgba(251, 191, 36, 0.13);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%;
+      background: var(--p-stage);
+      color: var(--p-fg);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.3s ease, color 0.25s ease;
+    }
+    .mono { font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .tnum { font-variant-numeric: tabular-nums; }
+    * { scrollbar-width: thin; scrollbar-color: var(--p-edge) transparent; }
+
+    .stage {
+      min-height: 100%;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 16px; gap: 12px;
+      background-image:
+        radial-gradient(620px circle at 12% 10%, rgba(217, 119, 87, 0.08), transparent 58%),
+        radial-gradient(580px circle at 88% 85%, rgba(110, 86, 207, 0.08), transparent 60%),
+        radial-gradient(460px circle at 82% 14%, rgba(14, 165, 233, 0.06), transparent 55%);
+    }
+    .preview-toolbar {
+      width: min(1060px, 100%);
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      font-size: 12px; color: var(--p-fg-2);
+    }
+
+    /* Apple 同心圆角主壳：外圆角 24px，内留白 10px，悬浮侧栏圆角 14px (24 - 10 = 14) */
+    .settings-shell {
+      width: min(1060px, 100%);
+      height: min(730px, calc(100vh - 82px));
+      min-height: 560px;
+      display: flex;
+      padding: 10px;
+      gap: 6px;
+      border-radius: 24px;
+      overflow: hidden;
+      background: var(--p-shell);
+      box-shadow: var(--p-shadow-modal);
+      transition: background 0.3s ease, box-shadow 0.3s ease;
+    }
+
+    /* ================= Apple 悬浮圆角左侧栏（无横线割裂、直接排列 9 项） ================= */
+    .nav-rail {
+      width: 222px;
+      flex: none;
+      display: flex; flex-direction: column;
+      background: var(--p-nav);
+      border-radius: 15px;
+      box-shadow: var(--p-shadow-nav);
+      min-height: 0;
+      overflow: hidden;
+    }
+    .nav-header {
+      padding: 16px 16px 10px;
+      flex: none;
+      display: flex; align-items: center; justify-content: space-between;
+      /* 刻意不加任何 border-bottom，整条侧栏浑然一体 */
+    }
+    .nav-scroll {
+      position: relative;
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 8px 12px;
+      display: flex; flex-direction: column; gap: 2px;
+    }
+
+    /* 物理滑行高亮选中卡（无割裂边框，温润凹槽 + 极淡语义透光） */
+    .nav-active-slider {
+      position: absolute;
+      left: 8px;
+      right: 8px;
+      top: 0;
+      border-radius: 10px;
+      background: var(--p-well);
+      pointer-events: none;
+      z-index: 0;
+      overflow: hidden;
+      transition: transform 0.34s cubic-bezier(0.32, 0.72, 0, 1), height 0.24s ease;
+    }
+    .nav-active-slider::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: radial-gradient(110px circle at 18px 50%, var(--nav-accent-soft, rgba(110,86,207,0.14)), transparent 78%);
+      transition: background 0.3s ease;
+    }
+    .nav-active-slider::after {
+      content: "";
+      position: absolute;
+      left: 3px;
+      top: 9px;
+      bottom: 9px;
+      width: 2.5px;
+      border-radius: 99px;
+      background: var(--nav-accent, #6e56cf);
+      box-shadow: 0 0 8px var(--nav-accent-glow, rgba(110,86,207,0.45));
+      transition: background 0.3s ease, box-shadow 0.3s ease;
+    }
+
+    .nav-item {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 38px;
+      display: flex; align-items: center; gap: 10px;
+      padding: 0 11px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--p-fg-2);
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+      text-align: left;
+      transition: color 0.18s ease, background 0.16s ease;
+    }
+    .nav-item:not(.active):hover {
+      background: var(--p-hover);
+      color: var(--p-fg);
+    }
+    .nav-item.active {
+      color: var(--p-fg);
+      font-weight: 600;
+    }
+
+    /* 微透琉璃图标（细腻半透明底 + 1px 微边 + 双色线稿） */
+    .nav-icon-wrap {
+      width: 24px;
+      height: 24px;
+      border-radius: 7.5px;
+      flex: none;
+      display: inline-grid;
+      place-items: center;
+      transition: background 0.22s ease, border-color 0.22s ease, color 0.2s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.22s ease;
+    }
+    html[data-nav-style="glass"] .nav-icon-wrap {
+      color: var(--ic-color);
+      background: color-mix(in srgb, var(--ic-color) 10%, transparent);
+      border: 1px solid color-mix(in srgb, var(--ic-color) 15%, transparent);
+    }
+    html[data-nav-style="glass"] .nav-item:hover .nav-icon-wrap {
+      background: color-mix(in srgb, var(--ic-color) 15%, transparent);
+      border-color: color-mix(in srgb, var(--ic-color) 25%, transparent);
+      transform: scale(1.04);
+    }
+    html[data-nav-style="glass"] .nav-item.active .nav-icon-wrap {
+      background: color-mix(in srgb, var(--ic-color) 16%, transparent);
+      border-color: color-mix(in srgb, var(--ic-color) 30%, transparent);
+      box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--ic-color) 28%, transparent);
+    }
+    html[data-nav-style="silent"] .nav-icon-wrap {
+      color: var(--p-fg-3);
+      background: transparent;
+      border: 1px solid transparent;
+    }
+    html[data-nav-style="silent"] .nav-item:hover .nav-icon-wrap {
+      color: var(--ic-color);
+      background: color-mix(in srgb, var(--ic-color) 10%, transparent);
+      border-color: color-mix(in srgb, var(--ic-color) 16%, transparent);
+    }
+    html[data-nav-style="silent"] .nav-item.active .nav-icon-wrap {
+      color: var(--ic-color);
+      background: color-mix(in srgb, var(--ic-color) 15%, transparent);
+      border-color: color-mix(in srgb, var(--ic-color) 28%, transparent);
+      box-shadow: 0 2px 10px -2px color-mix(in srgb, var(--ic-color) 32%, transparent);
+    }
+
+    .nav-meta {
+      margin-left: auto;
+      font-size: 11px;
+      color: var(--p-fg-3);
+      display: inline-flex; align-items: center; gap: 4px;
+    }
+    .nav-footer {
+      flex: none;
+      margin: 6px 8px 8px;
+      padding: 8px 10px;
+      border-radius: 11px;
+      background: color-mix(in srgb, var(--p-well) 65%, transparent);
+      display: flex; align-items: center; gap: 9px;
+    }
+
+    /* ================= 右侧主区（顶部无割裂横线，仅滚动时浮现柔雾毛玻璃） ================= */
+    .main-pane {
+      flex: 1; min-width: 0;
+      display: flex; flex-direction: column;
+      position: relative;
+      border-radius: 15px;
+      overflow: hidden;
+    }
+    .main-header {
+      position: relative;
+      z-index: 12;
+      flex: none;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 16px 24px 12px;
+      background: transparent;
+      /* 初始状态完全没有底边线！ */
+      transition: background 0.25s ease, box-shadow 0.25s ease, backdrop-filter 0.25s ease;
+    }
+    .main-header.scrolled {
+      background: var(--p-header-scrolled);
+      backdrop-filter: blur(18px) saturate(1.4);
+      -webkit-backdrop-filter: blur(18px) saturate(1.4);
+      box-shadow: var(--p-header-shadow);
+    }
+    .main-body {
+      flex: 1; min-height: 0;
+      overflow-y: auto;
+      padding: 6px 24px 32px;
+    }
+    .page-inner {
+      max-width: 756px;
+      margin: 0 auto;
+      display: flex; flex-direction: column; gap: 18px;
+    }
+    .page-inner.tab-enter {
+      animation: pageIn 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    @keyframes pageIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* 统一分组卡片 */
+    .sec-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin-bottom: 8px; padding: 0 4px;
+    }
+    .sec-title { font-size: 12.5px; font-weight: 600; color: var(--p-fg-2); letter-spacing: 0.01em; }
+    .sec-hint { font-size: 12px; color: var(--p-fg-3); }
+    .sec-card {
+      background: var(--p-card);
+      border: 1px solid var(--p-edge);
+      border-radius: 16px;
+      box-shadow: var(--p-shadow-card);
+      overflow: hidden;
+    }
+    .set-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 13px 16px;
+    }
+    .set-row-wrap { display: flex; flex-direction: column; padding: 13px 16px; gap: 10px; }
+    .set-row-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+    .sec-card > .set-row + .set-row,
+    .sec-card > .set-row + .set-row-wrap,
+    .sec-card > .set-row-wrap + .set-row,
+    .sec-card > .set-row-wrap + .set-row-wrap {
+      border-top: 1px solid var(--p-edge);
+    }
+    .row-label { font-size: 13.5px; font-weight: 500; color: var(--p-fg); }
+    .row-hint { font-size: 12px; color: var(--p-fg-3); margin-top: 2px; line-height: 1.45; }
+
+    /* 控件体系 */
+    .set-input {
+      height: 34px; padding: 0 11px; border-radius: 10px;
+      border: 1px solid var(--p-edge);
+      background: var(--p-well); color: var(--p-fg);
+      font-size: 13px; outline: none;
+      transition: border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+    }
+    .set-input:focus {
+      background: var(--p-card);
+      border-color: rgba(217, 119, 87, 0.55);
+      box-shadow: 0 0 0 3px rgba(217, 119, 87, 0.14);
+    }
+    textarea.set-input { height: auto; padding: 10px 12px; line-height: 1.55; width: 100%; resize: vertical; }
+
+    .a-switch {
+      position: relative; width: 42px; height: 24px; border-radius: 999px;
+      background: var(--p-well); border: 1px solid var(--p-edge);
+      cursor: pointer; flex: none;
+      transition: background 0.25s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.25s ease;
+    }
+    .a-switch::after {
+      content: ""; position: absolute; top: 2px; left: 2px;
+      width: 18px; height: 18px; border-radius: 999px;
+      background: #ffffff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+      transition: transform 0.26s cubic-bezier(0.32, 0.72, 0, 1), width 0.16s ease;
+    }
+    .a-switch:active::after { width: 22px; }
+    .a-switch.on { background: linear-gradient(135deg, #10b981, #22c55e); border-color: transparent; }
+    .a-switch.on::after { transform: translateX(18px); }
+    .a-switch.on:active::after { transform: translateX(14px); }
+
+    .seg {
+      position: relative; display: inline-flex; padding: 3px;
+      border-radius: 11px; background: var(--p-well); border: 1px solid var(--p-edge);
+    }
+    .seg-pill {
+      position: absolute; top: 3px; bottom: 3px; left: 3px; border-radius: 8px;
+      background: var(--p-card);
+      box-shadow: var(--p-shadow-pill);
+      transition: transform 0.3s cubic-bezier(0.32, 0.72, 0, 1), width 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+      pointer-events: none;
+    }
+    .seg button {
+      position: relative; z-index: 1; padding: 4px 12px;
+      font-size: 12.5px; font-weight: 500; color: var(--p-fg-2);
+      cursor: pointer; transition: color 0.18s ease; white-space: nowrap;
+      border: 0; background: none;
+    }
+    .seg button.active { color: var(--p-fg); }
+
+    .stepper {
+      display: inline-flex; align-items: center; border-radius: 10px;
+      background: var(--p-well); border: 1px solid var(--p-edge); overflow: hidden;
+    }
+    .stepper button {
+      width: 30px; height: 30px; display: grid; place-items: center;
+      font-size: 15px; color: var(--p-fg-2); cursor: pointer; transition: background 0.15s, color 0.15s;
+    }
+    .stepper button:hover { background: var(--p-hover); color: var(--p-fg); }
+    .stepper span { min-width: 38px; text-align: center; font-size: 13px; font-weight: 600; }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 31px; padding: 0 12px; border-radius: 10px;
+      font-size: 12.5px; font-weight: 500;
+      border: 1px solid var(--p-edge); background: var(--p-card); color: var(--p-fg);
+      cursor: pointer; transition: all 0.16s ease;
+    }
+    .btn:hover { background: var(--p-hover); border-color: var(--p-edge-strong); }
+    .btn:active { transform: scale(0.97); }
+    .btn.ghost { background: transparent; border-color: transparent; color: var(--p-fg-2); }
+    .btn.ghost:hover { background: var(--p-hover); color: var(--p-fg); }
+    .btn.primary {
+      background: linear-gradient(135deg, #d97757, #c85a3b); /* Claude 标志性暖陶土主按钮 */
+      color: #ffffff; border-color: transparent;
+      box-shadow: 0 4px 14px -4px rgba(217, 119, 87, 0.55);
+    }
+    .btn.primary:hover { filter: brightness(1.06); }
+    .btn.danger { color: #e11d48; border-color: rgba(225, 29, 72, 0.24); background: rgba(225, 29, 72, 0.06); }
+    .btn.danger:hover { background: #e11d48; color: #ffffff; border-color: #e11d48; }
+
+    .glass-badge {
+      display: inline-grid; place-items: center;
+      border-radius: 10px; flex: none;
+      color: var(--gb-color);
+      background: color-mix(in srgb, var(--gb-color) 11%, transparent);
+      border: 1px solid color-mix(in srgb, var(--gb-color) 18%, transparent);
+    }
+    .soft-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 500;
+      color: var(--pill-c);
+      background: color-mix(in srgb, var(--pill-c) 11%, transparent);
+      border: 1px solid color-mix(in srgb, var(--pill-c) 19%, transparent);
+    }
+    .save-pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 4px 10px; border-radius: 999px;
+      font-size: 12px; font-weight: 500;
+      color: #10b981; background: rgba(16, 185, 129, 0.11);
+      border: 1px solid rgba(16, 185, 129, 0.2);
+      opacity: 0; transform: translateY(-2px);
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    .save-pill.show { opacity: 1; transform: translateY(0); }
+
+    /* 光斑悬浮卡片 */
+    .kpi-card, .glow-card {
+      position: relative; overflow: hidden;
+      background: var(--p-card); border: 1px solid var(--p-edge);
+      border-radius: 15px; box-shadow: var(--p-shadow-card);
+      transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.24s ease, box-shadow 0.24s ease;
+    }
+    .kpi-card { padding: 12px 14px; cursor: pointer; }
+    .kpi-card::before, .glow-card::before {
+      content: ""; position: absolute; inset: 0; opacity: 0;
+      background: radial-gradient(150px circle at var(--mx, 50%) var(--my, 50%), var(--glow, rgba(110,86,207,0.14)), transparent 72%);
+      transition: opacity 0.25s ease; pointer-events: none;
+    }
+    .kpi-card:hover, .glow-card:hover {
+      transform: translateY(-1.5px);
+      border-color: var(--accent-ring, var(--p-edge-strong));
+      box-shadow: 0 10px 26px -14px var(--glow-shadow, rgba(28,25,23,0.2));
+    }
+    .kpi-card:hover::before, .glow-card:hover::before { opacity: 1; }
+    .kpi-card.linked {
+      border-color: var(--accent-ring);
+      box-shadow: 0 0 0 1px var(--accent-ring), 0 10px 24px -10px var(--glow-shadow);
+    }
+
+    /* 热力图 & 柱状图 */
+    .hm-grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 1fr); gap: 3.5px; width: 100%; }
+    .hm-cell {
+      aspect-ratio: 1 / 1; border-radius: 3.5px; cursor: pointer;
+      transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease, box-shadow 0.22s ease;
+    }
+    .hm-cell.entering { animation: cellPop 0.44s cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: var(--delay, 0ms); }
+    @keyframes cellPop { 0% { opacity: 0; transform: scale(0.42); } 70% { opacity: 1; transform: scale(1.08); } 100% { opacity: 1; transform: scale(1); } }
+    .hm-cell:hover { transform: scale(1.32); z-index: 10; box-shadow: 0 0 0 1.5px var(--p-card), 0 4px 12px rgba(0,0,0,0.24); }
+    .hm-cell.dimmed { opacity: 0.16; transform: scale(0.92); }
+    .hm-cell.streak-hi { transform: scale(1.06); box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.65); }
+    .hm-cell.peak-pulse { animation: peakPulse 1.1s cubic-bezier(0.22, 1, 0.36, 1) infinite; z-index: 12; }
+    @keyframes peakPulse { 0%, 100% { transform: scale(1.24); box-shadow: 0 0 0 0 rgba(244,63,94,0.72); } 55% { transform: scale(1.38); box-shadow: 0 0 0 6px rgba(244,63,94,0); } }
+
+    .bar-track { display: flex; align-items: flex-end; gap: 5px; height: 122px; padding-top: 8px; }
+    .bar-item { flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; cursor: pointer; }
+    .bar-fill {
+      width: 100%; border-radius: 6px 6px 2px 2px; transform-origin: bottom;
+      animation: barRise 0.52s cubic-bezier(0.22, 1, 0.36, 1) both; animation-delay: var(--delay, 0ms);
+      transition: filter 0.18s ease, transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+    }
+    .bar-item:hover .bar-fill { filter: brightness(1.12); transform: scaleY(1.04); }
+    .bar-track:hover .bar-item:not(:hover) .bar-fill { opacity: 0.42; }
+    @keyframes barRise { 0% { transform: scaleY(0.06); opacity: 0.2; } 100% { transform: scaleY(1); opacity: 1; } }
+
+    .multi-bar { display: flex; gap: 3px; width: 100%; }
+    .multi-seg {
+      height: 10px; border-radius: 999px; cursor: pointer;
+      transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, filter 0.2s ease;
+    }
+    .multi-bar:hover .multi-seg:not(:hover), .multi-bar.filtering .multi-seg:not(.hi) { opacity: 0.3; }
+    .multi-seg:hover, .multi-seg.hi { transform: scaleY(1.32); filter: brightness(1.08); }
+
+    .theme-card {
+      display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 10px;
+      border-radius: 13px; border: 1.5px solid var(--p-edge); background: var(--p-well);
+      cursor: pointer; transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+    }
+    .theme-card:hover { transform: translateY(-2px); }
+    .theme-card.active { border-color: #d97757; background: var(--p-card); box-shadow: 0 0 0 3px rgba(217,119,87,0.16); }
+
+    .model-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+      border-radius: 9px; font-size: 12.5px; border: 1px solid var(--p-edge);
+      background: var(--p-well); color: var(--p-fg-2); cursor: pointer; transition: all 0.18s ease;
+    }
+    .model-chip:hover { color: var(--p-fg); border-color: rgba(110, 86, 207, 0.38); }
+    .model-chip.active {
+      background: rgba(110, 86, 207, 0.11); border-color: rgba(110, 86, 207, 0.48);
+      color: var(--p-fg); font-weight: 600;
+    }
+
+    kbd.keycap {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 26px; height: 24px; padding: 0 7px; border-radius: 7px;
+      font-size: 11.5px; font-weight: 600;
+      background: var(--p-kbd-bg); color: var(--p-fg);
+      border: 1px solid var(--p-edge); box-shadow: var(--p-kbd-shadow);
+    }
+
+    .float-tip {
+      position: fixed; top: 0; left: 0; z-index: 90; pointer-events: none; opacity: 0;
+      padding: 7px 11px; border-radius: 10px; font-size: 12px; line-height: 1.4;
+      background: var(--p-tip-bg); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border: 1px solid var(--p-edge); box-shadow: 0 12px 30px -8px rgba(0,0,0,0.22);
+      transition: opacity 0.16s ease, transform 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+      white-space: nowrap;
+    }
+    .float-tip.show { opacity: 1; }
+
+    .data-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .data-table th { font-size: 11.5px; font-weight: 600; color: var(--p-fg-3); padding: 10px 16px; border-bottom: 1px solid var(--p-edge); }
+    .data-table td { padding: 10px 16px; border-bottom: 1px solid var(--p-edge); }
+    .data-table tr:last-child td { border-bottom: 0; }
+    .data-table tbody tr { transition: background 0.14s ease; }
+    .data-table tbody tr:hover { background: var(--p-hover); }
+
+    /* 光谱选色点 */
+    .pal-btn {
+      width: 16px; height: 16px; border-radius: 999px; cursor: pointer;
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .pal-btn:hover { transform: scale(1.12); }
+    .pal-btn.active { box-shadow: 0 0 0 2px var(--p-card), 0 0 0 3.5px var(--p-fg); }
+
+    @media (max-width: 780px) {
+      .nav-rail { width: 64px; }
+      .nav-header span, .nav-header kbd, .nav-item > span:not(.nav-icon-wrap), .nav-footer-text { display: none; }
+      .nav-item { justify-content: center; padding: 0; }
+      .nav-footer { justify-content: center; }
+      .main-header, .main-body { padding-left: 14px; padding-right: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage">
+    <!-- 顶部预览工具条 -->
+    <div class="preview-toolbar">
+      <div class="flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full" style="background:linear-gradient(135deg,#d97757,#8b5cf6);box-shadow:0 0 8px rgba(217,119,87,0.6);"></span>
+        <span><strong>Apple 同心圆角容器 × Claude 温润多色</strong> · 页内零刷新、零割裂横线</span>
+      </div>
+      <div class="flex items-center gap-2.5 flex-wrap">
+        <div class="flex items-center gap-1.5">
+          <span style="color:var(--p-fg-3);">左侧图标</span>
+          <div class="seg" id="navStyleSeg" style="padding:2px;">
+            <div class="seg-pill" style="top:2px;bottom:2px;left:2px;"></div>
+            <button type="button" data-ns="glass" class="active" style="padding:3px 9px;font-size:12px;">微透琉璃</button>
+            <button type="button" data-ns="silent" style="padding:3px 9px;font-size:12px;">静默唤醒</button>
+          </div>
+        </div>
+        <button id="toggleThemeBtn" class="btn" style="height:28px;font-size:12px;">
+          <span id="themeIcon">🌙</span>
+          <span id="themeLabel">深色预览</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- 设置弹窗主壳（Apple 同心圆角 + 悬浮圆角侧栏） -->
+    <div class="settings-shell" role="dialog" aria-modal="true" aria-label="设置">
+      <!-- 左侧悬浮侧栏：无分类标题、无顶部分隔线，9 项直接精致排布 -->
+      <aside class="nav-rail">
+        <div class="nav-header">
+          <div class="flex items-center gap-2.5">
+            <span class="w-6 h-6 rounded-lg grid place-items-center text-[11px] font-bold"
+              style="color:#d97757;background:rgba(217,119,87,0.13);border:1px solid rgba(217,119,87,0.22);">A</span>
+            <span class="font-semibold text-[14.5px] tracking-tight">设置</span>
+          </div>
+          <kbd class="keycap mono" style="height:20px;font-size:10.5px;min-width:0;padding:0 5px;color:var(--p-fg-3);">⌘,</kbd>
+        </div>
+
+        <nav class="nav-scroll" id="navList">
+          <div class="nav-active-slider" id="navSlider"></div>
+        </nav>
+
+        <div class="nav-footer">
+          <div id="navAvatar" class="w-7 h-7 rounded-full grid place-items-center text-[11px] font-semibold shrink-0"
+            style="color:#d97757;background:rgba(217,119,87,0.13);border:1px solid rgba(217,119,87,0.24);">陈</div>
+          <div class="nav-footer-text min-w-0 flex-1">
+            <div id="navUserName" class="text-xs font-medium truncate">陈晓伟</div>
+            <div class="text-[11px] truncate" style="color:var(--p-fg-3);">v0.2.1 · 本地工作区</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- 右侧主内容：顶部初始完全无横线，向下滚动时才悄然浮现柔雾毛玻璃 -->
+      <section class="main-pane">
+        <header class="main-header" id="mainHeader">
+          <div class="flex items-center gap-3 min-w-0">
+            <span id="headerIcon" class="glass-badge w-8 h-8"></span>
+            <div class="min-w-0">
+              <h2 id="pageTitle" class="text-[16px] font-semibold leading-tight m-0 tracking-tight">用量</h2>
+              <p id="pageSubtitle" class="text-[12px] m-0 mt-0.5 truncate" style="color: var(--p-fg-3);">查看模型、工具与 Token 活跃趋势</p>
+            </div>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="savePill" class="save-pill"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>已保存</span>
+            <button type="button" class="w-8 h-8 rounded-full grid place-items-center cursor-pointer transition-colors"
+              style="color: var(--p-fg-2);" onmouseover="this.style.background='var(--p-hover)'" onmouseout="this.style.background='transparent'"
+              title="关闭 Esc" aria-label="关闭设置">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="main-body" id="scrollBody">
+          <div class="page-inner" id="pageContent"></div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div id="tooltip" class="float-tip"></div>
+
+  <script>
+    /* ================= 左侧 9 项直接排列（无分类标题） ================= */
+    const NAV_ITEMS = [
+      {
+        id: 'general', label: '通用', sub: '个人资料、外观主题与输入习惯',
+        accent: '#64748b', soft: 'rgba(100,116,139,0.12)', glow: 'rgba(100,116,139,0.34)',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3.2" fill="currentColor" fill-opacity=".2" stroke="currentColor" stroke-width="1.7"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      },
+      {
+        id: 'model', label: '模型', sub: '选择默认模型并管理 API 服务连接',
+        accent: '#6e56cf', soft: 'rgba(110,86,207,0.13)', glow: 'rgba(110,86,207,0.42)',
+        meta: '<span class="mono text-[10.5px] opacity-80">V4</span>',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor" fill-opacity=".2" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 2.5v3.5M14.5 2.5v3.5M9.5 18v3.5M14.5 18v3.5M18 9.5h3.5M18 14.5h3.5M2.5 9.5H6M2.5 14.5H6" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/></svg>'
+      },
+      {
+        id: 'memory', label: '记忆', sub: '编辑系统提示词并管理长期记忆',
+        accent: '#c026d3', soft: 'rgba(192,38,211,0.12)', glow: 'rgba(192,38,211,0.38)',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" fill="currentColor" fill-opacity=".18" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/><path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" fill="currentColor" fill-opacity=".1" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>'
+      },
+      {
+        id: 'skills', label: '技能', sub: '管理自动学习与已保存的复用技能',
+        accent: '#d97757', soft: 'rgba(217,119,87,0.14)', glow: 'rgba(217,119,87,0.42)',
+        meta: '<span class="tnum text-[11px] opacity-70">3</span>',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" fill="currentColor" fill-opacity=".22" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>'
+      },
+      {
+        id: 'agent', label: '运行', sub: '配置执行策略、沙箱环境、审计日志与工具',
+        accent: '#0284c7', soft: 'rgba(2,132,199,0.12)', glow: 'rgba(2,132,199,0.4)',
+        meta: '<span class="w-1.5 h-1.5 rounded-full" style="background:#10b981;box-shadow:0 0 6px rgba(16,185,129,0.7);" title="沙箱运行中"></span>',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="3" y="4.5" width="18" height="15" rx="3" fill="currentColor" fill-opacity=".14" stroke="currentColor" stroke-width="1.65"/><path d="M7.5 10l2.8 2.4-2.8 2.4M12.8 14.8h3.7" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+      },
+      {
+        id: 'usage', label: '用量', sub: '查看模型、工具与 Token 活跃趋势',
+        accent: '#7c3aed', soft: 'rgba(124,58,237,0.13)', glow: 'rgba(124,58,237,0.42)',
+        meta: '<span class="w-2 h-2 rounded-full" style="background:linear-gradient(135deg,#38bdf8,#8b5cf6,#f43f5e);"></span>',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="4" y="12.5" width="3.5" height="7" rx="1.4" fill="currentColor" fill-opacity=".28" stroke="currentColor" stroke-width="1.5"/><rect x="10.25" y="5" width="3.5" height="14.5" rx="1.4" fill="currentColor" fill-opacity=".2" stroke="currentColor" stroke-width="1.5"/><rect x="16.5" y="9" width="3.5" height="10.5" rx="1.4" fill="currentColor" fill-opacity=".24" stroke="currentColor" stroke-width="1.5"/></svg>'
+      },
+      {
+        id: 'storage', label: '存储', sub: '查看空间占比、清理缓存与 Docker 配额',
+        accent: '#0d9488', soft: 'rgba(13,148,136,0.12)', glow: 'rgba(13,148,136,0.38)',
+        meta: '<span class="tnum text-[10.5px] opacity-75" id="navStorageMeta">1.6G</span>',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="6" rx="8" ry="2.8" fill="currentColor" fill-opacity=".22" stroke="currentColor" stroke-width="1.65"/><path d="M4 6v12c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8V6" stroke="currentColor" stroke-width="1.65"/><path d="M4 12c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8" stroke="currentColor" stroke-width="1.55"/></svg>'
+      },
+      {
+        id: 'keys', label: '快捷键', sub: '消息输入、界面导航与控制键位',
+        accent: '#d97706', soft: 'rgba(217,119,6,0.12)', glow: 'rgba(217,119,6,0.38)',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="5.5" width="19" height="13" rx="3" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.7"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.2h8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>'
+      },
+      {
+        id: 'about', label: '关于', sub: '版本信息、更新状态与系统架构',
+        accent: '#57534e', soft: 'rgba(87,83,78,0.12)', glow: 'rgba(87,83,78,0.3)',
+        icon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" fill="currentColor" fill-opacity=".16" stroke="currentColor" stroke-width="1.65"/><path d="M12 15.8v-4.2M12 8.3h.01" stroke="currentColor" stroke-width="1.85" stroke-linecap="round"/></svg>'
+      }
+    ];
+
+    const state = {
+      tab: 'usage',
+      previewTheme: 'light',
+      navStyle: 'glass',
+      name: '陈晓伟',
+      themeChoice: 'light',
+      chatWidth: 'normal',
+      fontSize: 'normal',
+      sideFontSize: 'normal',
+      codeFont: 'JetBrains Mono',
+      sendKey: 'enter',
+      autoOpen: true,
+      currentModel: 'deepseek/deepseek-v4-pro',
+      reasoningEffort: '高',
+      memoryEnabled: true,
+      showDefaultPrompt: false,
+      habits: ['偏好先给交互原型确认方案，再落地修改业务代码', '代码注释采用简洁中文说明设计原因和边界条件', '界面视觉追求 Apple 容器边缘质感 × Claude 温润多色'],
+      skillsEnabled: true,
+      skillAutoEnable: true,
+      expandedSkill: null,
+      agentSubTab: 'policy',
+      maxSteps: 30,
+      maxFixRounds: 3,
+      commandApproval: 'readonly',
+      sandboxNetwork: false,
+      usageRange: 'year',
+      usagePalette: 'aurora',
+      usageFilterLevel: null,
+      usageKpiLink: null,
+      prevUsageNums: { hero: 0, tokens: 0, peak: 0, streak: 0 },
+      dockerQuota: 4096,
+      cleanedCache: false
+    };
+
+    /* ================= 通用工具：保存胶囊、顶栏滚动柔雾、滑块 ================= */
+    let saveTimer = null;
+    function flashSaved() {
+      const el = document.getElementById('savePill');
+      el.classList.add('show');
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => el.classList.remove('show'), 1400);
+    }
+
+    const scrollBody = document.getElementById('scrollBody');
+    const mainHeader = document.getElementById('mainHeader');
+    scrollBody.addEventListener('scroll', () => {
+      mainHeader.classList.toggle('scrolled', scrollBody.scrollTop > 8);
+    });
+
+    function setPreviewTheme(mode) {
+      state.previewTheme = mode;
+      document.documentElement.setAttribute('data-preview-theme', mode);
+      document.getElementById('themeIcon').textContent = mode === 'dark' ? '☀️' : '🌙';
+      document.getElementById('themeLabel').textContent = mode === 'dark' ? '浅色预览' : '深色预览';
+      // 原地刷新热力图格色，不重建页面
+      if (state.tab === 'usage') renderUsageViz(false);
+    }
+    document.getElementById('toggleThemeBtn').addEventListener('click', () => {
+      setPreviewTheme(state.previewTheme === 'light' ? 'dark' : 'light');
+    });
+
+    function moveSegPill(seg) {
+      const pill = seg.querySelector('.seg-pill');
+      const active = seg.querySelector('button.active');
+      const pad = parseInt(getComputedStyle(seg).paddingLeft) || 3;
+      if (pill && active) {
+        pill.style.width = `${active.offsetWidth}px`;
+        pill.style.transform = `translateX(${active.offsetLeft - pad}px)`;
+      }
+    }
+    function initAllSegs(root = document) {
+      root.querySelectorAll('.seg').forEach(moveSegPill);
+    }
+
+    document.querySelectorAll('#navStyleSeg button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const seg = btn.closest('.seg');
+        seg.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        moveSegPill(seg);
+        state.navStyle = btn.dataset.ns;
+        document.documentElement.setAttribute('data-nav-style', state.navStyle);
+      });
+    });
+
+    const tipEl = document.getElementById('tooltip');
+    function showTip(e, html) {
+      tipEl.innerHTML = html;
+      const r = tipEl.getBoundingClientRect();
+      let x = e.clientX - r.width / 2;
+      let y = e.clientY - r.height - 12;
+      x = Math.max(8, Math.min(window.innerWidth - r.width - 8, x));
+      if (y < 8) y = e.clientY + 14;
+      tipEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+      tipEl.classList.add('show');
+    }
+    function hideTip() { tipEl.classList.remove('show'); }
+
+    function bindGlowCards(root) {
+      root.querySelectorAll('.kpi-card, .glow-card').forEach((card) => {
+        card.addEventListener('mousemove', (e) => {
+          const r = card.getBoundingClientRect();
+          card.style.setProperty('--mx', `${e.clientX - r.left}px`);
+          card.style.setProperty('--my', `${e.clientY - r.top}px`);
+        });
+      });
+    }
+
+    /* ================= 左侧导航构建与滑行 ================= */
+    function positionNavSlider(instant = false) {
+      const nav = document.getElementById('navList');
+      const slider = document.getElementById('navSlider');
+      const activeBtn = nav.querySelector('.nav-item.active');
+      if (!slider || !activeBtn) return;
+      const meta = NAV_ITEMS.find(i => i.id === state.tab);
+      if (instant) slider.style.transition = 'none';
+      slider.style.height = `${activeBtn.offsetHeight}px`;
+      slider.style.transform = `translateY(${activeBtn.offsetTop}px)`;
+      slider.style.setProperty('--nav-accent', meta.accent);
+      slider.style.setProperty('--nav-accent-soft', meta.soft);
+      slider.style.setProperty('--nav-accent-glow', meta.glow);
+      if (instant) { void slider.offsetWidth; slider.style.transition = ''; }
+    }
+
+    function buildNavOnce() {
+      const nav = document.getElementById('navList');
+      nav.insertAdjacentHTML('beforeend', NAV_ITEMS.map((it) => `
+        <button type="button" class="nav-item ${state.tab === it.id ? 'active' : ''}" data-tab="${it.id}" title="${it.label}">
+          <span class="nav-icon-wrap" style="--ic-color:${it.accent};">${it.icon}</span>
+          <span>${it.label}</span>
+          ${it.meta ? `<span class="nav-meta">${it.meta}</span>` : ''}
+        </button>
+      `).join(''));
+
+      nav.querySelectorAll('.nav-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (state.tab === btn.dataset.tab) return;
+          state.tab = btn.dataset.tab;
+          hideTip();
+          nav.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
+          positionNavSlider(false);
+          scrollBody.scrollTop = 0;
+          mainHeader.classList.remove('scrolled');
+          mountCurrentTab();
+        });
+      });
+    }
+
+    /* ================= 用量页（全部交互原地丝滑更新，绝不重载整页） ================= */
+    const PALETTES = {
+      aurora: { levels: ['#93c5fd', '#818cf8', '#a855f7', '#ec4899', '#f43f5e'], barGrad: 'linear-gradient(180deg,#f43f5e 0%,#a855f7 52%,#6366f1 100%)' },
+      apple:  { levels: ['#6ee7b7', '#2dd4bf', '#38bdf8', '#818cf8', '#fb7185'], barGrad: 'linear-gradient(180deg,#fb7185 0%,#38bdf8 55%,#10b981 100%)' },
+      violet: { levels: ['#ddd6fe', '#c4b5fd', '#a78bfa', '#8b5cf6', '#6d28d9'], barGrad: 'linear-gradient(180deg,#8b5cf6 0%,#a78bfa 60%,#c4b5fd 100%)' }
+    };
+    const USAGE_RANGES = {
+      year:  { label: '今年的活跃贡献', hero: 958, delta: '↑ +14.8%', tokens: 9.0, tu: 'B', peak: 562.7, pu: 'M', dur: '12h 54m', streak: 62, hint: '36 周多色光谱 · 悬停峰值/连续卡片可联动定位' },
+      month: { label: '本月活跃贡献',   hero: 124, delta: '↑ +21.3%', tokens: 1.4, tu: 'B', peak: 184.5, pu: 'M', dur: '4h 18m',  streak: 19, hint: '近 30 天每日消耗趋势' },
+      week:  { label: '本周活跃贡献',   hero: 38,  delta: '↑ +9.2%',  tokens: 318.6, tu: 'M', peak: 82.4, pu: 'M', dur: '2h 06m', streak: 7,  hint: '近 7 天对话与 Token 分布' }
+    };
+    const COLS = 36, ROWS = 7, PEAK_IDX = 191, STREAK_START = 112, STREAK_END = 173;
+    const yearCells = Array.from({ length: COLS * ROWS }, (_, i) => {
+      const s = Math.sin(i * 12.9898 + 78.233) * 43758.5453;
+      const r = s - Math.floor(s);
+      let level = i === PEAK_IDX ? 5 : (i >= STREAK_START && i <= STREAK_END ? 1 + Math.floor(r * 4) : (r < 0.24 ? 0 : Math.min(5, Math.ceil((r - 0.24) / 0.16))));
+      const d = new Date(2026, 0, 1); d.setDate(d.getDate() + Math.floor(i * 1.44));
+      return { idx: i, col: Math.floor(i / ROWS), row: i % ROWS, level, dateStr: `${d.getMonth() + 1}月${d.getDate()}日`, tokens: level ? (i === PEAK_IDX ? 562.7 : +(level * 24 + r * 35).toFixed(1)) : 0, turns: level ? Math.max(1, Math.round(level * 6 + r * 8)) : 0 };
+    });
+    const monthDays = Array.from({ length: 30 }, (_, i) => ({ label: `${i + 1}日`, val: i === 21 ? 184.5 : +(18 + Math.abs(Math.sin(i * 1.7 + 0.6)) * 135).toFixed(1), isPeak: i === 21 }));
+    const weekDays = [{ label: '周一', val: 42.1 }, { label: '周二', val: 58.6 }, { label: '周三', val: 31.4 }, { label: '周四', val: 82.4, isPeak: true }, { label: '周五', val: 54.0 }, { label: '周六', val: 21.8 }, { label: '周日', val: 28.3 }];
+
+    function animateNum(el, from, to, dec, suffix) {
+      if (!el) return;
+      const start = performance.now(), dur = 420;
+      function tick(now) {
+        const t = Math.min(1, (now - start) / dur);
+        const cur = from + (to - from) * (1 - Math.pow(1 - t, 3));
+        el.textContent = (dec ? cur.toFixed(dec) : Math.round(cur)) + suffix;
+        if (t < 1) requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    }
+    function cellColor(lv) { return lv === 0 ? 'var(--p-empty-cell)' : PALETTES[state.usagePalette].levels[lv - 1]; }
+    function applyHeatmapHighlight() {
+      document.querySelectorAll('#usageViz .hm-cell').forEach((el) => {
+        const idx = +el.dataset.idx, lv = +el.dataset.level;
+        el.classList.remove('dimmed', 'streak-hi', 'peak-pulse');
+        if (state.usageFilterLevel !== null) { if (lv !== state.usageFilterLevel) el.classList.add('dimmed'); }
+        else if (state.usageKpiLink === 'peak') { if (idx === PEAK_IDX) el.classList.add('peak-pulse'); else el.classList.add('dimmed'); }
+        else if (state.usageKpiLink === 'streak') { if (idx >= STREAK_START && idx <= STREAK_END) el.classList.add('streak-hi'); else el.classList.add('dimmed'); }
+      });
+    }
+    function updateUsageMetrics(fromZero = false) {
+      const d = USAGE_RANGES[state.usageRange];
+      const p = fromZero ? { hero: 0, tokens: 0, peak: 0, streak: 0 } : state.prevUsageNums;
+      document.getElementById('uHeroLabel').textContent = d.label;
+      document.getElementById('uHeroDelta').textContent = d.delta;
+      document.getElementById('uHint').textContent = d.hint;
+      document.getElementById('uKpiDur').textContent = d.dur;
+      animateNum(document.getElementById('uHeroVal'), p.hero, d.hero, 0, '');
+      animateNum(document.getElementById('uKpiTokens'), p.tokens, d.tokens, 1, d.tu);
+      animateNum(document.getElementById('uKpiPeak'), p.peak, d.peak, 1, d.pu);
+      animateNum(document.getElementById('uKpiStreak'), p.streak, d.streak, 0, ' 天');
+      state.prevUsageNums = { hero: d.hero, tokens: d.tokens, peak: d.peak, streak: d.streak };
+    }
+    function renderUsageViz(withWave = true) {
+      const viz = document.getElementById('usageViz');
+      const axis = document.getElementById('usageAxis');
+      const legend = document.getElementById('usageLegend');
+      if (!viz) return;
+      viz.innerHTML = '';
+      if (state.usageRange === 'year') {
+        legend.style.display = 'flex';
+        const swWrap = document.getElementById('legendSwatches');
+        swWrap.innerHTML = '';
+        for (let lv = 0; lv <= 5; lv++) {
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'w-2.5 h-2.5 rounded-[3px] transition-transform hover:scale-125 cursor-pointer';
+          b.style.background = cellColor(lv);
+          b.addEventListener('mouseenter', () => { state.usageFilterLevel = lv; applyHeatmapHighlight(); });
+          b.addEventListener('mouseleave', () => { state.usageFilterLevel = null; applyHeatmapHighlight(); });
+          swWrap.appendChild(b);
+        }
+        const grid = document.createElement('div'); grid.className = 'hm-grid';
+        yearCells.forEach((c) => {
+          const cell = document.createElement('div');
+          cell.className = 'hm-cell' + (withWave ? ' entering' : '');
+          cell.dataset.idx = c.idx; cell.dataset.level = c.level;
+          cell.style.background = cellColor(c.level);
+          cell.style.setProperty('--delay', `${c.col * 10 + c.row * 14}ms`);
+          cell.addEventListener('mousemove', (e) => {
+            const dot = `<span style="display:inline-block;width:7px;height:7px;border-radius:99px;background:${cellColor(c.level)};margin-right:5px;"></span>`;
+            const tag = c.idx === PEAK_IDX ? ' <span style="color:#f43f5e;font-weight:600;">★ 峰值</span>' : '';
+            showTip(e, `${dot}<strong>${c.dateStr}</strong>${tag}<br/><span style="color:var(--p-fg-2)">${c.turns} 轮对话 · ${c.tokens}M tokens</span>`);
+          });
+          cell.addEventListener('mouseleave', hideTip);
+          grid.appendChild(cell);
+        });
+        viz.appendChild(grid);
+        axis.innerHTML = ['1月','2月','3月','4月','5月','6月','7月','8月','9月','10月','11月','12月'].map(m => `<span>${m}</span>`).join('');
+        applyHeatmapHighlight();
+      } else {
+        legend.style.display = 'none';
+        const data = state.usageRange === 'month' ? monthDays : weekDays;
+        const maxV = Math.max(...data.map(d => d.val));
+        const track = document.createElement('div'); track.className = 'bar-track';
+        data.forEach((d, idx) => {
+          const item = document.createElement('div'); item.className = 'bar-item';
+          const bar = document.createElement('div'); bar.className = 'bar-fill';
+          bar.style.height = `${Math.max(10, (d.val / maxV) * 100)}%`;
+          bar.style.background = d.isPeak ? 'linear-gradient(180deg,#f43f5e,#fb923c)' : PALETTES[state.usagePalette].barGrad;
+          bar.style.setProperty('--delay', `${idx * (state.usageRange === 'month' ? 14 : 38)}ms`);
+          if (state.usageRange === 'week') bar.style.maxWidth = '48px';
+          item.addEventListener('mousemove', (e) => {
+            const tag = d.isPeak ? ' <span style="color:#f43f5e;font-weight:600;">★ 峰值</span>' : '';
+            showTip(e, `<strong>${d.label}</strong>${tag}<br/><span style="color:var(--p-fg-2)">${Math.round(d.val / 4)} 轮对话 · ${d.val}M tokens</span>`);
+          });
+          item.addEventListener('mouseleave', hideTip);
+          item.appendChild(bar); track.appendChild(item);
+        });
+        viz.appendChild(track);
+        axis.innerHTML = state.usageRange === 'month'
+          ? '<span>1日</span><span>8日</span><span>15日</span><span>22日</span><span>30日</span>'
+          : weekDays.map(d => `<span class="flex-1 text-center">${d.label}</span>`).join('');
+      }
+    }
+
+    function mountUsagePage(root) {
+      const d = USAGE_RANGES[state.usageRange];
+      root.innerHTML = `
+        <div class="sec-card p-5 space-y-4">
+          <div class="flex items-start justify-between gap-3 flex-wrap">
+            <div>
+              <div id="uHeroLabel" class="text-xs font-medium" style="color:var(--p-fg-2);">${d.label}</div>
+              <div class="flex items-baseline gap-2.5 mt-1">
+                <span id="uHeroVal" class="text-[30px] leading-none font-bold tracking-tight tnum">${d.hero}</span>
+                <span id="uHeroDelta" class="soft-pill tnum" style="--pill-c:#10b981;">${d.delta}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full border" style="border-color:var(--p-edge);background:var(--p-well);">
+                <span class="text-[11px]" style="color:var(--p-fg-3);">光谱</span>
+                ${[['aurora','linear-gradient(135deg,#38bdf8,#8b5cf6,#f43f5e)','极光多色'],['apple','linear-gradient(135deg,#34d399,#0ea5e9,#fb7185)','Apple 活力'],['violet','linear-gradient(135deg,#c4b5fd,#8b5cf6,#5b21b6)','经典紫韵']]
+                  .map(([k, bg, title]) => `<button type="button" data-pal="${k}" title="${title}" class="pal-btn ${state.usagePalette===k?'active':''}" style="background:${bg};"></button>`).join('')}
+              </div>
+              <button type="button" id="uReplayBtn" class="btn" style="height:28px;font-size:12px;">重播动效</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+            <div class="kpi-card" data-link="tokens" style="--glow:rgba(110,86,207,0.16);--glow-shadow:rgba(110,86,207,0.25);--accent-ring:rgba(110,86,207,0.45);">
+              <div class="flex items-center justify-between"><span class="text-xs" style="color:var(--p-fg-2);">累计 Token</span><span class="w-2 h-2 rounded-full" style="background:linear-gradient(135deg,#6366f1,#a855f7);box-shadow:0 0 8px rgba(129,140,248,0.65);"></span></div>
+              <div id="uKpiTokens" class="text-[20px] font-semibold tracking-tight mt-1 tnum">${d.tokens}${d.tu}</div>
+              <div class="text-[11px] mt-0.5 tnum" style="color:var(--p-fg-3);">缓存命中 64%</div>
+            </div>
+            <div class="kpi-card" data-link="peak" style="--glow:rgba(244,63,94,0.16);--glow-shadow:rgba(244,63,94,0.25);--accent-ring:rgba(244,63,94,0.48);">
+              <div class="flex items-center justify-between"><span class="text-xs" style="color:var(--p-fg-2);">峰值 Token</span><span class="w-2 h-2 rounded-full" style="background:linear-gradient(135deg,#f43f5e,#fb923c);box-shadow:0 0 8px rgba(244,63,94,0.65);"></span></div>
+              <div id="uKpiPeak" class="text-[20px] font-semibold tracking-tight mt-1 tnum">${d.peak}${d.pu}</div>
+              <div class="text-[11px] mt-0.5" style="color:var(--p-fg-3);">悬停定位峰值日</div>
+            </div>
+            <div class="kpi-card" data-link="duration" style="--glow:rgba(14,165,233,0.16);--glow-shadow:rgba(14,165,233,0.25);--accent-ring:rgba(14,165,233,0.45);">
+              <div class="flex items-center justify-between"><span class="text-xs" style="color:var(--p-fg-2);">最长任务时长</span><span class="w-2 h-2 rounded-full" style="background:linear-gradient(135deg,#0ea5e9,#22d3ee);box-shadow:0 0 8px rgba(14,165,233,0.65);"></span></div>
+              <div id="uKpiDur" class="text-[20px] font-semibold tracking-tight mt-1 tnum">${d.dur}</div>
+              <div class="text-[11px] mt-0.5 tnum" style="color:var(--p-fg-3);">含 148 次工具调用</div>
+            </div>
+            <div class="kpi-card" data-link="streak" style="--glow:rgba(16,185,129,0.16);--glow-shadow:rgba(16,185,129,0.25);--accent-ring:rgba(16,185,129,0.48);">
+              <div class="flex items-center justify-between"><span class="text-xs" style="color:var(--p-fg-2);">最长连续活跃</span><span class="w-2 h-2 rounded-full" style="background:linear-gradient(135deg,#10b981,#34d399);box-shadow:0 0 8px rgba(16,185,129,0.65);"></span></div>
+              <div id="uKpiStreak" class="text-[20px] font-semibold tracking-tight mt-1 tnum">${d.streak} 天</div>
+              <div class="text-[11px] mt-0.5" style="color:var(--p-fg-3);">悬停高亮连续区间</div>
+            </div>
+          </div>
+
+          <div class="pt-3 border-t" style="border-color:var(--p-edge);">
+            <div class="flex items-center justify-between gap-2 mb-3 flex-wrap">
+              <div><span class="text-[13px] font-semibold">活动趋势</span><span id="uHint" class="text-xs ml-2" style="color:var(--p-fg-3);">${d.hint}</span></div>
+              <div class="seg" id="usageRangeSeg"><div class="seg-pill"></div>
+                <button type="button" data-r="week" class="${state.usageRange==='week'?'active':''}">每周</button>
+                <button type="button" data-r="month" class="${state.usageRange==='month'?'active':''}">每月</button>
+                <button type="button" data-r="year" class="${state.usageRange==='year'?'active':''}">每年</button>
+              </div>
+            </div>
+            <div id="usageViz"></div>
+            <div class="flex items-center justify-between mt-2.5 text-[11px]" style="color:var(--p-fg-3);">
+              <div id="usageAxis" class="flex-1 flex justify-between pr-4"></div>
+              <div id="usageLegend" class="flex items-center gap-1 shrink-0"><span>少</span><span id="legendSwatches" class="inline-flex items-center gap-1"></span><span>多</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span class="sec-title">按用途分布</span><span id="uKindReadout" class="sec-hint tnum">对话 58% · 压缩 19% · 记忆 13% · 技能 10%</span></div>
+          <div class="sec-card p-4 space-y-3">
+            <div class="multi-bar">
+              <div class="multi-seg" style="flex:58;background:linear-gradient(90deg,#6366f1,#818cf8);" data-k="对话 · 58% · 5.22B tokens"></div>
+              <div class="multi-seg" style="flex:19;background:linear-gradient(90deg,#a855f7,#ec4899);" data-k="上下文压缩 · 19% · 1.71B tokens"></div>
+              <div class="multi-seg" style="flex:13;background:linear-gradient(90deg,#0ea5e9,#2dd4bf);" data-k="记忆整理 · 13% · 1.17B tokens"></div>
+              <div class="multi-seg" style="flex:10;background:linear-gradient(90deg,#d97757,#f59e0b);" data-k="技能学习 · 10% · 900M tokens"></div>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              ${[['#6366f1','对话','642 次 · 5.22B'],['#ec4899','上下文压缩','128 次 · 1.71B'],['#0ea5e9','记忆整理','96 次 · 1.17B'],['#d97757','技能学习','92 次 · 900M']]
+                .map(([c, label, val]) => `<div class="flex items-center gap-2"><span class="w-2 h-2 rounded-full shrink-0" style="background:${c};"></span><span style="color:var(--p-fg-2);">${label}</span><span class="ml-auto tnum font-medium">${val}</span></div>`).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span class="sec-title">工具调用明细</span></div>
+          <div class="sec-card">
+            <table class="data-table">
+              <thead><tr><th class="text-left">工具</th><th class="text-right">次数</th><th class="text-right">出错</th><th class="text-right">平均耗时</th></tr></thead>
+              <tbody class="tnum">
+                ${[['read_file',418,0,'0.12s'],['run_command',276,4,'1.84s'],['edit_file',194,1,'0.26s'],['search_web',64,0,'2.41s']]
+                  .map(([n,c,e,m]) => `<tr><td class="mono font-medium">${n}</td><td class="text-right">${c}</td><td class="text-right" style="color:${e?'#e11d48':'var(--p-fg-3)'};font-weight:${e?600:400};">${e}</td><td class="text-right" style="color:var(--p-fg-2);">${m}</td></tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+
+      requestAnimationFrame(() => { initAllSegs(root); renderUsageViz(true); updateUsageMetrics(true); });
+      bindGlowCards(root);
+
+      // 原地局部更新：切周期不重载整页！
+      root.querySelectorAll('#usageRangeSeg button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          if (state.usageRange === btn.dataset.r) return;
+          state.usageRange = btn.dataset.r;
+          const seg = btn.closest('.seg');
+          seg.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          moveSegPill(seg);
+          updateUsageMetrics(false);
+          renderUsageViz(true);
+        });
+      });
+      // 原地切换光谱，零闪烁！
+      root.querySelectorAll('[data-pal]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.usagePalette = btn.dataset.pal;
+          root.querySelectorAll('[data-pal]').forEach(b => b.classList.toggle('active', b === btn));
+          renderUsageViz(false);
+        });
+      });
+      document.getElementById('uReplayBtn').addEventListener('click', () => { renderUsageViz(true); updateUsageMetrics(true); });
+      root.querySelectorAll('.kpi-card').forEach((card) => {
+        card.addEventListener('mouseenter', () => { const lk = card.dataset.link; if (state.usageRange === 'year' && (lk === 'peak' || lk === 'streak')) { state.usageKpiLink = lk; card.classList.add('linked'); applyHeatmapHighlight(); } });
+        card.addEventListener('mouseleave', () => { state.usageKpiLink = null; card.classList.remove('linked'); applyHeatmapHighlight(); });
+      });
+      const kr = document.getElementById('uKindReadout'), defK = kr.textContent;
+      root.querySelectorAll('.multi-seg').forEach((seg) => { seg.addEventListener('mouseenter', () => { kr.textContent = seg.dataset.k; }); seg.addEventListener('mouseleave', () => { kr.textContent = defK; }); });
+    }
+
+    /* ================= 通用页（全局部更新，点任何选项滑块平滑滑动、预览平滑变形） ================= */
+    function mountGeneralPage(root) {
+      const widthMap = { narrow: '68%', normal: '84%', wide: '100%' };
+      const fzMap = { small: '12.5px', normal: '13.5px', large: '15px' };
+
+      root.innerHTML = `
+        <div>
+          <div class="sec-head"><span class="sec-title">个人资料</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div class="flex items-center gap-3">
+                <div id="avatarBadge" class="glass-badge w-10 h-10 rounded-full text-sm font-semibold" style="--gb-color:#d97757;">${state.name.slice(0,1)||'A'}</div>
+                <div><div class="row-label">显示名称</div><div class="row-hint">显示在左下角账号栏和新建对话欢迎语里</div></div>
+              </div>
+              <input id="nameInput" class="set-input" style="width:220px;" value="${state.name}" />
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span class="sec-title">外观 · 主题</span></div>
+          <div class="sec-card p-3.5">
+            <div class="grid grid-cols-3 gap-3">
+              ${[
+                ['light', '浅色', 'background:#faf9f6;border:1px solid rgba(28,25,23,0.08);'],
+                ['dark', '深色', 'background:#161514;border:1px solid rgba(255,250,240,0.1);'],
+                ['system', '跟随系统', 'background:linear-gradient(90deg,#faf9f6 50%,#161514 50%);border:1px solid rgba(128,128,128,0.22);']
+              ].map(([v, label, style]) => `
+                <button type="button" class="theme-card ${state.themeChoice===v?'active':''}" data-theme-pick="${v}">
+                  <div class="w-full h-14 rounded-lg overflow-hidden relative flex flex-col justify-between p-2" style="${style}">
+                    <div class="flex gap-1"><span class="w-1.5 h-1.5 rounded-full bg-rose-400/90"></span><span class="w-1.5 h-1.5 rounded-full bg-amber-400/90"></span><span class="w-1.5 h-1.5 rounded-full bg-emerald-400/90"></span></div>
+                    <div class="space-y-1">
+                      <div class="h-1.5 rounded-full w-3/5" style="background:${v==='dark'?'rgba(255,255,255,0.22)':'rgba(217,119,87,0.4)'};"></div>
+                      <div class="h-1.5 rounded-full w-4/5" style="background:${v==='dark'?'rgba(255,255,255,0.12)':'rgba(28,25,23,0.12)'};"></div>
+                    </div>
+                  </div>
+                  <span class="text-xs font-medium">${label}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span class="sec-title">外观 · 对话排版</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div><div class="row-label">对话宽度</div><div class="row-hint">调整对话内容占工作区的比例</div></div>
+              <div class="seg" data-seg="chatWidth"><div class="seg-pill"></div>
+                ${[['narrow','窄'],['normal','标准'],['wide','宽']].map(([v,l]) => `<button type="button" data-v="${v}" class="${state.chatWidth===v?'active':''}">${l}</button>`).join('')}
+              </div>
+            </div>
+            <div class="set-row-wrap">
+              <div class="set-row-head">
+                <div><div class="row-label">字体大小</div><div class="row-hint">对话内容与输入框的默认字号</div></div>
+                <div class="seg" data-seg="fontSize"><div class="seg-pill"></div>
+                  ${[['small','小'],['normal','标准'],['large','大']].map(([v,l]) => `<button type="button" data-v="${v}" class="${state.fontSize===v?'active':''}">${l}</button>`).join('')}
+                </div>
+              </div>
+              <div class="rounded-xl p-3.5" style="background:var(--p-well);border:1px solid var(--p-edge);">
+                <div id="chatPreviewBox" class="mx-auto space-y-2 transition-all duration-300" style="max-width:${widthMap[state.chatWidth]};font-size:${fzMap[state.fontSize]};">
+                  <div class="ml-auto w-fit px-3 py-1.5 rounded-2xl rounded-tr-sm text-white" style="background:linear-gradient(135deg,#d97757,#c85a3b);">帮我把这段读取文件改成异步的</div>
+                  <div class="px-3 py-2 rounded-2xl rounded-tl-sm" style="background:var(--p-card);border:1px solid var(--p-edge);">好的，已将读取逻辑改为 <code class="mono px-1.5 py-0.5 rounded text-[12px]" style="background:rgba(110,86,207,0.1);color:#6e56cf;">await fs.readFile</code>，并保留错误处理路径。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span class="sec-title">外观 · 侧栏与代码</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div><div class="row-label">左栏字号</div><div class="row-hint">侧边栏的导航、项目分组与对话标题字号</div></div>
+              <div class="seg" data-seg="sideFontSize"><div class="seg-pill"></div>
+                ${[['small','小'],['normal','标准'],['large','大'],['xlarge','特大']].map(([v,l]) => `<button type="button" data-v="${v}" class="${state.sideFontSize===v?'active':''}">${l}</button>`).join('')}
+              </div>
+            </div>
+            <div class="set-row-wrap">
+              <div class="set-row-head">
+                <div><div class="row-label">代码字体</div><div class="row-hint">应用于代码块、思维链和行内代码</div></div>
+                <select id="codeFontSel" class="set-input" style="width:220px;">
+                  ${['JetBrains Mono','SF Mono','Fira Code','Cascadia Mono'].map(f => `<option ${state.codeFont===f?'selected':''}>${f}</option>`).join('')}
+                </select>
+              </div>
+              <pre id="codePreviewPre" class="mono text-xs m-0 p-3 rounded-xl overflow-x-auto leading-relaxed" style="background:var(--p-code-bg);border:1px solid var(--p-edge);font-family:'${state.codeFont}',monospace;"><span style="color:#a855f7;">def</span> <span style="color:#0284c7;">fib</span>(n: <span style="color:#0d9488;">int</span>) -> <span style="color:#0d9488;">int</span>:  <span style="color:var(--p-fg-3);"># 0O 1lI {}[] != =></span>
+    <span style="color:#a855f7;">return</span> n <span style="color:#a855f7;">if</span> n &lt; <span style="color:#d97706;">2</span> <span style="color:#a855f7;">else</span> fib(n - <span style="color:#d97706;">1</span>) + fib(n - <span style="color:#d97706;">2</span>)</pre>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span class="sec-title">使用习惯</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div><div class="row-label">发送方式</div><div id="sendKeyHint" class="row-hint">${state.sendKey==='enter'?'Enter 发送，Shift+Enter 换行':'⌘Enter 发送，Enter 换行'}</div></div>
+              <div class="seg" data-seg="sendKey"><div class="seg-pill"></div>
+                <button type="button" data-v="enter" class="${state.sendKey==='enter'?'active':''}">Enter</button>
+                <button type="button" data-v="mod" class="${state.sendKey==='mod'?'active':''}">⌘Enter</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div><div class="row-label">自动打开产出</div><div class="row-hint">生成网页、文档或代码后自动在右侧预览打开</div></div>
+              <button type="button" id="autoOpenSw" class="a-switch ${state.autoOpen?'on':''}"></button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      requestAnimationFrame(() => initAllSegs(root));
+
+      // 全部原地更新，滑块和预览直接动画过渡，绝不重绘！
+      document.getElementById('nameInput').addEventListener('input', (e) => {
+        state.name = e.target.value;
+        const ch = state.name.slice(0, 1) || 'A';
+        document.getElementById('avatarBadge').textContent = ch;
+        document.getElementById('navAvatar').textContent = ch;
+        document.getElementById('navUserName').textContent = state.name || '未命名';
+        flashSaved();
+      });
+      root.querySelectorAll('[data-theme-pick]').forEach((b) => b.addEventListener('click', () => {
+        state.themeChoice = b.dataset.themePick;
+        root.querySelectorAll('[data-theme-pick]').forEach(x => x.classList.toggle('active', x === b));
+        if (state.themeChoice === 'dark' || state.themeChoice === 'light') setPreviewTheme(state.themeChoice);
+        flashSaved();
+      }));
+      root.querySelectorAll('[data-seg]').forEach((seg) => {
+        const key = seg.dataset.seg;
+        seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
+          state[key] = b.dataset.v;
+          seg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+          moveSegPill(seg);
+          if (key === 'chatWidth') document.getElementById('chatPreviewBox').style.maxWidth = widthMap[state.chatWidth];
+          if (key === 'fontSize') document.getElementById('chatPreviewBox').style.fontSize = fzMap[state.fontSize];
+          if (key === 'sendKey') document.getElementById('sendKeyHint').textContent = state.sendKey === 'enter' ? 'Enter 发送，Shift+Enter 换行' : '⌘Enter 发送，Enter 换行';
+          flashSaved();
+        }));
+      });
+      document.getElementById('codeFontSel').addEventListener('change', (e) => {
+        state.codeFont = e.target.value;
+        document.getElementById('codePreviewPre').style.fontFamily = `'${state.codeFont}', monospace`;
+        flashSaved();
+      });
+      document.getElementById('autoOpenSw').addEventListener('click', (e) => {
+        state.autoOpen = !state.autoOpen;
+        e.currentTarget.classList.toggle('on', state.autoOpen);
+        flashSaved();
+      });
+    }
+
+    /* ================= 模型页（局部更新） ================= */
+    function mountModelPage(root) {
+      const providers = [
+        { id: 'deepseek', name: 'DeepSeek', badge: 'D', color: '#4f46e5', glow: 'rgba(79,70,229,0.13)', url: 'https://api.deepseek.com/v1/chat/completions', key: '••••9f3a', models: ['deepseek-v4-pro', 'deepseek-flash'] },
+        { id: 'anthropic', name: 'Claude · Anthropic', badge: 'C', color: '#d97757', glow: 'rgba(217,119,87,0.14)', url: 'https://api.anthropic.com/v1/messages', key: '••••k82d', models: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] },
+        { id: 'openai', name: 'OpenAI 兼容网关', badge: 'O', color: '#0d9488', glow: 'rgba(13,148,136,0.13)', url: 'https://gateway.internal.company.example.com/openai/v1', key: '••••71bc', models: ['gpt-6.2-sol', 'gpt-6-luna'] }
+      ];
+      root.innerHTML = `
+        <div>
+          <div class="sec-head"><span class="sec-title">新对话默认模型</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div><div class="row-label">默认模型</div><div class="row-hint">点击下方任意服务中的模型名即可切换</div></div>
+              <span id="curModelPill" class="soft-pill mono" style="--pill-c:#6e56cf;padding:4px 10px;">${state.currentModel}</span>
+            </div>
+            <div class="set-row">
+              <div><div class="row-label">默认思考强度</div><div class="row-hint">统一中文档位</div></div>
+              <div class="seg" id="effortSeg"><div class="seg-pill"></div>
+                ${['默认','低','中','高','最高'].map(v => `<button type="button" data-v="${v}" class="${state.reasoningEffort===v?'active':''}">${v}</button>`).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head">
+            <span class="sec-title">模型服务连接</span>
+            <button type="button" class="btn primary" style="height:28px;font-size:12px;" onclick="flashSaved()">+ 添加服务</button>
+          </div>
+          <div class="space-y-3">
+            ${providers.map((p) => `
+              <div class="glow-card p-4 space-y-3" style="--glow:${p.glow};--accent-ring:color-mix(in srgb,${p.color} 32%, var(--p-edge));">
+                <div class="flex items-center justify-between gap-3">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <div class="glass-badge w-9 h-9 font-bold text-sm" style="--gb-color:${p.color};">${p.badge}</div>
+                    <div class="min-w-0">
+                      <div class="text-sm font-semibold">${p.name}</div>
+                      <div class="flex items-center gap-2 text-xs mt-0.5" style="color:var(--p-fg-3);">
+                        <span class="mono truncate">${p.url}</span>
+                        <span class="mono shrink-0 px-1.5 py-0.5 rounded" style="background:var(--p-well);color:var(--p-fg-2);">${p.key}</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" class="btn ghost" style="height:28px;" onclick="flashSaved()">测试</button>
+                    <button type="button" class="btn" style="height:28px;" onclick="flashSaved()">编辑</button>
+                  </div>
+                </div>
+                <div class="flex flex-wrap gap-2 pt-2.5 border-t" style="border-color:var(--p-edge);">
+                  ${p.models.map((m) => {
+                    const full = `${p.id}/${m}`, on = state.currentModel === full;
+                    return `<button type="button" class="model-chip ${on?'active':''}" data-pick-model="${full}">
+                      <span class="chip-dot w-1.5 h-1.5 rounded-full bg-emerald-500" style="display:${on?'inline-block':'none'};"></span>
+                      <span class="mono">${m}</span>
+                    </button>`;
+                  }).join('')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+      requestAnimationFrame(() => initAllSegs(root));
+      bindGlowCards(root);
+      root.querySelectorAll('#effortSeg button').forEach((b) => b.addEventListener('click', () => {
+        state.reasoningEffort = b.dataset.v;
+        const seg = b.closest('.seg');
+        seg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b));
+        moveSegPill(seg);
+        flashSaved();
+      }));
+      root.querySelectorAll('[data-pick-model]').forEach((b) => b.addEventListener('click', () => {
+        state.currentModel = b.dataset.pickModel;
+        document.getElementById('curModelPill').textContent = state.currentModel;
+        root.querySelectorAll('[data-pick-model]').forEach((chip) => {
+          const on = chip.dataset.pickModel === state.currentModel;
+          chip.classList.toggle('active', on);
+          chip.querySelector('.chip-dot').style.display = on ? 'inline-block' : 'none';
+        });
+        flashSaved();
+      }));
+    }
+
+    /* ================= 记忆页（局部更新） ================= */
+    function mountMemoryPage(root) {
+      root.innerHTML = `
+        <div>
+          <div class="sec-head">
+            <span class="sec-title">系统提示词</span>
+            <button type="button" id="toggleDefPrompt" class="btn ghost" style="height:26px;font-size:12px;">查看默认提示词</button>
+          </div>
+          <div class="sec-card p-4 space-y-3">
+            <textarea class="set-input" rows="4" placeholder="留空则使用内置系统提示词；在此写下希望 A.ai 始终遵守的要求…"></textarea>
+            <div id="defPromptBox" class="rounded-xl p-3 text-xs mono leading-relaxed" style="display:none;background:var(--p-code-bg);border:1px solid var(--p-edge);color:var(--p-fg-2);">
+              你是 A.ai，一个高效、可靠的工程协作 Agent。优先核对仓库真实源码再给出修改建议，遵守项目协作规范。
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="sec-head"><span class="sec-title">长期记忆</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div><div class="row-label">启用长期记忆</div><div class="row-hint">自动总结你的背景、习惯与反思，并在后续对话中注入</div></div>
+              <button type="button" id="memSw" class="a-switch ${state.memoryEnabled?'on':''}"></button>
+            </div>
+            <div class="set-row">
+              <div><div class="row-label">清空全部记忆</div><div class="row-hint">内联二次确认，彻底移除原生浏览器 confirm 弹窗</div></div>
+              <div id="clearMemSlot">
+                <button type="button" id="askClr" class="btn danger" style="height:30px;">清空全部记忆</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="memPausedBanner" class="rounded-xl px-4 py-2.5 text-xs font-medium items-center gap-2" style="display:${state.memoryEnabled?'none':'flex'};background:var(--p-warn-bg);color:var(--p-warn);">
+          <span>⚠</span><span>长期记忆已暂停，以下记录暂不会注入新对话（仍可浏览或清理）。</span>
+        </div>
+
+        <div id="memRecordsWrap" class="space-y-4 transition-opacity duration-200" style="opacity:${state.memoryEnabled?1:0.45};">
+          <div>
+            <div class="sec-head"><span class="sec-title">习惯与偏好</span><span id="habitsCount" class="sec-hint">${state.habits.length} 条</span></div>
+            <div class="sec-card" id="habitsList"></div>
+          </div>
+          <div>
+            <div class="sec-head"><span class="sec-title">错误与反思</span><span class="sec-hint">按触发频次排序</span></div>
+            <div class="sec-card">
+              <div class="set-row">
+                <div><div class="row-label">涉及样式修改前先核对深浅色三层明暗层次</div><div class="row-hint">避免卡片底色与弹窗底色在深色模式下明度倒置</div></div>
+                <span class="soft-pill shrink-0" style="--pill-c:#e11d48;">3 次</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      function renderHabitsOnly() {
+        document.getElementById('habitsCount').textContent = `${state.habits.length} 条`;
+        const box = document.getElementById('habitsList');
+        box.innerHTML = state.habits.length ? state.habits.map((h, i) => `
+          <div class="set-row">
+            <div class="flex items-center gap-2.5 text-[13px]"><span class="w-1.5 h-1.5 rounded-full shrink-0" style="background:#c026d3;"></span><span>${h}</span></div>
+            <button type="button" class="btn ghost" style="height:26px;font-size:12px;color:#e11d48;" data-del-h="${i}">删除</button>
+          </div>
+        `).join('') : '<div class="p-4 text-xs text-center" style="color:var(--p-fg-3);">暂无记忆条目</div>';
+        box.querySelectorAll('[data-del-h]').forEach((b) => b.addEventListener('click', () => {
+          state.habits.splice(+b.dataset.delH, 1); flashSaved(); renderHabitsOnly();
+        }));
+      }
+      renderHabitsOnly();
+
+      document.getElementById('toggleDefPrompt').addEventListener('click', (e) => {
+        state.showDefaultPrompt = !state.showDefaultPrompt;
+        document.getElementById('defPromptBox').style.display = state.showDefaultPrompt ? 'block' : 'none';
+        e.currentTarget.textContent = state.showDefaultPrompt ? '收起默认提示词' : '查看默认提示词';
+      });
+      document.getElementById('memSw').addEventListener('click', (e) => {
+        state.memoryEnabled = !state.memoryEnabled;
+        e.currentTarget.classList.toggle('on', state.memoryEnabled);
+        document.getElementById('memPausedBanner').style.display = state.memoryEnabled ? 'none' : 'flex';
+        document.getElementById('memRecordsWrap').style.opacity = state.memoryEnabled ? '1' : '0.45';
+        flashSaved();
+      });
+
+      const slot = document.getElementById('clearMemSlot');
+      function bindAskBtn() {
+        slot.innerHTML = '<button type="button" id="askClr" class="btn danger" style="height:30px;">清空全部记忆</button>';
+        document.getElementById('askClr').addEventListener('click', () => {
+          slot.innerHTML = `<div class="flex items-center gap-2"><span class="text-xs font-medium" style="color:#e11d48;">确认清空？</span><button type="button" id="cancelClr" class="btn" style="height:28px;">取消</button><button type="button" id="doClr" class="btn danger" style="height:28px;">确认清空</button></div>`;
+          document.getElementById('cancelClr').addEventListener('click', bindAskBtn);
+          document.getElementById('doClr').addEventListener('click', () => { state.habits = []; renderHabitsOnly(); bindAskBtn(); flashSaved(); });
+        });
+      }
+      bindAskBtn();
+    }
+
+    /* ================= 技能页（局部更新） ================= */
+    function mountSkillsPage(root) {
+      const skills = [
+        { id: 'ui', name: 'Apple 质感 UI 评审', tag: '界面设计', color: '#7c3aed', when: '当用户要求重构设置页、仪表盘或检查视觉一致性时触发。' },
+        { id: 'trace', name: '会话链路排障', tag: '诊断', color: '#0284c7', when: '当工具调用报错、Token 异常飙升或响应卡顿时自动检查。' },
+        { id: 'doc', name: '更新日志与笔记归档', tag: '协作规范', color: '#0d9488', when: '每次完成业务代码变更后，自动整理逐文件改动清单与原理解析。' }
+      ];
+      root.innerHTML = `
+        <div>
+          <div class="sec-head"><span class="sec-title">技能开关</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div><div class="row-label">启用技能系统</div><div class="row-hint">按任务场景自动加载对应的专业指令与工作流</div></div>
+              <button type="button" id="skSw" class="a-switch ${state.skillsEnabled?'on':''}"></button>
+            </div>
+            <div id="skAutoRow" class="set-row transition-opacity duration-200" style="opacity:${state.skillsEnabled?1:0.45};">
+              <div><div class="row-label">新学技能自动启用</div><div class="row-hint">完成任务沉淀出新技能后直接生效</div></div>
+              <button type="button" id="skAutoSw" class="a-switch ${state.skillAutoEnable?'on':''}"></button>
+            </div>
+          </div>
+        </div>
+
+        <div id="skListWrap" class="transition-opacity duration-200" style="opacity:${state.skillsEnabled?1:0.45};">
+          <div class="sec-head"><span class="sec-title">已保存技能 (${skills.length})</span></div>
+          <div class="space-y-2.5">
+            ${skills.map((sk) => `
+              <div class="sec-card">
+                <div class="set-row cursor-pointer" data-sk-toggle="${sk.id}">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-2 h-2 rounded-full shrink-0" style="background:${sk.color};box-shadow:0 0 8px ${sk.color}80;"></span>
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2"><span class="row-label">${sk.name}</span><span class="soft-pill" style="--pill-c:${sk.color};">${sk.tag}</span></div>
+                      <div class="row-hint truncate">${sk.when}</div>
+                    </div>
+                  </div>
+                  <span class="sk-arrow text-xs shrink-0" style="color:var(--p-fg-3);">编辑 ▼</span>
+                </div>
+                <div class="sk-body p-4 pt-3 border-t space-y-3" data-sk-body="${sk.id}" style="display:none;border-color:var(--p-edge);background:color-mix(in srgb,var(--p-well) 45%,transparent);">
+                  <div><label class="block text-xs font-medium mb-1" style="color:var(--p-fg-2);">触发时机</label><input class="set-input w-full" value="${sk.when}" /></div>
+                  <div><label class="block text-xs font-medium mb-1" style="color:var(--p-fg-2);">技能步骤说明</label><textarea class="set-input" rows="3">1. 先检查上下文中的设计规范与主题变量；
+2. 优先复用组件库中的统一控件与语义色；
+3. 完成后输出清晰的视觉验证清单。</textarea></div>
+                  <div class="flex justify-end gap-2"><button type="button" class="btn danger">删除技能</button><button type="button" class="btn primary" onclick="flashSaved()">保存修改</button></div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `;
+      document.getElementById('skSw').addEventListener('click', (e) => {
+        state.skillsEnabled = !state.skillsEnabled;
+        e.currentTarget.classList.toggle('on', state.skillsEnabled);
+        document.getElementById('skAutoRow').style.opacity = state.skillsEnabled ? '1' : '0.45';
+        document.getElementById('skListWrap').style.opacity = state.skillsEnabled ? '1' : '0.45';
+        flashSaved();
+      });
+      document.getElementById('skAutoSw').addEventListener('click', (e) => {
+        state.skillAutoEnable = !state.skillAutoEnable;
+        e.currentTarget.classList.toggle('on', state.skillAutoEnable);
+        flashSaved();
+      });
+      root.querySelectorAll('[data-sk-toggle]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const id = el.dataset.skToggle;
+          const body = root.querySelector(`[data-sk-body="${id}"]`);
+          const open = body.style.display === 'none';
+          body.style.display = open ? 'block' : 'none';
+          el.querySelector('.sk-arrow').textContent = open ? '收起 ▲' : '编辑 ▼';
+        });
+      });
+    }
+
+    /* ================= 运行页（局部子区切换，滑块丝滑滑动） ================= */
+    function mountAgentPage(root) {
+      root.innerHTML = `
+        <div class="flex items-center justify-between flex-wrap gap-2">
+          <div class="seg" id="agentSubSeg"><div class="seg-pill"></div>
+            <button type="button" data-sub="policy" class="${state.agentSubTab==='policy'?'active':''}">策略与沙箱</button>
+            <button type="button" data-sub="audit" class="${state.agentSubTab==='audit'?'active':''}">审计日志 (4)</button>
+            <button type="button" data-sub="tools" class="${state.agentSubTab==='tools'?'active':''}">可用工具 (6)</button>
+          </div>
+          <span class="soft-pill" style="--pill-c:#10b981;"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>Docker 隔离在线</span>
+        </div>
+        <div id="agentSubBody" class="space-y-4"></div>
+      `;
+
+      function renderAgentSub() {
+        const sub = document.getElementById('agentSubBody');
+        if (state.agentSubTab === 'policy') {
+          sub.innerHTML = `
+            <div>
+              <div class="sec-head"><span class="sec-title">执行策略</span></div>
+              <div class="sec-card">
+                <div class="set-row">
+                  <div><div class="row-label">最大步数</div><div class="row-hint">一轮对话最多调用模型几次，防止无限循环</div></div>
+                  <div class="stepper"><button type="button" id="stepMinus">−</button><span id="stepVal" class="tnum">${state.maxSteps}</span><button type="button" id="stepPlus">+</button></div>
+                </div>
+                <div class="set-row">
+                  <div><div class="row-label">自动修复轮数</div><div class="row-hint">代码运行报错时自动回传修复的上限；0 为关闭</div></div>
+                  <div class="stepper"><button type="button" id="fixMinus">−</button><span id="fixVal" class="tnum">${state.maxFixRounds}</span><button type="button" id="fixPlus">+</button></div>
+                </div>
+                <div class="set-row">
+                  <div><div class="row-label">命令确认</div><div class="row-hint">只读命令自动放行，修改类命令执行前弹窗确认</div></div>
+                  <div class="seg" id="cmdSeg"><div class="seg-pill"></div>
+                    ${[['ask','每次询问'],['readonly','只读自动'],['auto','全部自动']].map(([v,l]) => `<button type="button" data-v="${v}" class="${state.commandApproval===v?'active':''}">${l}</button>`).join('')}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="sec-head"><span class="sec-title">沙箱环境</span></div>
+              <div class="sec-card">
+                <div class="set-row">
+                  <div><div class="row-label">允许容器访问外网</div><div class="row-hint">关闭时容器内命令无法外联网络，提升安全性</div></div>
+                  <button type="button" id="sbxNetSw" class="a-switch ${state.sandboxNetwork?'on':''}"></button>
+                </div>
+                <div class="set-row-wrap">
+                  <div class="row-label">已授权工作区目录</div>
+                  <div class="space-y-1.5">
+                    ${[['/Users/cxwhhh/cxw/python/A/a-ai-feat-ui','读写','#0284c7'],['/Users/cxwhhh/.gemini/antigravity/brain','只读','#6e56cf']].map(([path, perm, col]) => `
+                      <div class="flex items-center justify-between gap-3 px-3 py-2 rounded-lg text-xs" style="background:var(--p-well);">
+                        <span class="mono break-all">${path}</span>
+                        <span class="soft-pill shrink-0" style="--pill-c:${col};">${perm}</span>
+                      </div>`).join('')}
+                  </div>
+                </div>
+              </div>
+            </div>
+          `;
+          requestAnimationFrame(() => initAllSegs(sub));
+          document.getElementById('stepMinus').addEventListener('click', () => { state.maxSteps = Math.max(1, state.maxSteps - 5); document.getElementById('stepVal').textContent = state.maxSteps; flashSaved(); });
+          document.getElementById('stepPlus').addEventListener('click', () => { state.maxSteps = Math.min(100, state.maxSteps + 5); document.getElementById('stepVal').textContent = state.maxSteps; flashSaved(); });
+          document.getElementById('fixMinus').addEventListener('click', () => { state.maxFixRounds = Math.max(0, state.maxFixRounds - 1); document.getElementById('fixVal').textContent = state.maxFixRounds; flashSaved(); });
+          document.getElementById('fixPlus').addEventListener('click', () => { state.maxFixRounds = Math.min(10, state.maxFixRounds + 1); document.getElementById('fixVal').textContent = state.maxFixRounds; flashSaved(); });
+          document.getElementById('sbxNetSw').addEventListener('click', (e) => { state.sandboxNetwork = !state.sandboxNetwork; e.currentTarget.classList.toggle('on', state.sandboxNetwork); flashSaved(); });
+          sub.querySelectorAll('#cmdSeg button').forEach((b) => b.addEventListener('click', () => {
+            state.commandApproval = b.dataset.v;
+            const seg = b.closest('.seg'); seg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b)); moveSegPill(seg); flashSaved();
+          }));
+        } else if (state.agentSubTab === 'audit') {
+          sub.innerHTML = `<div class="sec-card">${[
+            { id: 1, time: '12-02 00:14:08', cmd: 'pnpm typecheck', status: '允许', c: '#10b981', detail: '只读校验命令，自动放行，耗时 1.42s，退出码 0' },
+            { id: 2, time: '12-02 00:11:32', cmd: 'rm -rf dist/cache', status: '用户拒绝', c: '#d97706', detail: '等待审批后被用户点击拒绝，未执行删除操作' },
+            { id: 3, time: '12-01 23:52:19', cmd: 'curl https://example.com', status: '沙箱拦截', c: '#e11d48', detail: '沙箱外网开关关闭，网络请求被安全策略阻断' },
+            { id: 4, time: '12-01 23:41:05', cmd: 'git status -s', status: '允许', c: '#10b981', detail: '只读命令自动执行，耗时 0.08s' }
+          ].map((a) => `
+            <div class="set-row-wrap">
+              <button type="button" class="set-row-head w-full text-left cursor-pointer" data-audit="${a.id}">
+                <div class="flex items-center gap-3 min-w-0">
+                  <span class="mono text-xs tnum shrink-0" style="color:var(--p-fg-3);width:112px;">${a.time}</span>
+                  <span class="mono text-xs truncate font-medium">${a.cmd}</span>
+                </div>
+                <span class="soft-pill shrink-0" style="--pill-c:${a.c};">${a.status}</span>
+              </button>
+              <div class="audit-detail text-xs px-3 py-2 rounded-lg" style="display:none;background:var(--p-well);color:var(--p-fg-2);">${a.detail}</div>
+            </div>`).join('')}</div>`;
+          sub.querySelectorAll('[data-audit]').forEach((b) => b.addEventListener('click', () => {
+            const det = b.parentElement.querySelector('.audit-detail');
+            det.style.display = det.style.display === 'none' ? 'block' : 'none';
+          }));
+        } else {
+          sub.innerHTML = `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">${[
+            ['read_file','读取工作区文件与图片','#6e56cf'],['edit_file','精确局部补丁修改源码','#d97757'],
+            ['run_command','在受控沙箱中执行终端命令','#0284c7'],['search_web','联网检索实时技术文档','#0d9488'],
+            ['remember','自动沉淀长期偏好与教训','#c026d3'],['invoke_subagent','委派独立子代理并行调研','#d97706']
+          ].map(([name, desc, col]) => `
+            <div class="glow-card p-3.5 flex items-start gap-3" style="--glow:color-mix(in srgb,${col} 14%,transparent);--accent-ring:color-mix(in srgb,${col} 30%,var(--p-edge));">
+              <span class="w-2 h-2 rounded-full mt-1.5 shrink-0" style="background:${col};box-shadow:0 0 8px ${col}80;"></span>
+              <div><div class="mono text-xs font-semibold">${name}</div><div class="text-xs mt-0.5" style="color:var(--p-fg-3);">${desc}</div></div>
+            </div>`).join('')}</div>`;
+          bindGlowCards(sub);
+        }
+      }
+
+      requestAnimationFrame(() => initAllSegs(root));
+      renderAgentSub();
+      root.querySelectorAll('#agentSubSeg button').forEach((b) => b.addEventListener('click', () => {
+        if (state.agentSubTab === b.dataset.sub) return;
+        state.agentSubTab = b.dataset.sub;
+        const seg = b.closest('.seg'); seg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === b)); moveSegPill(seg);
+        renderAgentSub();
+      }));
+    }
+
+    /* ================= 存储页（局部清理更新） ================= */
+    function mountStoragePage(root) {
+      function buildStorageBody() {
+        const items = [
+          { id: 'run', label: '运行暂存文件', mb: 412, col: '#0284c7', grad: 'linear-gradient(90deg,#0284c7,#38bdf8)' },
+          { id: 'cache', label: '工具与容器缓存', mb: state.cleanedCache ? 18 : 684, col: '#6e56cf', grad: 'linear-gradient(90deg,#6e56cf,#a855f7)' },
+          { id: 'up', label: '上传附件', mb: 238, col: '#0d9488', grad: 'linear-gradient(90deg,#0d9488,#2dd4bf)' },
+          { id: 'out', label: '交付产出文件', mb: 196, col: '#d97757', grad: 'linear-gradient(90deg,#d97757,#f59e0b)' },
+          { id: 'test', label: '测试与评测现场', mb: 124, col: '#e11d48', grad: 'linear-gradient(90deg,#e11d48,#fb7185)' }
+        ];
+        const total = items.reduce((a, b) => a + b.mb, 0);
+        const fmtMb = (m) => m >= 1024 ? `${(m / 1024).toFixed(2)} GB` : `${m} MB`;
+        const navMeta = document.getElementById('navStorageMeta');
+        if (navMeta) navMeta.textContent = total >= 1024 ? `${(total / 1024).toFixed(1)}G` : `${total}M`;
+
+        document.getElementById('storageTotalText').innerHTML = `${fmtMb(total)} <span class="text-xs font-normal" style="color:var(--p-fg-3);">/ 4.00 GB 配额</span>`;
+        const bar = document.getElementById('storageBar');
+        bar.innerHTML = items.map((it) => `<div class="multi-seg" data-sid="${it.id}" style="flex:${Math.max(it.mb,36)};background:${it.grad};" title="${it.label}：${fmtMb(it.mb)}"></div>`).join('');
+        const list = document.getElementById('storageRows');
+        list.innerHTML = items.map((it) => `
+          <div class="flex items-center justify-between py-2.5 text-[13px] transition-opacity" data-srow="${it.id}" style="border-color:var(--p-edge);">
+            <div class="flex items-center gap-2.5"><span class="w-2 h-2 rounded-full" style="background:${it.col};"></span><span>${it.label}</span></div>
+            <div class="flex items-center gap-4 tnum">
+              <span class="text-xs" style="color:var(--p-fg-3);width:42px;text-align:right;">${Math.round(it.mb/total*100)}%</span>
+              <span class="font-semibold" style="width:76px;text-align:right;">${fmtMb(it.mb)}</span>
+            </div>
+          </div>`).join('');
+
+        root.querySelectorAll('[data-sid],[data-srow]').forEach((el) => {
+          const id = el.dataset.sid || el.dataset.srow;
+          el.addEventListener('mouseenter', () => {
+            bar.classList.add('filtering');
+            bar.querySelectorAll('[data-sid]').forEach(s => s.classList.toggle('hi', s.dataset.sid === id));
+            list.querySelectorAll('[data-srow]').forEach(r => { r.style.opacity = r.dataset.srow === id ? '1' : '0.38'; });
+          });
+          el.addEventListener('mouseleave', () => {
+            bar.classList.remove('filtering');
+            bar.querySelectorAll('[data-sid]').forEach(s => s.classList.remove('hi'));
+            list.querySelectorAll('[data-srow]').forEach(r => { r.style.opacity = '1'; });
+          });
+        });
+      }
+
+      root.innerHTML = `
+        <div>
+          <div class="sec-head"><span class="sec-title">空间占用总览</span><span id="storageTotalText" class="text-sm font-semibold tnum"></span></div>
+          <div class="sec-card p-4 space-y-4">
+            <div id="storageBar" class="multi-bar"></div>
+            <div id="storageRows" class="divide-y" style="border-color:var(--p-edge);"></div>
+          </div>
+        </div>
+        <div>
+          <div class="sec-head"><span class="sec-title">缓存清理与配额</span></div>
+          <div class="sec-card">
+            <div class="set-row">
+              <div><div class="row-label">清理工具与容器缓存</div><div id="cleanHint" class="row-hint">${state.cleanedCache?'缓存已清理完成':'安全释放可重建的构建缓存，不影响历史会话'}</div></div>
+              <button type="button" id="cleanCacheBtn" class="btn ${state.cleanedCache?'':'danger'}" ${state.cleanedCache?'disabled':''}>${state.cleanedCache?'已清理':'立即清理'}</button>
+            </div>
+            <div class="set-row">
+              <div><div class="row-label">单轮临时空间上限</div><div class="row-hint">限制 Docker 沙箱单轮运行产生的暂存上限</div></div>
+              <div class="flex items-center gap-2">
+                <div class="flex items-center rounded-lg border overflow-hidden" style="border-color:var(--p-edge);background:var(--p-well);">
+                  <input type="number" value="${state.dockerQuota}" class="tnum text-right px-2.5 text-sm bg-transparent border-0 outline-none" style="width:82px;height:31px;color:var(--p-fg);" />
+                  <span class="text-xs px-2.5" style="color:var(--p-fg-3);">MiB</span>
+                </div>
+                <button type="button" class="btn primary" onclick="flashSaved()">保存</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      buildStorageBody();
+      document.getElementById('cleanCacheBtn').addEventListener('click', (e) => {
+        state.cleanedCache = true;
+        e.currentTarget.disabled = true;
+        e.currentTarget.className = 'btn';
+        e.currentTarget.textContent = '已清理';
+        document.getElementById('cleanHint').textContent = '缓存已清理完成';
+        buildStorageBody();
+        flashSaved();
+      });
+    }
+
+    /* ================= 快捷键与关于 ================= */
+    function mountKeysPage(root) {
+      const groups = [
+        { title: '消息输入', items: [['发送消息', ['Enter']], ['换行', ['Shift', 'Enter']], ['聚焦输入框', ['/']]] },
+        { title: '界面导航', items: [['新建对话', ['⌘', 'K']], ['展开 / 收起左侧栏', ['⌘', 'B']], ['打开 / 关闭任务卡片', ['⌘', '\\']]] },
+        { title: '设置与控制', items: [['打开设置', ['⌘', ',']], ['停止运行 / 关闭弹窗', ['Esc']]] }
+      ];
+      root.innerHTML = groups.map((g) => `
+        <div><div class="sec-head"><span class="sec-title">${g.title}</span></div>
+          <div class="sec-card">${g.items.map(([l, ks]) => `
+            <div class="set-row" style="padding:10px 16px;">
+              <span class="text-[13.5px]">${l}</span>
+              <div class="flex items-center gap-1.5">${ks.map((k, i) => `${i?'<span class="text-xs" style="color:var(--p-fg-3);">+</span>':''}<kbd class="keycap mono">${k}</kbd>`).join('')}</div>
+            </div>`).join('')}
+          </div>
+        </div>`).join('');
+    }
+
+    function mountAboutPage(root) {
+      root.innerHTML = `
+        <div class="sec-card p-5 flex items-center justify-between gap-4 flex-wrap"
+          style="background-image: radial-gradient(280px circle at 6% 20%, rgba(217,119,87,0.12), transparent 65%), radial-gradient(240px circle at 95% 80%, rgba(110,86,207,0.1), transparent 65%);">
+          <div class="flex items-center gap-4">
+            <div class="glass-badge w-12 h-12 rounded-2xl text-xl font-bold" style="--gb-color:#d97757;">A</div>
+            <div>
+              <div class="flex items-center gap-2"><strong class="text-lg tracking-tight">A.ai</strong><span class="soft-pill mono" style="--pill-c:#d97757;">v0.2.1</span></div>
+              <div class="text-xs mt-0.5" style="color:var(--p-fg-2);">Apple 容器质感 × Claude 温润多色的工程协作 AI Agent</div>
+            </div>
+          </div>
+          <button type="button" class="btn primary" onclick="flashSaved()">检查更新</button>
+        </div>
+
+        <div><div class="sec-head"><span class="sec-title">系统架构</span></div>
+          <div class="sec-card">
+            ${[
+              ['前端界面', 'React 19、Vite、TypeScript，Web 与 Electron 桌面端共用界面资源。', ['apps/web/', 'packages/ui/']],
+              ['服务端接口', 'Node.js 原生 HTTP 服务，统一处理鉴权、文件与 SSE 流式事件。', ['apps/server/src/main.ts']],
+              ['Agent 循环', '按轮组装上下文、调用模型与沙箱工具，支持刷新断线重连。', ['packages/agent-loop/src/run.ts']],
+              ['数据与恢复', 'SQLite 保存会话、用量日志与检查点，支持文件写入核验。', ['packages/storage/', 'packages/session/']]
+            ].map(([t, d, ps]) => `
+              <div class="set-row items-start">
+                <div class="text-xs font-semibold shrink-0 pt-0.5" style="width:96px;color:var(--p-fg-2);">${t}</div>
+                <div class="flex-1 min-w-0 space-y-1.5">
+                  <div class="text-[13px] leading-relaxed">${d}</div>
+                  <div class="flex flex-wrap gap-1.5">${ps.map(p => `<code class="mono text-[11.5px] px-2 py-0.5 rounded-md" style="background:var(--p-well);color:var(--p-fg-2);border:1px solid var(--p-edge);">${p}</code>`).join('')}</div>
+                </div>
+              </div>`).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    /* ================= 仅在切换标签页时挂载对应视图 ================= */
+    function mountCurrentTab() {
+      const meta = NAV_ITEMS.find(i => i.id === state.tab);
+      document.getElementById('pageTitle').textContent = meta.label;
+      document.getElementById('pageSubtitle').textContent = meta.sub;
+      const hi = document.getElementById('headerIcon');
+      hi.style.setProperty('--gb-color', meta.accent);
+      hi.innerHTML = meta.icon;
+
+      const root = document.getElementById('pageContent');
+      root.classList.remove('tab-enter');
+      void root.offsetWidth;
+      root.classList.add('tab-enter');
+
+      if (state.tab === 'usage') mountUsagePage(root);
+      else if (state.tab === 'general') mountGeneralPage(root);
+      else if (state.tab === 'model') mountModelPage(root);
+      else if (state.tab === 'memory') mountMemoryPage(root);
+      else if (state.tab === 'skills') mountSkillsPage(root);
+      else if (state.tab === 'agent') mountAgentPage(root);
+      else if (state.tab === 'storage') mountStoragePage(root);
+      else if (state.tab === 'keys') mountKeysPage(root);
+      else if (state.tab === 'about') mountAboutPage(root);
+    }
+
+    window.addEventListener('resize', () => { initAllSegs(document); positionNavSlider(true); });
+
+    buildNavOnce();
+    mountCurrentTab();
+    requestAnimationFrame(() => {
+      initAllSegs(document);
+      positionNavSlider(true);
+    });
+  </script>
+</body>
+</html>
