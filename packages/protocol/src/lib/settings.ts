@@ -271,6 +271,10 @@ export interface UsageStats {
   toolMs: number;
   byTool: { name: string; count: number; errors: number; avgMs: number }[];
   byDay: { date: string; turns: number; tokens: number }[]; // 最近 14 天
+  /** 最近 252 天（36 周 × 7 天）按日统计，供年度热力图、近 30 天与近 7 天视图使用 */
+  byDayLong?: { date: string; turns: number; tokens: number }[];
+  /** 单轮任务最长耗时（毫秒，累计该轮模型与工具耗时） */
+  longestTaskMs?: number;
   /** 按用途分：对话 / 上下文压缩 / 记忆整理 / 技能学习 */
   byKind: { kind: "chat" | "compact" | "reflect" | "learn"; calls: number; tokens: number }[];
   /** 其中按字数估算的 token（API 没返回用量的调用） */
