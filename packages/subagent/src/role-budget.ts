@@ -69,18 +69,26 @@ export class TokenBudget {
   constructor(private available: number) {}
 
   /** 给最低可用输出预留空间，剩余部分可通过缩短历史工具片段满足。 */
-  get inputRoom() { return this.available - 128; }
+  get inputRoom() { return Number.isFinite(this.available) ? this.available - 128 : 0; }
 
   reserve(input: number, maxOutput = 2_048, keep = 0) {
+    if (!Number.isFinite(this.available) || !Number.isFinite(input) || input < 0 || !Number.isFinite(maxOutput) || !Number.isFinite(keep)) {
+      return null;
+    }
     const output = Math.min(maxOutput, this.available - input - keep);
-    if (output < 128) return null;
+    if (!Number.isFinite(output) || output < 128) return null;
     const amount = input + output;
     this.available -= amount;
     return {
       output,
-      settle: (usage: Usage) => { this.available += amount - usage.inputTokens - usage.outputTokens; },
+      // 第三方模型若返回 NaN 或负数用量，按本次预留额保守扣减，防止可用额度被污染成 NaN 导致预算永久失效。
+      settle: (usage: Usage) => {
+        const spentIn = Number.isFinite(usage.inputTokens) && usage.inputTokens >= 0 ? usage.inputTokens : input;
+        const spentOut = Number.isFinite(usage.outputTokens) && usage.outputTokens >= 0 ? usage.outputTokens : output;
+        this.available += amount - spentIn - spentOut;
+      },
     };
   }
 
-  exhausted() { return this.available <= 0; }
+  exhausted() { return !Number.isFinite(this.available) || this.available <= 0; }
 }

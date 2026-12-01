@@ -14,6 +14,9 @@ export function admitDelegation(task: TaskContract, disabled: Record<string, str
   return { role, definition, limits: budgetLimits(role, task.budget ?? {}, contextWindow) };
 }
 
+/** 单次分工计划允许的最大子任务数（与中断恢复上限保持一致，防止幻觉一次性拉起上百并发流）。 */
+export const MAX_DELEGATION_ASSIGNMENTS = 40;
+
 /** 父 Agent 提交整份分工后才开始工作。按同一口径命名的事实只能由一个分工交付。 */
 export function parseDelegationPlan(raw: Record<string, unknown>) {
   for (const key of Object.keys(raw)) {
@@ -28,6 +31,9 @@ export function parseDelegationPlan(raw: Record<string, unknown>) {
   }
   if (!Array.isArray(assignments) || !assignments.length) {
     throw new SubagentRequestError("分工计划需要至少一个任务");
+  }
+  if (assignments.length > MAX_DELEGATION_ASSIGNMENTS) {
+    throw new SubagentRequestError(`单次分工计划最多包含 ${MAX_DELEGATION_ASSIGNMENTS} 个子任务`);
   }
   const entries = assignments.map((assignment: unknown) => {
     if (!assignment || typeof assignment !== "object" || Array.isArray(assignment)) {

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import nodePath from "node:path";
 import type { ChatMessage, LLMProvider, ToolCall, ToolSpec, Usage } from "../../llm/src/types";
 import { requireModelEnd } from "../../llm/src/stream";
 import { logUsage } from "../../application/usage/src/usage";
@@ -69,7 +70,8 @@ const mayHaveWritten = (task: TaskRecord) => isFileRevision(task) || !!task.writ
 const recoverable = (task: TaskRecord, paused: boolean, verifications?: readonly FileWriteVerification[]) =>
   RETRYABLE.has(task.status) && !paused && (!mayHaveWritten(task) || (!isFileRevision(task) && !!verifications && canSafelyRecoverWrites(verifications)));
 const pathKey = (filePath: string) => {
-  const normalized = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  // 规范化冗余斜杠与 a/../b 相对段，防止主对话与子任务用不同拼写穿透并发写锁。
+  const normalized = nodePath.posix.normalize(filePath.replace(/\\/g, "/")).replace(/^\.\//, "");
   return process.platform === "linux" ? normalized : normalized.toLowerCase();
 };
 const ownerKey = (owner: TaskOwner) => `${owner.userId}\0${owner.sessionId}`;
@@ -430,11 +432,13 @@ export class SubagentOrchestrator {
       });
     this.running.set(record.id, { sessionId: ctx.sessionId, userId: ctx.userId, name: subagentName(record.contract), stop, finished, writePaths: scope.writablePaths,
       send: (content) => {
+        if (typeof content !== "string" || !content.trim()) throw new SubagentRequestError("补充消息不能为空", 400);
+        if (content.length > 4_000) throw new SubagentRequestError("补充消息长度不能超过 4000 字符", 400);
         if (signal.aborted || !chat.save) throw new SubagentRequestError("子 Agent 已结束或正在收尾", 409);
         if (chat.messages.slice(historyLength).filter(({ role }) => role === "user").length + chat.pending.length >= 20) {
           throw new SubagentRequestError("当前子任务的补充消息已达上限", 409);
         }
-        const message: StoredMessage = { id: randomUUID(), role: "user", content, createdAt: Date.now() };
+        const message: StoredMessage = { id: randomUUID(), role: "user", content: content.trim(), createdAt: Date.now() };
         chat.pending.push(message);
         try { chat.save(); } catch (error) { chat.pending.pop(); throw error; }
         return message;
@@ -637,6 +641,9 @@ export class SubagentOrchestrator {
         if (status === "completed") {
           status = "partial";
           blocker = { code: "acceptance", detail: "补证结果未保留原有的已验收内容" };
+        } else if (status === "failed" && (assessed.facts.length > 0 || assessed.acceptance.some((c) => c.met) || evidence.length > 0)) {
+          status = "partial";
+          blocker ??= { code: "model", detail: "补证步骤未返回有效内容，已保留此前已核验结果" };
         }
       }
     }

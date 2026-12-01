@@ -48,9 +48,21 @@ export interface TaskResult {
 
 interface ResultBody { summary?: unknown; checks?: unknown; unresolved?: unknown; facts?: unknown; review?: unknown; reply?: unknown }
 
+/** 从模型回复中提取 JSON 对象正文，兼容 <think> 思考块、前置说明和 ```json 围栏。 */
+function extractJsonText(text: string): string {
+  const stripped = text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (stripped.startsWith("{") && stripped.endsWith("}")) return stripped;
+  const fenced = /```(?:json)?[ \t]*(?:\r?\n)?([\s\S]*?)```/i.exec(stripped);
+  if (fenced) return fenced[1].trim();
+  const start = stripped.indexOf("{");
+  const end = stripped.lastIndexOf("}");
+  if (start >= 0 && end > start) return stripped.slice(start, end + 1);
+  return stripped;
+}
+
 function readResultBody(text: string): ResultBody | undefined {
   try {
-    const value: unknown = JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ""));
+    const value: unknown = JSON.parse(extractJsonText(text));
     if (value && typeof value === "object" && !Array.isArray(value)) return value as ResultBody;
   } catch { /* 不完整的 JSON 继续走已有的部分结果和缺口判定。 */ }
 }
@@ -85,7 +97,7 @@ export function readReviewConcern(text: string, excerpts: ReadonlyMap<string, st
 
 export function readReviewDecision(text: string) {
   let value: { action?: unknown; reason?: unknown };
-  try { value = JSON.parse(text.trim()); } catch { return; }
+  try { value = JSON.parse(extractJsonText(text)); } catch { return; }
   if (!value || typeof value.reason !== "string" || !value.reason.trim()) return;
   const { action } = value;
   if (action === "accept" || action === "revise" || action === "stop") return { action, reason: value.reason.trim().slice(0, 500) };
@@ -172,9 +184,13 @@ function evidenceContains(text: string | undefined, quote: string) {
   } catch { return false; }
 }
 
-const numberPattern = "([-+]?\\d+(?:\\.\\d+)?)";
-const unitPattern = "(°\\s*[CF]?|摄氏度|华氏度|度|%|mm|cm|km|m|kg|g)";
-const readingPattern = new RegExp(`^${numberPattern}\\s*${unitPattern}?$`, "i");
+// 支持千分位逗号（如 1,200），并对负号加前置边界防止把日期 "2026-5" 里的 "-5" 误当成负数；
+// 对英文单位加后置字母边界，防止把 "100ms" 误匹配成 "100 m"、把 "50GB" 误匹配成 "50 g"。
+const numberBody = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?";
+const numberPattern = `((?:(?<![\\dA-Za-z])[-+])?${numberBody})`;
+const unitPattern = "(°\\s*[CF](?![A-Za-z])|°|摄氏度|华氏度|度|%|(?:mm|cm|km|m|kg|g)(?![A-Za-z]))";
+const readingPattern = new RegExp(`^([-+]?${numberBody})\\s*${unitPattern}?$`, "i");
+const parseNum = (raw: string) => Number(raw.replace(/,/g, ""));
 
 function unitCode(unit: string | undefined) {
   if (!unit) return undefined;
@@ -184,7 +200,7 @@ function unitCode(unit: string | undefined) {
   return value === "度" ? "°" : value;
 }
 
-/** 完整数值和单位要在引文同一处匹配，避免把“下午 2 点记录 29°C”误用为 2°C。 */
+/** 完整数值和单位要在引文同一处匹配，避免把“下午 2 点记录 29°C”误用为 2°C，或把 100ms 误用为 100m。 */
 function matchesMeasurement(value: string, quote: string, factKey: string) {
   const declared = /:temp:(c|f)$/.exec(factKey)?.[1];
   const numeric = readingPattern.exec(normalizeQuote(value));
@@ -192,8 +208,8 @@ function matchesMeasurement(value: string, quote: string, factKey: string) {
   const unit = unitCode(numeric[2]);
   if (declared && unit && declared !== unit) return false;
   const expected = declared ?? unit;
-  const readings = normalizeQuote(quote).matchAll(new RegExp(`${numberPattern}\\s*${unitPattern}?`, "gi"));
-  return Array.from(readings).some((item) => Number(item[1]) === Number(numeric[1]) && (!expected || unitCode(item[2]) === expected));
+  const readings = normalizeQuote(quote).matchAll(new RegExp(`(?<![\\d.])${numberPattern}(?!\\d)\\s*${unitPattern}?`, "gi"));
+  return Array.from(readings).some((item) => parseNum(item[1]) === parseNum(numeric[1]) && (!expected || unitCode(item[2]) === expected));
 }
 
 export function resultToolStatus(status: TerminalTaskStatus): ToolStatus {

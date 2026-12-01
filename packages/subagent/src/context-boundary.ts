@@ -1,5 +1,6 @@
 import type { ChatMessage, ToolSpec } from "../../llm/src/types";
 import type { Session } from "../../protocol/src/lib/shared";
+import { SUBAGENT_REFERENCE_TAG } from "../../protocol/src/lib/message-tags";
 import { estimateRequest } from "../../context-engine/src/context";
 import { estimateTokens } from "../../protocol/src/lib/tokens";
 import type { CapabilityScope } from "./capability-scope";
@@ -51,22 +52,57 @@ export const READ_EVIDENCE_SPEC: ToolSpec = {
 type EvidenceFocus = { terms: string[]; quotes: ReadonlyMap<string, string[]> };
 const evidenceLabel = /^\[(?:原文 )?([CDE]\d+(?:\.\d+)?)\]/;
 
-/** 只压缩请求副本。给各段按剩余 token 分配篇幅，优先保留已引用引文和与分工相关的原文行。 */
+/** 估算单条消息的粗略 token 占用，便于在超限时按密度裁剪。 */
+function messageTokens(m: ChatMessage) {
+  let n = 4 + estimateTokens(m.content ?? "") + estimateTokens(m.reasoning ?? "");
+  for (const c of m.toolCalls ?? []) n += estimateTokens(c.name) + estimateTokens(c.arguments);
+  return n;
+}
+
+/** 构造严格更短且合法的 JSON 参数占位，避免大文件写入参数把后续步骤撑爆。 */
+function shrinkArgs(args: string): string {
+  const note = `参数共 ${args.length} 字，已在子任务上下文中省略`;
+  for (const size of [200, 80, 0]) {
+    const candidate = size > 0
+      ? JSON.stringify({ _omitted: note, preview: args.slice(0, size) })
+      : JSON.stringify({ _omitted: note });
+    if (candidate.length < args.length) return candidate;
+  }
+  return args;
+}
+
+/** 按头 70% + 尾 30% 裁短超长文本，保证结果严格短于原文。 */
+function clipHeadTail(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const head = Math.floor(limit * 0.7);
+  const tail = Math.max(0, limit - head);
+  const notice = `\n…【子任务上下文裁剪：省略 ${text.length - limit} 字】…\n`;
+  return head + tail + notice.length < text.length
+    ? `${text.slice(0, head)}${notice}${tail > 0 ? text.slice(-tail) : ""}`
+    : `${text.slice(0, Math.max(1, head))}…${tail > 1 ? text.slice(-(tail - 1)) : ""}`;
+}
+
+/** 只压缩请求副本。先按相关性裁工具证据，仍超限时继续收紧旧参数、长消息与旧协议块，确保收敛到 limit 内。 */
 export function boundedContext(messages: ChatMessage[], tools: ToolSpec[] | undefined, limit: number, focus?: EvidenceFocus) {
+  const safeLimit = Math.max(256, Math.floor(limit));
   const full = estimateRequest(messages, tools);
-  if (full <= limit) return { messages: [...messages], tokens: full, compactedEvidence: false };
-  const copy = [...messages];
-  const entries = messages.flatMap((message, index) => {
+  if (full <= safeLimit) return { messages: [...messages], tokens: full, compactedEvidence: false };
+  const copy = messages.map((m) => ({
+    ...m,
+    toolCalls: m.toolCalls?.map((call) => ({ ...call })),
+  }));
+  const entries = copy.flatMap((message, index) => {
     if (message.role !== "tool" || estimateTokens(message.content) < 70) return [];
     const id = evidenceLabel.exec(message.content)?.[1];
     const header = id ? `[${id}] 证据节选，按编号调用 read_evidence 回读。` : "工具回执节选。";
     const pinned = id ? [...new Set(focus?.quotes.get(id) ?? [])] : [];
     const base = [header, ...pinned].join("\n");
     if (estimateTokens(base) >= estimateTokens(message.content)) return [];
+    const original = { ...message };
     copy[index] = { ...message, content: base };
-    return [{ message, index, id, base, body: id ? message.content.split("\n").slice(1).join("\n") : message.content }];
+    return [{ message: original, index, id, base, body: id ? original.content.split("\n").slice(1).join("\n") : original.content }];
   });
-  let room = Math.max(0, limit - estimateRequest(copy, tools));
+  let room = Math.max(0, safeLimit - estimateRequest(copy, tools));
   const terms = new Set((focus?.terms.join(" ").toLowerCase().match(/[a-z0-9_-]{3,}|\p{Script=Han}{2,6}/gu) ?? []).slice(0, 60));
   let weights = entries.length + Number(entries.length > 0);
   let compactedEvidence = false;
@@ -94,9 +130,70 @@ export function boundedContext(messages: ChatMessage[], tools: ToolSpec[] | unde
       copy[entry.index].content = [entry.base, ...kept.map(({ part }) => part)].join("\n");
       compactedEvidence ||= !!entry.id;
     }
-    room -= estimateTokens(copy[entry.index].content) - baseCost;
+    room = Math.max(0, room - (estimateTokens(copy[entry.index].content) - baseCost));
   }
-  return { messages: copy, tokens: estimateRequest(copy, tools), compactedEvidence };
+
+  let total = estimateRequest(copy, tools);
+  if (total <= safeLimit) return { messages: copy, tokens: total, compactedEvidence };
+
+  // 第 2 级兜底：清理大工具调用参数（如 implementation 写大文件的 128k arguments）、思考链与长助手正文。
+  for (let i = 1; i < copy.length && total > safeLimit; i++) {
+    const m = copy[i];
+    if (m.role !== "assistant") continue;
+    const before = messageTokens(m);
+    m.reasoning = undefined;
+    m.raw = undefined;
+    if (m.toolCalls?.length) {
+      m.toolCalls = m.toolCalls.map((call) => (call.arguments.length > 320 ? { ...call, arguments: shrinkArgs(call.arguments) } : call));
+    }
+    if (m.content.length > 600) m.content = clipHeadTail(m.content, 600);
+    total += messageTokens(m) - before;
+  }
+  if (total <= safeLimit) return { messages: copy, tokens: total, compactedEvidence };
+
+  // 第 3 级兜底：处理超长非引用型 user 消息（例如 compactChildHistory 传入的 [system, user] 压缩输入）；
+  // 显式继承的 SUBAGENT_REFERENCE_TAG 资料绝不静默裁丢，若连初始引用材料本身都超预算则交由上层报 budget 阻塞。
+  for (let i = copy.length - 1; i >= 1 && total > safeLimit; i--) {
+    const m = copy[i];
+    if (m.role !== "user" || m.content.length <= 400 || m.content.startsWith(SUBAGENT_REFERENCE_TAG)) continue;
+    for (let round = 0; round < 4 && total > safeLimit && m.content.length > 400; round++) {
+      const before = messageTokens(m);
+      const excess = total - safeLimit;
+      const msgTok = Math.max(1, estimateTokens(m.content));
+      const charsPerToken = Math.max(1, m.content.length / msgTok);
+      const trim = Math.max(1, Math.ceil(excess * charsPerToken * 1.15));
+      const target = Math.max(400, m.content.length - trim);
+      const next = clipHeadTail(m.content, target);
+      if (next.length >= m.content.length) break;
+      m.content = next;
+      total += messageTokens(m) - before;
+    }
+  }
+  if (total <= safeLimit) return { messages: copy, tokens: total, compactedEvidence };
+
+  // 第 4 级终极兜底：保留初始前缀（system、初始任务与 SUBAGENT_REFERENCE_TAG），仅对后续执行步骤按完整协议块整块淘汰。
+  let execStart = 1;
+  while (execStart < copy.length && copy[execStart].role === "user") execStart++;
+  const blocks: { msgs: ChatMessage[]; tokens: number }[] = [];
+  for (let i = execStart; i < copy.length; ) {
+    const start = i;
+    const m = copy[i++];
+    if (m.role === "assistant" && m.toolCalls?.length) {
+      while (i < copy.length && copy[i].role === "tool") i++;
+    }
+    const slice = copy.slice(start, i);
+    blocks.push({ msgs: slice, tokens: slice.reduce((sum, item) => sum + messageTokens(item), 0) });
+  }
+  if (blocks.length > 1) {
+    let dropIdx = 0;
+    while (total > safeLimit && dropIdx < blocks.length - 1) {
+      total -= blocks[dropIdx].tokens;
+      dropIdx++;
+    }
+    const kept = [...copy.slice(0, execStart), ...blocks.slice(dropIdx).flatMap((b) => b.msgs)];
+    return { messages: kept, tokens: estimateRequest(kept, tools), compactedEvidence };
+  }
+  return { messages: copy, tokens: total, compactedEvidence };
 }
 
 export function readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMap<string, string>) {
@@ -105,12 +202,19 @@ export function readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMa
   if (!source) throw new Error("证据编号不在当前子任务的可用范围内");
   const query = typeof args.query === "string" ? args.query.trim().slice(0, 200) : "";
   const offset = typeof args.offset === "number" && Number.isSafeInteger(args.offset) ? Math.max(0, args.offset) : 0;
-  const match = query ? source.toLowerCase().indexOf(query.toLowerCase(), offset) : offset;
-  if (match < 0) throw new Error("证据没有找到这个关键词，可以按偏移回读");
-  const start = Math.max(offset, match - 240);
-  const end = Math.min(source.length, start + 1_600);
-  if (start >= source.length) throw new Error("证据已读到末尾");
-  return `[原文 ${id}]\n${source.slice(start, end)}${end < source.length ? `\n（nextOffset=${end}）` : ""}`;
+  // 按 Unicode 码点数组计算偏移与切片，防止截断 4 字节 Emoji/生僻字时劈裂 UTF-16 代理对。
+  const chars = Array.from(source);
+  if (offset >= chars.length) throw new Error("证据已读到末尾");
+  let start = offset;
+  if (query) {
+    const tailText = chars.slice(offset).join("");
+    const matchUtf16 = tailText.toLowerCase().indexOf(query.toLowerCase());
+    if (matchUtf16 < 0) throw new Error("证据没有找到这个关键词，可以按偏移回读");
+    const matchPoint = offset + Array.from(tailText.slice(0, matchUtf16)).length;
+    start = Math.max(offset, matchPoint - 240);
+  }
+  const end = Math.min(chars.length, start + 1_600);
+  return `[原文 ${id}]\n${chars.slice(start, end).join("")}${end < chars.length ? `\n（nextOffset=${end}）` : ""}`;
 }
 
 export const CHILD_COMPACTION_PROMPT = `你是子任务上下文整理器。请把较早的执行步骤压缩成紧凑的工作态 JSON，供后续步骤继续完成同一分工。
@@ -165,10 +269,21 @@ function excerptContains(text: string | undefined, quote: string) {
   } catch { return false; }
 }
 
+/** 从模型输出中提取 JSON 对象文本，兼容 <think> 思考块、前置说明文字和 ```json 围栏。 */
+function extractChildJson(raw: string): string {
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
+  if (stripped.startsWith("{") && stripped.endsWith("}")) return stripped;
+  const fenced = /```(?:json)?[ \t]*(?:\r?\n)?([\s\S]*?)```/i.exec(stripped);
+  if (fenced) return fenced[1].trim();
+  const start = stripped.indexOf("{");
+  const end = stripped.lastIndexOf("}");
+  if (start >= 0 && end > start) return stripped.slice(start, end + 1);
+  return stripped;
+}
+
 /** 回检子任务阶段工作态：只保留能在已保存证据原文中核对到的引文，过滤幻觉引用。 */
 export function validateChildCompaction(raw: string, excerpts: ReadonlyMap<string, string>) {
-  const cleaned = raw.trim().replace(/^```(?:json)?\s*|\s*```$/gi, "");
-  const parsed: unknown = JSON.parse(cleaned);
+  const parsed: unknown = JSON.parse(extractChildJson(raw));
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("子任务摘要必须是 JSON 对象");
   const obj = parsed as Record<string, unknown>;
   const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim().slice(0, 1_200) : "";

@@ -1,4 +1,7 @@
 const MIN_REPEAT_CHARS = 96;
+/** 纯装饰性分割线（如代码注释 ==== / ---- / =-=-）允许更长，避免合法代码格式被误杀。 */
+const MIN_DECORATIVE_REPEAT_CHARS = 512;
+const DECORATIVE_UNIT = /^[-=_*#~.|/\\]+$/;
 const MIN_REPEATS = 4;
 const TAIL_CHARS = 2_048;
 const SAMPLE_INTERVAL = 32;
@@ -23,7 +26,10 @@ export class StreamRepetition {
       let start = tail.length - period;
       while (start > 0 && tail[start - 1] === tail[start - 1 + period]) start--;
       const count = tail.length - start;
-      if (count >= Math.max(MIN_REPEAT_CHARS, MIN_REPEATS * period)) return count;
+      const minChars = DECORATIVE_UNIT.test(tail.slice(tail.length - period))
+        ? MIN_DECORATIVE_REPEAT_CHARS
+        : MIN_REPEAT_CHARS;
+      if (count >= Math.max(minChars, MIN_REPEATS * period)) return count;
     }
     return 0;
   }
