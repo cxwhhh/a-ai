@@ -134,14 +134,17 @@ export const IWrench = lib("tool");
 
 /* ---------- 用户菜单 / 设置用的图标 ---------- */
 export const IGear = lib("settings");
+export const IUser = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base({ strokeWidth: 1.3, ...p })}><circle cx="8" cy="5.5" r="2.5" /><path d="M3.2 13.4c.7-2.4 2.4-3.7 4.8-3.7s4.1 1.3 4.8 3.7" /></svg>
+);
 export const IChart = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...base(p)}><path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5" /></svg>
+  <svg {...base({ strokeWidth: 1.3, ...p })}><path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5" /></svg>
 );
 export const IKeyboard = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...base(p)}><rect x="1.5" y="4" width="13" height="8" rx="1.5" /><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6" /></svg>
+  <svg {...base({ strokeWidth: 1.3, ...p })}><rect x="2" y="4" width="12" height="8" rx="1.5" /><path d="M4 6.5h.01M6.5 6.5h.01M9 6.5h.01M11.5 6.5h.01M5 9.5h6" /></svg>
 );
 export const IInfo = (p: SVGProps<SVGSVGElement>) => (
-  <svg {...base(p)}><circle cx="8" cy="8" r="5.8" /><path d="M8 7.3v3.7M8 5h.01" /></svg>
+  <svg {...base({ strokeWidth: 1.3, ...p })}><circle cx="8" cy="8" r="5.8" /><path d="M8 7.3v3.7M8 5h.01" /></svg>
 );
 export const IChip = lib("agent");
 export const IModel = (p: SVGProps<SVGSVGElement>) => (

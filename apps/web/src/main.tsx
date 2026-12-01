@@ -1,8 +1,8 @@
 import { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import "../../../packages/ui/src/fonts/fonts.css";
-import "../../../packages/ui/src/globals.css";
 import "../../../packages/ui/src/styles/boardui/index.css";
+import "../../../packages/ui/src/globals.css";
 import { Intro } from "../../../packages/ui/src/components/Intro";
 import { Workspace } from "../../../packages/ui/src/components/Workspace";
 

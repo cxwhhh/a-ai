@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { IconButton } from "./base/buttons/icon-button";
+import { InlineConfirm, SettingsRow, SettingsSection } from "./SettingsPrimitives";
 import { IRetry } from "./Icons";
 
 type Usage = { bytes: number; count: number };
@@ -28,7 +28,7 @@ export function StoragePane() {
   };
   useEffect(() => { void load().catch((error) => setStatus(error.message)); }, []);
 
-  const change = async (action: string) => {
+  const change = async (action: "refresh" | "clear-cache" | "clear-tests" | "set-quota") => {
     setBusy(true);
     setStatus("");
     try {
@@ -41,40 +41,69 @@ export function StoragePane() {
         setStatus(action === "set-quota" ? "配额已保存，从下一轮临时执行开始生效。"
           : `已回收 ${result.removed} 项${result.failed ? `，${result.failed} 项暂无法回收` : ""}。`);
       }
-    } catch (error) { setStatus(error instanceof Error ? error.message : "操作失败"); }
+    } catch (error) {
+      if (action === "clear-tests") throw error;
+      setStatus(error instanceof Error ? error.message : "操作失败");
+    }
     finally { setBusy(false); }
   };
 
-  return (
-    <section className="set-sec">
-      <div className="set-sec-head"><div className="flex items-center justify-between"><h3>存储占用</h3><IconButton icon={IRetry} size="small" aria-label="刷新存储用量" disabled={busy} onClick={() => void change("refresh")} /></div></div>
-      {data ? <div className="set-group">
-        <div className="set-row"><span className="set-label">上传附件</span><span>{format(data.workspace.uploads)}</span></div>
-        <div className="set-row"><span className="set-label">交付文件</span><span>{format(data.workspace.output)}</span></div>
-        <div className="set-row"><span className="set-label">其他工作区文件</span><span>{format(data.workspace.other)}</span></div>
-        <div className="set-row"><span className="set-label">运行暂存文件</span><span>{data.dockerCache.scratchBytes === null ? "部分容器用量暂不可用" : format(data.managed.run.bytes + data.dockerCache.scratchBytes)}</span></div>
-        <div className="set-row"><span className="set-label">工具缓存</span>
-          <div className="set-ctl gap-3">
-            <span>{data.dockerCache.bytes === null ? "部分容器用量暂不可用" : format(data.managed.cache.bytes + data.dockerCache.bytes)}</span>
-            <button className="btn ghost" disabled={busy} onClick={() => void change("clear-cache")}>清理空闲缓存</button>
+  const categories = data ? [
+    { label: "上传附件", hint: "随消息上传到工作区的文件", size: data.workspace.uploads, color: "#7091e6" },
+    { label: "交付文件", hint: "写入输出目录的文件", size: data.workspace.output, color: "#3ca989" },
+    { label: "其他工作区", hint: "其余工作区文件及测评报告", size: data.workspace.other + (data.admin ? data.managed.report.bytes : 0), color: "#a089d2" },
+    { label: "运行暂存", hint: "工具执行临时文件及可见测试现场", size: data.managed.run.bytes + (data.dockerCache.scratchBytes ?? 0) + (data.admin ? data.managed.test.bytes + data.managed.evaluation.bytes : 0), color: "#db9b54", partial: data.dockerCache.scratchBytes === null },
+    { label: "工具缓存", hint: "工具运行目录和可读取的容器缓存", size: data.managed.cache.bytes + (data.dockerCache.bytes ?? 0), color: "#8393a6", partial: data.dockerCache.bytes === null },
+  ] : [];
+  const total = categories.reduce((sum, category) => sum + category.size, 0);
+
+  return <>
+    <SettingsSection title="空间占用总览" action={
+      <button className="icon-btn" type="button" aria-label="刷新存储用量" title="刷新存储用量" disabled={busy} onClick={() => void change("refresh")}><IRetry /></button>
+    }>
+      {data ? <>
+        <div className="set-block storage-overview">
+          <span className="set-hint">{categories.some((category) => category.partial) ? "已统计用量 · 部分容器用量暂不可用" : "总占用"}</span>
+          <strong>{format(total)}</strong>
+          <div className="storage-bar" role="img" aria-label={`分类占比：${categories.map((category) => `${category.label} ${format(category.size)}`).join("、")}`}>
+            {categories.filter(({ size }) => size > 0).map(({ label, size, color }) => <span key={label} style={{ flexGrow: size / total, background: color }} />)}
           </div>
         </div>
-        {data.admin && <>
-          <div className="set-row"><span className="set-label">测试现场</span><div className="set-ctl gap-3">
-            <span>{format(data.managed.test.bytes + data.managed.evaluation.bytes)}</span>
-            <button className="btn ghost" disabled={busy} onClick={() => { if (window.confirm("删除已结束测试的临时现场？测评报告将保留。")) void change("clear-tests"); }}>清理测试文件</button>
-          </div></div>
-          <div className="set-row"><span className="set-label">测评报告</span><span>{format(data.managed.report.bytes)}</span></div>
-        </>}
-        {data.mode === "docker" && <div className="set-row">
-          <div><label className="set-label" htmlFor="storage-quota">单轮临时空间</label><div className="set-hint">Docker 临时执行和该容器的缓存共用</div></div>
-          {data.admin ? <div className="set-ctl gap-3">
-            <input id="storage-quota" className="set-input" type="number" min={32} max={512} step={1} value={quota} onChange={(event) => setQuota(Number(event.target.value))} />
-            <button className="btn ghost" disabled={busy || quota === data.limitMiB || !Number.isInteger(quota) || quota < 32 || quota > 512} onClick={() => void change("set-quota")}>保存 MiB</button>
-          </div> : <span id="storage-quota">{data.limitMiB} MiB</span>}
-        </div>}
-      </div> : !status && <p className="set-hint">正在读取存储用量</p>}
-      <p className="set-hint" role="status">{status}</p>
-    </section>
-  );
+        {categories.map(({ label, hint, size, color, partial }) => <SettingsRow key={label}
+          label={<span className="storage-category"><i style={{ background: color }} />{label}</span>} hint={hint}>
+          <span className="storage-value">{partial ? "已知 " : ""}{format(size)}</span>
+        </SettingsRow>)}
+      </> : !status && <div className="set-empty">正在读取存储用量…</div>}
+    </SettingsSection>
+
+    {data && <SettingsSection title="缓存与清理">
+      <SettingsRow label="空闲工具缓存" hint="清理当前未使用的缓存">
+        <span className="storage-value">{data.dockerCache.bytes === null ? "已知 " : ""}{format(data.managed.cache.bytes + (data.dockerCache.bytes ?? 0))}</span>
+        <button type="button" className="btn" disabled={busy} onClick={() => void change("clear-cache")}>清理空闲缓存</button>
+      </SettingsRow>
+      {data.admin && <>
+        <SettingsRow label="历史测试现场" hint="清理已结束测试的临时文件，测评报告会保留">
+          <span className="storage-value">{format(data.managed.test.bytes + data.managed.evaluation.bytes)}</span>
+          <InlineConfirm label="清理测试文件" question="确认删除已结束测试的临时现场？" disabled={busy}
+            onConfirm={() => change("clear-tests")} />
+        </SettingsRow>
+        <SettingsRow label="测评报告"><span className="storage-value">{format(data.managed.report.bytes)}</span></SettingsRow>
+      </>}
+    </SettingsSection>}
+
+    {data?.mode === "docker" && <SettingsSection title="Docker 空间配额">
+      <SettingsRow label="单轮临时空间" hint="Docker 临时执行和该容器的缓存共用"
+        htmlFor={data.admin ? "storage-quota" : undefined}>
+        {data.admin ? <>
+          <div className="set-unit">
+            <input id="storage-quota" className="set-input num" type="number" min={32} max={512} step={1} value={Number.isNaN(quota) ? "" : quota} onChange={(event) => setQuota(event.target.valueAsNumber)} />
+            <span>MiB</span>
+          </div>
+          <button type="button" className="btn" disabled={busy || quota === data.limitMiB || !Number.isInteger(quota) || quota < 32 || quota > 512}
+            onClick={() => void change("set-quota")}>保存</button>
+        </> : <span className="pill">{data.limitMiB} MiB</span>}
+      </SettingsRow>
+    </SettingsSection>}
+    {status && <div className="set-notice" role="status">{status}</div>}
+  </>;
 }

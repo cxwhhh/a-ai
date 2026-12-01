@@ -1,4 +1,4 @@
-/* 单独接入 BoardUI，省略 Preflight 和全局重置，保留 A.ai 的正文样式。 */
+/* 入口先声明层顺序。基础重置由 A.ai 提供，BoardUI 工具类可以覆盖它。 */
 @layer theme, base, components, utilities;
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities) source(none);

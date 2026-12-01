@@ -4,13 +4,14 @@ import { api } from "../lib/client";
 import { PRESETS, isMasked, openAIReasoningProtocol, type Connection, type ModelEntry } from "../../../protocol/src/lib/settings";
 import { MODEL_REASONING_EFFORTS } from "../../../protocol/src/lib/reasoning-effort";
 import { ICheck, IChevron, IPencil, IPlus, IX } from "./Icons";
+import { InlineConfirm, SETTINGS_EFFORT_LABEL, SettingsSwitch } from "./SettingsPrimitives";
 import "./Connections.css";
 
 /**
  * 设置 → 模型 → 模型服务。
  * 列表：每个服务一张卡片（头像字母 + 名称 + 地址/Key），下面是它的模型，点模型直接设为当前模型。
  * 添加：一个“添加模型服务”按钮 → 选服务商（自动填好地址）→ 分三步填表：连接信息 / 模型 / 高级选项。
- * Key 只保存在服务端（.data/settings.json），浏览器拿到的永远是打码后的 ••••abcd。
+ * 已保存的 Key 只以打码形式返回前端。新输入的 Key 仍可用于测试后保存。
  */
 
 /**
@@ -35,8 +36,7 @@ export function Connections(props: {
   const [editing, setEditing] = useState<Connection | null>(null);
   const [isNew, setIsNew] = useState(false);
   const [picking, setPicking] = useState(false);
-  const [confirmDel, setConfirmDel] = useState<string | null>(null);
-  const [removeError, setRemoveError] = useState("");
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
   const add = (p: (typeof PROVIDERS)[number]) => {
     const base = PRESETS[p.preset];
@@ -61,19 +61,17 @@ export function Connections(props: {
   };
 
   const remove = async (id: string) => {
-    setConfirmDel(null);
-    setRemoveError("");
     const next = props.connections.filter((c) => c.id !== id);
-    try {
-      await props.onSave(next, props.currentModel.startsWith(id + "/") ? "mock" : undefined);
-    } catch (error) {
-      setRemoveError(error instanceof Error ? error.message : String(error));
-    }
+    await props.onSave(next, props.currentModel.startsWith(id + "/") ? "mock" : undefined);
+  };
+
+  const shownModels = (connection: Connection) => {
+    if (connection.models.length <= 12 || expanded.has(connection.id)) return connection.models;
+    return connection.models.filter((model, index) => index < 10 || props.currentModel === `${connection.id}/${model.id}`);
   };
 
   return (
     <div className="cx">
-      {removeError && <div className="cx-test err" role="alert">{removeError}</div>}
       {props.connections.map((c) =>
         editing && !isNew && editing.id === c.id ? (
           <ConnForm key={c.id} value={editing} onCancel={() => setEditing(null)} onSave={save} />
@@ -92,33 +90,16 @@ export function Connections(props: {
                   <span className="mono">{c.apiKey || "未填写 Key"}</span>
                 </div>
               </div>
-              {confirmDel === c.id ? (
-                <div className="cx-confirm">
-                  <span>删除这个服务？</span>
-                  <button className="btn ghost" onClick={() => setConfirmDel(null)}>
-                    取消
-                  </button>
-                  <button className="btn danger" onClick={() => remove(c.id)}>
-                    删除
-                  </button>
-                </div>
-              ) : (
-                <div className="cx-acts">
-                  <button
-                    className="icon-btn"
-                    title="编辑"
-                    onClick={() => (setEditing({ ...c, models: c.models.map((m) => ({ ...m })) }), setIsNew(false), setPicking(false))}
-                  >
-                    <IPencil width={14} height={14} />
-                  </button>
-                  <button className="icon-btn" title="删除" onClick={() => setConfirmDel(c.id)}>
-                    <IX width={14} height={14} />
-                  </button>
-                </div>
-              )}
+              <div className="cx-acts">
+                <button type="button" className="icon-btn" title="编辑" aria-label={`编辑 ${c.name}`}
+                  onClick={() => (setEditing({ ...c, models: c.models.map((m) => ({ ...m })) }), setIsNew(false), setPicking(false))}>
+                  <IPencil width={14} height={14} />
+                </button>
+                <InlineConfirm label="删除" question={`删除「${c.name}」？`} onConfirm={() => remove(c.id)} />
+              </div>
             </div>
-            <div className="cx-models">
-              {c.models.map((m) => {
+            <div className="cx-models" id={`settings-models-${c.id}`}>
+              {shownModels(c).map((m) => {
                 const v = `${c.id}/${m.id}`;
                 const on = props.currentModel === v;
                 return (
@@ -130,6 +111,13 @@ export function Connections(props: {
                 );
               })}
               {!c.models.length && <span className="set-hint">还没有模型，点编辑添加</span>}
+              {c.models.length > 12 && <button type="button" className="btn ghost" aria-expanded={expanded.has(c.id)} aria-controls={`settings-models-${c.id}`}
+                onClick={() => setExpanded((current) => {
+                  const next = new Set(current);
+                  if (next.has(c.id)) next.delete(c.id);
+                  else next.add(c.id);
+                  return next;
+                })}>{expanded.has(c.id) ? "收起模型" : `展开全部 ${c.models.length} 个`}</button>}
             </div>
           </div>
         ),
@@ -239,7 +227,7 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
             </div>
           </label>
           {isMasked(c.apiKey) && <div className="form-note">已保存的 Key 已打码；不改就保持原样，重新输入则替换。</div>}
-          {(test.state === "ok" || test.state === "err") && <div className={`cx-test ${test.state}`}>{test.msg}</div>}
+          {(test.state === "ok" || test.state === "err") && <div className={`cx-test cx-test-step ${test.state}`}>{test.msg}</div>}
         </div>
       </div>
 
@@ -263,6 +251,7 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
           </div>
         )}
         <div className="cx-mtable">
+          <div className="cx-mtable-head" aria-hidden><span>模型 ID</span><span>显示名称</span><span>上下文（tokens）</span></div>
           {c.models.map((m, i) => (
             <div key={i} className="cx-mrow">
               <label className="cx-mfield cx-mfield-id">
@@ -293,7 +282,7 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
 
       {/* ③ 高级选项（默认收起） */}
       <div className="cx-step">
-        <button className={`cx-step-head cx-adv ${adv ? "open" : ""}`} onClick={() => setAdv((v) => !v)}>
+        <button className={`cx-step-head cx-adv ${adv ? "open" : ""}`} aria-expanded={adv} onClick={() => setAdv((v) => !v)}>
           <i>3</i>高级选项
           <span className="cx-step-hint">一般不用改</span>
           <IChevron width={14} height={14} />
@@ -305,14 +294,14 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
                 <div className="cx-opt-label">模型思考等级</div>
                 <div className="form-note">勾选服务商明确支持的 reasoning_effort 档位。</div>
                 {c.models.map((m, i) => m.id.trim() && !openAIReasoningProtocol(c, m.id.trim()) && (
-                  <div key={i} className="cx-models" role="group" aria-label={`${m.id} 的思考等级`}>
+                  <div key={i} className="cx-models cx-reasoning-row" role="group" aria-label={`${m.id} 的思考等级`}>
                     <span className="cx-ctx mono">{m.id}</span>
                     {MODEL_REASONING_EFFORTS.map((effort) => {
                       const chosen = m.reasoningEfforts ?? [];
                       const active = chosen.includes(effort);
                       return <button key={effort} type="button" className={`cx-model${active ? " on" : ""}`} aria-pressed={active}
                         onClick={() => setModel(i, { reasoningEfforts: active ? chosen.filter((level) => level !== effort) : [...chosen, effort] })}>
-                        {effort}
+                        {SETTINGS_EFFORT_LABEL[effort]}
                       </button>;
                     })}
                   </div>
@@ -348,9 +337,7 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
                 <div className="cx-opt-label">回传思考</div>
                 <div className="form-note">把历史思考作为 reasoning_content 发回。DeepSeek 思考模式下调用工具必须开启，其他服务一般关闭。</div>
               </div>
-              <button className={`switch ${c.sendReasoning ? "on" : ""}`} role="switch" aria-checked={c.sendReasoning} onClick={() => set({ sendReasoning: !c.sendReasoning })}>
-                <span />
-              </button>
+              <SettingsSwitch ariaLabel="回传思考" checked={c.sendReasoning} onChange={(sendReasoning) => set({ sendReasoning })} />
             </div>
             )}
           </div>

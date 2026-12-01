@@ -1,12 +1,12 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { IChart, IGear, IInfo, IKeyboard, ILogout, IUpDown } from "./Icons";
+import { IChart, IGear, IInfo, IKeyboard, ILogout, IUpDown, IUser } from "./Icons";
 import { api } from "../lib/client";
 import { Avatar as BoardUIAvatar } from "./base/avatar/avatar";
 import { DesktopUpdateButton } from "./DesktopUpdateButton";
 import "./UserMenu.css";
 
-export type SettingsTab = "general" | "model" | "agent" | "memory" | "skills" | "usage" | "storage" | "keys" | "about";
+export type SettingsTab = "profile" | "general" | "model" | "agent" | "memory" | "skills" | "usage" | "storage" | "keys" | "about";
 
 /**
  * 左下角：头像 + 名字。点击弹出菜单（仿 Claude），再从菜单进入设置的各个页面。
@@ -51,6 +51,10 @@ export function UserMenu(props: { name: string; model: string; modKey: string; o
             </div>
           </div>
           <div className="user-pop-sep" />
+          <button className="user-pop-item" role="menuitem" onClick={() => go("profile")}>
+            <IUser />
+            <span>个人设置</span>
+          </button>
           <button className="user-pop-item" role="menuitem" onClick={() => go("general")}>
             <IGear />
             <span>设置</span>

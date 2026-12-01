@@ -113,8 +113,6 @@ export function Sidebar(props: {
     setQ("");
     setSearching(false);
   };
-  /** 打开了“…”菜单的项目 */
-  const [projMenu, setProjMenu] = useState<string | null>(null);
   // 折叠偏好存在 localStorage，并在模块变量里留一份。
   // 左栏收起 / 展开时 Sidebar 会被卸载再重新挂载，组件里的 state 会丢；重新挂载时直接从模块变量取，不会闪一下
   const [folded, setFolded] = useState<Set<string>>(() => foldedCache ?? new Set());
@@ -133,14 +131,17 @@ export function Sidebar(props: {
   const [dragging, setDragging] = useState<string | null>(null);
   /** 拖到某一行上时，插入线画在这一行的上面还是下面 */
   const [rowDrop, setRowDrop] = useState<{ id: string; after: boolean } | null>(null);
-  /** 右键和“…”共用一个菜单，定位到窗口以避开项目与分组列表的滚动裁切。 */
-  const [menu, setMenu] = useState<{ id: string; position: CSSProperties } | null>(null);
-  function showSessionMenu(id: string, row: HTMLElement) {
+  /** 项目和对话菜单共用视口定位，避免被项目与分组列表裁切。 */
+  const [menu, setMenu] = useState<{ kind: "project" | "session"; id: string; position: CSSProperties } | null>(null);
+  const sessionMenu = menu?.kind === "session" ? menu : null;
+  const projectMenu = menu?.kind === "project" ? menu : null;
+  function showRowMenu(kind: "project" | "session", id: string, row: HTMLElement) {
     const rect = row.getBoundingClientRect();
     const below = window.innerHeight - rect.bottom;
-    const above = below < 216 && rect.top > below;
-    setProjMenu(null);
+    // 项目只有三个操作，对话还可能列出多个移动目标，各自按所需空间决定朝向。
+    const above = below < (kind === "project" ? 110 : 216) && rect.top > below;
     setMenu({
+      kind,
       id,
       position: {
         right: window.innerWidth - rect.right + 4,
@@ -152,39 +153,35 @@ export function Sidebar(props: {
   }
 
   useEffect(() => {
-    if (!menu && !projMenu) return;
+    if (!menu) return;
     const close = (e: MouseEvent) => {
       if ((e.target as HTMLElement).closest?.(".row-menu, .more")) return;
       setMenu(null);
-      setProjMenu(null);
     };
     const closeOnEscape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
       setMenu(null);
-      setProjMenu(null);
     };
     const closeOnMove = (e: Event) => {
       if (e.type === "scroll") {
         const target = e.target as HTMLElement | null;
-        if (!target?.closest?.(".side") || target.closest(".session-view-menu")) return;
+        if (!target?.closest?.(".side") || target.closest(".side-row-menu")) return;
       }
       setMenu(null);
     };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", closeOnEscape);
-    if (menu) {
-      window.addEventListener("scroll", closeOnMove, true);
-      window.addEventListener("resize", closeOnMove);
-    }
+    window.addEventListener("scroll", closeOnMove, true);
+    window.addEventListener("resize", closeOnMove);
     return () => {
       document.removeEventListener("mousedown", close);
       document.removeEventListener("keydown", closeOnEscape);
       window.removeEventListener("scroll", closeOnMove, true);
       window.removeEventListener("resize", closeOnMove);
     };
-  }, [menu, projMenu]);
+  }, [menu]);
 
   // 每个分组里的对话，组内按最近更新排序（sessions 本身已排好）
   const byGroup = useMemo(() => {
@@ -296,7 +293,7 @@ export function Sidebar(props: {
   const renderRow = (s: SessionMeta, gid?: string, archived = false) => (
     <div
       key={s.id}
-      className={`side-item session ${s.id === currentId ? "active" : ""} ${dragging === s.id ? "dragging" : ""} ${menu?.id === s.id ? "menu-open" : ""} ${
+      className={`side-item session ${s.id === currentId ? "active" : ""} ${dragging === s.id ? "dragging" : ""} ${sessionMenu?.id === s.id ? "menu-open" : ""} ${
         rowDrop?.id === s.id ? (rowDrop.after ? "drop-after" : "drop-before") : ""
       }`}
       draggable={!archived && renaming !== s.id}
@@ -337,7 +334,7 @@ export function Sidebar(props: {
         if (renaming === s.id) return;
         e.preventDefault();
         e.stopPropagation();
-        showSessionMenu(s.id, e.currentTarget);
+        showRowMenu("session", s.id, e.currentTarget);
       }}
       title={s.title}
     >
@@ -384,20 +381,20 @@ export function Sidebar(props: {
         // 活跃对话有产出时平时显示文件图标，鼠标移上来换成“…”菜单。
         <span className="row-end">
           {s.hasFiles && <IFile className="has-file" width={13} height={13} />}
-          <button type="button" className="more" title="更多" aria-expanded={menu?.id === s.id} onClick={(e) => {
+          <button type="button" className="more" title="更多" aria-expanded={sessionMenu?.id === s.id} onClick={(e) => {
             e.stopPropagation();
-            if (menu?.id === s.id) setMenu(null);
+            if (sessionMenu?.id === s.id) setMenu(null);
             else {
               const row = e.currentTarget.closest<HTMLElement>(".side-item.session");
-              if (row) showSessionMenu(s.id, row);
+              if (row) showRowMenu("session", s.id, row);
             }
           }}>
             <IMore width={14} height={14} />
           </button>
         </span>
       )}
-      {menu?.id === s.id && (
-        <div className="row-menu session-view-menu" style={menu.position} onClick={(e) => e.stopPropagation()}
+      {sessionMenu?.id === s.id && (
+        <div className="row-menu side-row-menu" style={sessionMenu.position} onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
           {([["trace", "轨迹", IClock], ["stats", "统计", IChart], ["subagents", "子任务", ILayersLine]] as const).map(([view, label, Icon]) => (
             <button type="button" key={view} className="pop-item" onClick={() => (setMenu(null), props.onOpen(s.id, view))}>
@@ -446,12 +443,13 @@ export function Sidebar(props: {
   function renderProject(p: Project, items: SessionMeta[]) {
     const archived = !!p.archivedAt;
     const key = "p:" + p.id;
+    const openMenu = projectMenu?.id === p.id ? projectMenu : null;
     // 普通项目在搜索或打开其中一条对话时自动展开，归档项目由箭头独立控制。
     const isFolded = !folded.has(key) && (archived || (!q && !items.some((x) => x.id === currentId)));
     return (
       <div key={p.id} className={`grp proj-grp ${dropOn === key ? "drop" : ""}`} {...(!archived && dropHandlers(key, (sid) => props.onMoveToProject(sid, p.id)))}>
         <div
-          className={`grp-head proj-head ${projMenu === p.id ? "menu-open" : ""} ${props.projectHomeId === p.id ? "on" : ""}`}
+          className={`grp-head proj-head ${openMenu ? "menu-open" : ""} ${props.projectHomeId === p.id ? "on" : ""}`}
           onClick={() => props.onOpenProject(p.id)}
           title={p.description || p.name}
         >
@@ -478,22 +476,30 @@ export function Sidebar(props: {
               }}>
                 <IPlus width={12} height={12} />
               </button>
-              <button className="grp-act more" title="项目设置" onClick={(e) => (e.stopPropagation(), setProjMenu(projMenu === p.id ? null : p.id))}>
+              <button type="button" className="grp-act more" title="项目设置" aria-expanded={!!openMenu} onClick={(e) => {
+                e.stopPropagation();
+                if (openMenu) setMenu(null);
+                else {
+                  const row = e.currentTarget.closest<HTMLElement>(".proj-head");
+                  if (row) showRowMenu("project", p.id, row);
+                }
+              }}>
                 <IMore width={13} height={13} />
               </button>
-              {projMenu === p.id && (
-                <div className="row-menu" onClick={(e) => e.stopPropagation()}>
-                  <button className="pop-item" onClick={() => (setProjMenu(null), props.onEditProject(p))}>
+              {openMenu && (
+                <div className="row-menu side-row-menu" style={openMenu.position} onClick={(e) => e.stopPropagation()}>
+                  <button type="button" className="pop-item" onClick={() => (setMenu(null), props.onEditProject(p))}>
                     <IGear width={13} height={13} />
                     项目设置
                   </button>
-                  <button className="pop-item" onClick={() => (setProjMenu(null), props.onArchive("project", p.id, true))}>
+                  <button type="button" className="pop-item" onClick={() => (setMenu(null), props.onArchive("project", p.id, true))}>
                     <IArchive width={13} height={13} />
                     归档项目
                   </button>
                   <button
+                    type="button"
                     className="pop-item danger"
-                    onClick={() => (setProjMenu(null), confirm(`删除项目“${p.name}”？里面的对话不会删除，会回到“分组”里。`) && props.onDeleteProject(p.id))}
+                    onClick={() => (setMenu(null), confirm(`删除项目“${p.name}”？里面的对话不会删除，会回到“分组”里。`) && props.onDeleteProject(p.id))}
                   >
                     <IX width={13} height={13} />
                     删除项目

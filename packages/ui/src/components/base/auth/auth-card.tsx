@@ -343,7 +343,7 @@ export function AuthCard({
         )}
 
         {error && <p className="aai-auth-error text-body-regular" role="alert">{error}</p>}
-        <Button type="submit" className={cx("w-full", usernameAuth && "login-submit")} disabled={submitting}>
+        <Button type="submit" className={cx("w-full", usernameAuth && "min-h-11")} disabled={submitting}>
           {submitting && usernameAuth ? "正在提交…" : copy.cta}
         </Button>
 

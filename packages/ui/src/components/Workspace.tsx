@@ -188,6 +188,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   const compactOutputPreview = rightView && !!view && winW < 1240;
   const showTaskPanel = !workspaceTabOpen && (compactOutputPreview ? outputPickerOpen : listOpen && (!rightView || winW >= 1240));
   const outputPickerVisible = compactOutputPreview && showTaskPanel;
+  const taskDrawerOpen = page === "chat" && !rightView && showTaskPanel && winW <= 900;
   const defaultViewWidth = Math.max(400, Math.min(940, winW * 0.46));
   const canvasWidth = viewW ?? defaultViewWidth;
   const rightWidth = rightView && showTaskPanel && !compactOutputPreview ? Math.min(canvasWidth + 282, winW - 640)
@@ -207,8 +208,8 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     setLeftOpen(true);
     setKeepLeft(true);
   };
-  const uiRef = useRef({ view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, fromOutputs, showLeft });
-  uiRef.current = { view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, fromOutputs, showLeft };
+  const uiRef = useRef({ view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, fromOutputs, showLeft });
+  uiRef.current = { view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, fromOutputs, showLeft };
   const closeOutputPreview = useCallback(() => {
     setView(null);
     setOutputPickerOpen(false);
@@ -225,6 +226,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   const chatReferenceWidth = winW - (leftOpen && winW > 900 ? sidebarWidth : 0);
   const chatThreadTarget = Math.max(480, chatReferenceWidth * CHAT_WIDTH_RATIO[settings.chatWidth]);
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
+  const closeSettings = useCallback(() => setSettingsTab(null), []);
   /** 上一次运行结束的时间：变了就去看看后台有没有学会新技能（SkillToast） */
   const [runEnd, setRunEnd] = useState(0);
   const [libraryVersion, setLibraryVersion] = useState(0);
@@ -890,6 +892,9 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       } else if (e.key === "Escape" && uiRef.current.outputPickerVisible) {
         e.preventDefault();
         setOutputPickerOpen(false);
+      } else if (e.key === "Escape" && uiRef.current.taskDrawerOpen) {
+        e.preventDefault();
+        setListOpen(false);
       } else if (e.key === "Escape" && uiRef.current.view && !runs.current.has(viewKey.current)) {
         e.preventDefault();
         closeOutputPreview();
@@ -1260,6 +1265,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           onDismissError={() => setError(null)}
         />
       )}
+      {taskDrawerOpen && <div className="task-drawer-scrim" aria-hidden="true" onClick={() => setListOpen(false)} />}
       {page === "chat" && (rightView || listOpen) && (
         <div className={`right ${showTaskPanel && !outputPickerVisible ? "with-panel" : ""} ${outputPickerVisible ? "output-picker" : ""} ${rightView ? "" : "panel-only"}`}>
           {/* 分隔条：按住左右拖动调整宽度，双击恢复默认 */}
@@ -1326,13 +1332,13 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       {settingsTab && (
         <SettingsModal
           tab={settingsTab}
+          user={user}
           settings={settings}
-          model={model}
           tools={tools}
           modKey={modKey}
           onTab={setSettingsTab}
           onChange={setSettings}
-          onClose={() => setSettingsTab(null)}
+          onClose={closeSettings}
         />
       )}
     </div>

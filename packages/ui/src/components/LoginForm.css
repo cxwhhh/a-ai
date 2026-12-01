@@ -15,21 +15,6 @@
 
 .aai-auth .aai-auth-card { max-inline-size: 30rem; }
 
-/* BoardUI 的字段容器已经有聚焦描边，避免和 A.ai 的输入框轮廓叠成双线。 */
-.aai-auth input:focus-visible { outline: none; }
-
-.aai-auth .login-submit {
-  min-block-size: 2.75rem;
-  color: var(--color-text-white);
-  background-image: var(--gradient-button-primary-default);
-}
-.aai-auth .login-submit:hover { background-image: var(--gradient-button-primary-hover); }
-.aai-auth .login-submit:active { background-image: var(--gradient-button-primary-active); }
-.aai-auth .login-submit:disabled {
-  color: var(--color-button-primary-disabled-foreground);
-  background-image: var(--gradient-button-primary-disabled);
-}
-
 .aai-auth .aai-auth-switch { color: var(--color-accent-600); }
 .aai-auth .aai-auth-error { color: var(--color-text-error-primary); }
 

@@ -286,7 +286,7 @@ button.att:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%,
 /* 任务面板永远贴在最右边，正好在按钮下面；文件大视图同时打开时排在面板左边（只用 order 换顺序，DOM 不动） */
 .right .panel { order: 2; }
 
-/* ===== 右侧一列贴边（2026-10-29）=====
+/* ===== 宽屏右侧一列贴边（2026-10-29）=====
    参照 Claude：右侧不再是悬浮的圆角卡片，而是直接贴在窗口右边占一整条，
    左边一条细竖线和对话区分开，没有圆角、阴影和外边距。
    - 只开任务面板：面板从标题横线下面开始（横线照常穿过它上方），一直到底。
@@ -313,6 +313,16 @@ button.att:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%,
 .app.right-open .chat-head::after { content: none; }
 @media (max-width: 900px) {
   .app .right, .app .right.panel-only { margin: 0; border-left: 0; }
+  /* 仅任务栏保留自己的 320px 宽度，需要显式取消左边的 inset 才会贴在右侧。 */
+  .app .right.panel-only {
+    inset: 8px 8px 8px auto;
+    border: 1px solid var(--edge); border-radius: 14px; overflow: hidden;
+    box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-panel), 0 18px 48px -18px rgba(0, 0, 0, 0.32);
+  }
+  .task-drawer-scrim {
+    position: fixed; inset: 0; z-index: 29;
+    background: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.38));
+  }
 }
 
 /* 修复（2026-10-29）：思维链里一行展开后，下面的代码框紧贴着这一行的底边（.tr-body 上内边距是 0），

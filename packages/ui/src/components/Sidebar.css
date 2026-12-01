@@ -6,7 +6,7 @@
 .proj-head .proj-ico { flex: none; color: var(--fg-3); }
 .proj-head:hover .proj-ico { color: var(--fg-2); }
 .proj-head.menu-open { background: var(--hover); }
-.proj-head.menu-open .grp-act { display: grid; }
+.proj-head:is(.menu-open, :focus-within) .grp-act { display: grid; }
 .proj-grp .grp-items { padding-left: 14px; }
 
 /* 归档标题和项目、分组共用区段标题，右侧箭头占用和分组新增按钮相同的位置。 */
@@ -74,7 +74,7 @@
 .side .side-search-box { height: calc(32px * var(--side-k)); }
 .side .side-search-box input { font-size: calc(13.5px * var(--side-k)); }
 .side .row-menu .pop-item { font-size: calc(12.5px * var(--side-k)); }
-.side .session-view-menu { position: fixed; overflow-y: auto; }
+.side .side-row-menu { position: fixed; overflow-y: auto; overscroll-behavior: contain; }
 .side .side-foot { font-size: calc(12px * var(--side-k)); }
 .side .user-id { font-size: calc(13px * var(--side-k)); }
 .side .user-sub { font-size: calc(11.5px * var(--side-k)); }

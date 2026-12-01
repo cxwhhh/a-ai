@@ -39,7 +39,7 @@ function buttonFor(state: Exclude<UpdateState, { phase: "unavailable" }>) {
 }
 
 /** 网页模式没有桌面桥接。桌面模式显示主进程状态，刷新或收起侧栏不会影响下载。 */
-export function DesktopUpdateButton({ onAction }: { onAction(): void }) {
+export function DesktopUpdateButton({ onAction }: { onAction?(): void }) {
   const bridge = typeof window === "undefined" ? undefined : window.aaiUpdates;
   const [state, setState] = useState<UpdateState>();
 
@@ -71,7 +71,7 @@ export function DesktopUpdateButton({ onAction }: { onAction(): void }) {
       disabled={!action}
       onClick={() => {
         if (!action) return;
-        onAction();
+        onAction?.();
         void bridge[action]().catch(() => {
           setState({ phase: "error", action, message: "客户端更新连接中断，请重试。", currentVersion: state.currentVersion });
         });

@@ -1,20 +1,19 @@
 /* 轨迹与对话共享头部，切换时保留已挂载的对话和输入框。 */
 .chat.trace-open > :is(.chat-scroll, .composer-wrap) { display: none; }
-/* 轨迹沿用 DSH 的字体栈与语义颜色。主题跟随 A.ai 的 color-scheme，变量只在此视图内生效。 */
+/* 轨迹跟随工作区表面、分隔线和代码字体设置。事件与语法颜色在轨迹内部定义。 */
 .session-trace {
   --trace-text-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  --trace-code-font: "SF Mono", "JetBrains Mono", "Fira Code", Consolas,
-    "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei";
-  --trace-bg: light-dark(#fff, rgb(35 35 36));
-  --trace-code-bg: light-dark(rgb(249 250 251), rgb(27 27 28));
+  --trace-code-font: var(--mono);
+  --trace-bg: var(--surface);
+  --trace-code-bg: var(--soft);
   --trace-inline-code-bg: light-dark(#fafafa, #292929);
   --trace-text: light-dark(rgb(15 17 21), rgb(249 250 251));
   --trace-secondary: light-dark(rgb(97 102 107), rgb(207 211 214));
   --trace-muted: light-dark(rgb(129 133 140), rgb(173 178 184));
   --trace-caption: light-dark(rgb(173 178 184), rgb(129 133 140));
   --trace-line-soft: light-dark(rgb(0 0 0 / .04), rgb(255 255 255 / .06));
-  --trace-line: light-dark(rgb(0 0 0 / .1), rgb(255 255 255 / .12));
+  --trace-line: var(--edge);
   --trace-line-strong: light-dark(rgb(0 0 0 / .16), rgb(255 255 255 / .2));
   --trace-hover: light-dark(rgb(38 49 72 / .06), rgb(255 255 255 / .08));
   --trace-active: light-dark(rgb(38 49 72 / .1), rgb(255 255 255 / .14));
