@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ReasoningEffort } from "../../../protocol/src/agent-events";
+import type { SettingsTab } from "./UserMenu";
 import { IChevron } from "./Icons";
 import { Switch } from "./shadcn/switch";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "./shadcn/dropdown-menu";
@@ -182,4 +183,84 @@ export function SettingsStepper({ value, min, max, onChange }: {
       </button>
     </div>
   );
+}
+
+/**
+ * 设置侧栏与页头专用的 10 枚双色微透线稿图标（24 网格，1.6 线宽 + 低不透明度语义填充）。
+ * 独立放在 SettingsPrimitives 中，避免修改 Icons.tsx 影响到主侧栏、输入框或产出物页的既有图标。
+ */
+export function SettingsTabIcon({ tab }: { tab: SettingsTab }) {
+  switch (tab) {
+    case "profile":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <circle cx="12" cy="8.5" r="3.75" fill="currentColor" fillOpacity={0.16} stroke="currentColor" strokeWidth={1.65} />
+          <path d="M5 19.5c.8-3.3 3.4-5.2 7-5.2s6.2 1.9 7 5.2" stroke="currentColor" strokeWidth={1.65} strokeLinecap="round" />
+        </svg>
+      );
+    case "general":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <circle cx="12" cy="12" r="3.2" fill="currentColor" fillOpacity={0.16} stroke="currentColor" strokeWidth={1.65} />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "model":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <rect x="6.5" y="6.5" width="11" height="11" rx="2.5" fill="currentColor" fillOpacity={0.16} stroke="currentColor" strokeWidth={1.65} />
+          <path d="M9.5 2.5v3.5M14.5 2.5v3.5M9.5 18v3.5M14.5 18v3.5M18 9.5h3.5M18 14.5h3.5M2.5 9.5H6M2.5 14.5H6" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" />
+        </svg>
+      );
+    case "memory":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <path d="M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" fill="currentColor" fillOpacity={0.15} stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+          <path d="M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" fill="currentColor" fillOpacity={0.08} stroke="currentColor" strokeWidth={1.6} strokeLinejoin="round" />
+        </svg>
+      );
+    case "skills":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" fill="currentColor" fillOpacity={0.18} stroke="currentColor" strokeWidth={1.65} strokeLinejoin="round" />
+        </svg>
+      );
+    case "agent":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <rect x="3" y="4.5" width="18" height="15" rx="3" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.6} />
+          <path d="M7.5 10l2.8 2.4-2.8 2.4M12.8 14.8h3.7" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      );
+    case "usage":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <rect x="4" y="12.5" width="3.5" height="7" rx="1.4" fill="currentColor" fillOpacity={0.22} stroke="currentColor" strokeWidth={1.5} />
+          <rect x="10.25" y="5" width="3.5" height="14.5" rx="1.4" fill="currentColor" fillOpacity={0.16} stroke="currentColor" strokeWidth={1.5} />
+          <rect x="16.5" y="9" width="3.5" height="10.5" rx="1.4" fill="currentColor" fillOpacity={0.2} stroke="currentColor" strokeWidth={1.5} />
+        </svg>
+      );
+    case "storage":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <ellipse cx="12" cy="6" rx="8" ry="2.8" fill="currentColor" fillOpacity={0.18} stroke="currentColor" strokeWidth={1.6} />
+          <path d="M4 6v12c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8V6" stroke="currentColor" strokeWidth={1.6} />
+          <path d="M4 12c0 1.55 3.58 2.8 8 2.8s8-1.25 8-2.8" stroke="currentColor" strokeWidth={1.5} />
+        </svg>
+      );
+    case "keys":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <rect x="2.5" y="5.5" width="19" height="13" rx="3" fill="currentColor" fillOpacity={0.13} stroke="currentColor" strokeWidth={1.65} />
+          <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14.2h8" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" />
+        </svg>
+      );
+    case "about":
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
+          <circle cx="12" cy="12" r="8.5" fill="currentColor" fillOpacity={0.13} stroke="currentColor" strokeWidth={1.6} />
+          <path d="M12 15.8v-4.2M12 8.3h.01" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
+        </svg>
+      );
+  }
 }

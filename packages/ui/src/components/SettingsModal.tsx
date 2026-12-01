@@ -11,7 +11,7 @@ import { SkillsPane } from "./SkillsPane";
 import { StoragePane } from "./StoragePane";
 import { ProfilePane } from "./ProfilePane";
 import { UsagePane } from "./UsagePane";
-import { IChart, ICheck, IChip, IFolder, IGear, IInfo, IKeyboard, ILogo, ISpark, ITerminal, IMemory, IUser, IX } from "./Icons";
+import { ICheck, ILogo, IX } from "./Icons";
 import { DesktopUpdateButton } from "./DesktopUpdateButton";
 import {
   InlineConfirm,
@@ -22,6 +22,7 @@ import {
   SettingsSeg as Seg,
   SettingsStepper as Stepper,
   SettingsSwitch,
+  SettingsTabIcon,
   type SettingsMenuPortal,
 } from "./SettingsPrimitives";
 import "./SettingsModal.css";
@@ -36,18 +37,29 @@ interface NavTabMeta {
   icon: React.ReactNode;
 }
 
-/** 左侧 10 项扁平直排（不设分类标题、图标方框与角标，静默图标悬停/选中唤醒语义色）。 */
+type NavIconStyle = "glass" | "quiet" | "tinted";
+const NAV_STYLE_KEY = "a.settingsNavStyle";
+
+function readNavStyle(): NavIconStyle {
+  try {
+    const v = localStorage.getItem(NAV_STYLE_KEY);
+    if (v === "quiet" || v === "tinted" || v === "glass") return v;
+  } catch { /* ignore */ }
+  return "glass";
+}
+
+/** 左侧 10 项扁平直排（不设分类标题与角标；图标与预览原型保持同一套双色微透线稿，支持“微透琉璃 / 静默唤醒”切换）。 */
 const NAV_TABS: NavTabMeta[] = [
-  { id: "profile", label: "个人", title: "个人", hint: "管理个人资料与本地账号", accent: "#d97757", icon: <IUser /> },
-  { id: "general", label: "通用", title: "通用", hint: "管理外观主题、对话排版与输入方式", accent: "#64748b", icon: <IGear /> },
-  { id: "model", label: "模型", title: "模型", hint: "选择默认模型并管理服务连接", accent: "#6e56cf", icon: <IChip /> },
-  { id: "memory", label: "记忆", title: "记忆", hint: "编辑系统提示词并管理长期记忆", accent: "#c026d3", icon: <IMemory /> },
-  { id: "skills", label: "技能", title: "技能", hint: "管理自动学习和已保存的技能", accent: "#d97757", icon: <ISpark /> },
-  { id: "agent", label: "运行", title: "运行", hint: "配置执行策略，查看审计日志与工具", accent: "#0284c7", icon: <ITerminal /> },
-  { id: "usage", label: "用量", title: "用量", hint: "查看模型、工具与 Token 用量", accent: "#7c3aed", icon: <IChart /> },
-  { id: "storage", label: "存储", title: "存储管理", hint: "查看空间占用、清理缓存与设置配额", accent: "#0d9488", icon: <IFolder /> },
-  { id: "keys", label: "快捷键", title: "快捷键", hint: "查看输入、导航和运行控制按键", accent: "#d97706", icon: <IKeyboard /> },
-  { id: "about", label: "关于", title: "关于", hint: "版本信息与系统架构", accent: "#57534e", icon: <IInfo /> },
+  { id: "profile", label: "个人", title: "个人", hint: "管理个人资料与本地账号", accent: "#d97757", icon: <SettingsTabIcon tab="profile" /> },
+  { id: "general", label: "通用", title: "通用", hint: "管理外观主题、对话排版与输入方式", accent: "#64748b", icon: <SettingsTabIcon tab="general" /> },
+  { id: "model", label: "模型", title: "模型", hint: "选择默认模型并管理服务连接", accent: "#6e56cf", icon: <SettingsTabIcon tab="model" /> },
+  { id: "memory", label: "记忆", title: "记忆", hint: "编辑系统提示词并管理长期记忆", accent: "#c026d3", icon: <SettingsTabIcon tab="memory" /> },
+  { id: "skills", label: "技能", title: "技能", hint: "管理自动学习和已保存的技能", accent: "#d97757", icon: <SettingsTabIcon tab="skills" /> },
+  { id: "agent", label: "运行", title: "运行", hint: "配置执行策略，查看审计日志与工具", accent: "#0284c7", icon: <SettingsTabIcon tab="agent" /> },
+  { id: "usage", label: "用量", title: "用量", hint: "查看模型、工具与 Token 用量", accent: "#7c3aed", icon: <SettingsTabIcon tab="usage" /> },
+  { id: "storage", label: "存储", title: "存储管理", hint: "查看空间占用、清理缓存与设置配额", accent: "#0d9488", icon: <SettingsTabIcon tab="storage" /> },
+  { id: "keys", label: "快捷键", title: "快捷键", hint: "查看输入、导航和运行控制按键", accent: "#d97706", icon: <SettingsTabIcon tab="keys" /> },
+  { id: "about", label: "关于", title: "关于", hint: "版本信息与系统架构", accent: "#57534e", icon: <SettingsTabIcon tab="about" /> },
 ];
 
 /** 设置改动立即更新界面，保存状态由服务端回执驱动。 */
@@ -65,6 +77,7 @@ export function SettingsModal(props: {
   const currentMeta = NAV_TABS.find((item) => item.id === tab) ?? NAV_TABS[1];
   const [saved, setSaved] = useState<"idle" | "saving" | "saved">("idle");
   const [scrolled, setScrolled] = useState(false);
+  const [navStyle, setNavStyle] = useState<NavIconStyle>(readNavStyle);
   const [defaultPrompt, setDefaultPrompt] = useState("");
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const modalLayer = useRef<HTMLDivElement>(null);
@@ -159,9 +172,21 @@ export function SettingsModal(props: {
 
   const displayName = s.name || DEFAULT_SETTINGS.name;
 
+  const changeNavStyle = (next: NavIconStyle) => {
+    setNavStyle(next);
+    try { localStorage.setItem(NAV_STYLE_KEY, next); } catch { /* ignore */ }
+  };
+
   return (
     <div className="modal-mask" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal settings-modal" ref={modalLayer} role="dialog" aria-modal="true" aria-label="设置">
+      <div
+        className="modal settings-modal"
+        data-nav-style={navStyle}
+        ref={modalLayer}
+        role="dialog"
+        aria-modal="true"
+        aria-label="设置"
+      >
         <nav className="modal-nav" aria-label="设置分类">
           <div className="modal-nav-title">
             <span className="set-brand-mark" aria-hidden>A</span>
@@ -254,13 +279,39 @@ export function SettingsModal(props: {
                       {([["light", "浅色"], ["dark", "深色"], ["system", "跟随系统"]] as const).map(([v, label]) => (
                         <button type="button" key={v} className={`theme-card ${s.theme === v ? "on" : ""}`} aria-pressed={s.theme === v} onClick={() => update({ theme: v })}>
                           <span className={`theme-mock ${v}`} aria-hidden>
-                            {(v === "system" ? ["light", "dark"] : [v]).map((tone) => <span key={tone} className={`theme-pane ${tone}`}><i /><b /><b /></span>)}
-                            {s.theme === v && <span className="theme-check"><ICheck width={12} height={12} /></span>}
+                            {(v === "system" ? ["light", "dark"] : [v]).map((tone) => (
+                              <span key={tone} className={`theme-pane ${tone}`}>
+                                <span className="theme-dots"><i /><i /><i /></span>
+                                <span className="theme-bars"><b /><b /></span>
+                              </span>
+                            ))}
+                            {s.theme === v && <span className="theme-check"><ICheck width={11} height={11} /></span>}
                           </span>
-                          {label}
+                          <span className="theme-label">{label}</span>
                         </button>
                       ))}
                     </div>
+                    <Row
+                      label="侧栏图标风格"
+                      hint={
+                        navStyle === "glass"
+                          ? "微透琉璃：半透明语义色琉璃块 + 悬停柔光"
+                          : navStyle === "tinted"
+                            ? "微彩线稿：无框低饱和双色线稿，选中提亮"
+                            : "静默唤醒：平时保持极净中性线稿，悬停或选中唤醒语义色"
+                      }
+                    >
+                      <Seg
+                        ariaLabel="侧栏图标风格"
+                        value={navStyle}
+                        options={[
+                          ["glass", "微透琉璃"],
+                          ["quiet", "静默唤醒"],
+                          ["tinted", "微彩线稿"],
+                        ]}
+                        onChange={(v) => changeNavStyle(v as NavIconStyle)}
+                      />
+                    </Row>
                   </Section>
 
                   <Section title="外观 · 对话排版">

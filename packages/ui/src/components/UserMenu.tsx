@@ -7,6 +7,37 @@ import { DesktopUpdateButton } from "./DesktopUpdateButton";
 import "./UserMenu.css";
 
 export type SettingsTab = "profile" | "general" | "model" | "agent" | "memory" | "skills" | "usage" | "storage" | "keys" | "about";
+export type AvatarTone = "blue" | "lime" | "pink" | "neutral";
+
+const AVATAR_TONE_KEY = "a.avatarColor";
+const AVATAR_TONE_EVENT = "a:avatar-tone";
+
+function readAvatarTone(): AvatarTone {
+  try {
+    const v = localStorage.getItem(AVATAR_TONE_KEY);
+    if (v === "blue" || v === "lime" || v === "pink" || v === "neutral") return v;
+  } catch { /* 隐私模式或非浏览器环境回退默认色 */ }
+  return "blue";
+}
+
+/** 更新头像主题色并通知侧栏、账号菜单与个人页同步，复用 BoardUI 原生色板避免冲突。 */
+export function setAvatarTone(tone: AvatarTone) {
+  try { localStorage.setItem(AVATAR_TONE_KEY, tone); } catch { /* ignore */ }
+  window.dispatchEvent(new CustomEvent<AvatarTone>(AVATAR_TONE_EVENT, { detail: tone }));
+}
+
+export function useAvatarTone(): AvatarTone {
+  const [tone, setTone] = useState<AvatarTone>(readAvatarTone);
+  useEffect(() => {
+    const onTone = (e: Event) => {
+      const next = (e as CustomEvent<AvatarTone>).detail;
+      if (next === "blue" || next === "lime" || next === "pink" || next === "neutral") setTone(next);
+    };
+    window.addEventListener(AVATAR_TONE_EVENT, onTone);
+    return () => window.removeEventListener(AVATAR_TONE_EVENT, onTone);
+  }, []);
+  return tone;
+}
 
 /**
  * 左下角：头像 + 名字。点击弹出菜单（仿 Claude），再从菜单进入设置的各个页面。
@@ -83,7 +114,7 @@ export function UserMenu(props: { name: string; model: string; modKey: string; o
       <div className="account-row">
         <button className={`user-btn ${open ? "on" : ""}`} onClick={() => setOpen((v) => !v)} aria-haspopup="menu" aria-expanded={open}>
           {/* BoardUI 的 md 默认是 32px，这里保留侧栏按钮原有的 28px 占位。 */}
-          <BoardUIAvatar size="md" initials={avatarInitial(props.name)} style={{ width: 28, height: 28 }} />
+          <Avatar name={props.name} size={28} />
           <span className="user-id ellipsis">{props.name}</span>
           <IUpDown className="user-caret" width={14} height={14} />
         </button>
@@ -98,9 +129,10 @@ function avatarInitial(name: string) {
   return Array.from(name.trim())[0]?.toUpperCase() ?? "?";
 }
 
-/** 账户弹窗和设置页沿用原有头像尺寸，字重和配色由 BoardUI 的 md 样式统一。 */
-export function Avatar({ name, size }: { name: string; size: number }) {
+/** 账户弹窗、侧栏与设置页统一复用 BoardUI 头像与所选主题色。 */
+export function Avatar({ name, size, color }: { name: string; size: number; color?: AvatarTone }) {
+  const tone = useAvatarTone();
   return (
-    <BoardUIAvatar size="md" initials={avatarInitial(name)} style={{ width: size, height: size }} />
+    <BoardUIAvatar size="md" color={color ?? tone} initials={avatarInitial(name)} style={{ width: size, height: size }} />
   );
 }
