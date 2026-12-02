@@ -1,6 +1,0 @@
-/* 淡色轨道让小占比的进度段也能看清，预警颜色继续由各状态提供。 */
-.ring-btn .ctx-track { stroke: color-mix(in srgb, var(--fg-2) 35%, var(--surface)); stroke-width: 1.3px; }
-.ring-btn .ctx-fill { stroke: var(--fg); stroke-width: 1.7px; }
-.ctx-pop .ctx-bar { gap: 0; border: 1px solid var(--edge); }
-.ctx-pop .ctx-bar span { flex: none; }
-.ctx-pop .ctx-legend i { border: 1px solid var(--fg); }

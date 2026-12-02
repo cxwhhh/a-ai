@@ -3,7 +3,7 @@
 import type { ComponentProps } from "react";
 import { Button } from "./button";
 
-// 来自 shadcn/ui Base Nova 注册表，仅接入聊天输入框使用的部件。
+// 对话框底部组合输入区原语，配合 ComposerBar 样式使用。
 export function InputGroup(props: ComponentProps<"div">) {
   return <div data-slot="input-group" role="group" {...props} />;
 }

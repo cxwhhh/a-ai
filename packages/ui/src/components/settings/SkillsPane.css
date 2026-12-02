@@ -1,0 +1,40 @@
+/* 学会了新技能：左上方（对话标题下面）浮出，不挡输入框，几秒后自动消失 */
+.sk-toast {
+  position: fixed; left: calc(var(--side-w) + 20px); top: 60px; z-index: 60;
+  display: flex; align-items: center; gap: 10px; max-width: min(440px, calc(100vw - 40px));
+  padding: 10px 12px 10px 14px; border-radius: 12px;
+  background: var(--surface); box-shadow: 0 0 0 1px var(--edge), var(--shadow-card);
+  font-size: 13px; color: var(--fg);
+  animation: sk-in 0.22s ease-out;
+}
+.sk-toast svg { flex: none; color: var(--fg-2); }
+.sk-toast-text { min-width: 0; line-height: 1.5; }
+.sk-toast-text b { font-weight: 560; }
+.sk-toast .btn { flex: none; height: 26px; }
+@keyframes sk-in { from { opacity: 0; transform: translateY(-6px); } }
+@media (max-width: 760px) { .sk-toast { left: 20px; } }
+
+/* 技能列表与编辑区只出现在设置弹窗中，继承 .settings-modal 的表面色变量与公共控件样式。 */
+.settings-modal {
+  .sk-item { padding: 4px 16px; }
+  .sk-item + .sk-item { border-block-start: 1px solid var(--edge); }
+  .sk-head { display: flex; align-items: flex-start; gap: 8px; }
+  .sk-main { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 8px; padding: 8px 0; text-align: start; }
+  .sk-chev { flex: none; margin-top: 4px; color: var(--fg-3); transition: transform 0.16s ease; }
+  .sk-item.open .sk-chev { transform: rotate(90deg); }
+  .sk-text { min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; }
+  .sk-name { font-size: 13.5px; font-weight: 540; }
+  .sk-desc { font-size: 12.5px; color: var(--fg-2); }
+  .sk-meta { font-size: 11.5px; color: var(--fg-3); }
+  .sk-quick { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 5px; padding-block-start: 7px; }
+  .sk-edit { display: grid; gap: 9px; padding: 8px 0 12px; }
+  .sk-edit .form-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+  .sk-edit label { font-size: 12.5px; color: var(--fg-2); }
+  .sk-edit .set-input + label { margin-block-start: 4px; }
+  .sk-hist { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--set-well); list-style: none; font-size: 12px; }
+  .sk-hist li span { color: var(--fg-3); margin-inline-end: 8px; }
+}
+
+@container settings-content (max-width: 419px) {
+  .settings-modal .sk-head:has(.set-confirm) { flex-wrap: wrap; }
+}

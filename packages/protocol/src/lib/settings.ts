@@ -65,22 +65,80 @@ export const DEFAULT_MODEL_CONTEXT_WINDOW = 128_000;
 const validContextWindow = (tokens: number) => Number.isSafeInteger(tokens) && tokens > 0 ? tokens : DEFAULT_MODEL_CONTEXT_WINDOW;
 export const MOCK_MODEL = { value: "mock", label: "Mock（演示）", contextWindow: DEFAULT_MODEL_CONTEXT_WINDOW };
 
+export const MODEL_VENDORS = [
+  { id: "openai", label: "OpenAI" },
+  { id: "anthropic", label: "Claude" },
+  { id: "google", label: "Gemini" },
+  { id: "qwen", label: "通义千问" },
+  { id: "moonshot", label: "Kimi" },
+  { id: "deepseek", label: "DeepSeek" },
+  { id: "ollama", label: "Ollama" },
+  { id: "custom", label: "其他服务" },
+  { id: "builtin", label: "内置演示" },
+] as const;
+
+export type ModelVendorId = (typeof MODEL_VENDORS)[number]["id"];
+const VENDOR_ID_SET = new Set<string>(MODEL_VENDORS.map((v) => v.id));
+
 export interface ModelOption {
   value: string; // "mock" 或 "连接id/模型名"
   modelId?: string;
   label: string;
   group: string;
+  vendor: ModelVendorId;
   contextWindow: number;
+}
+
+/** 根据模型标识、显示名及所属连接推断模型所属厂商，聚合/中转网关下的模型也能按模型名归类。 */
+export function inferModelVendor(
+  option: { value?: string; modelId?: string; label?: string; group?: string },
+  connection?: Pick<Connection, "preset" | "baseUrl" | "name">,
+): ModelVendorId {
+  if (option.value === "mock") return "builtin";
+  const modelKey = `${option.modelId ?? ""} ${option.label ?? ""}`.toLowerCase();
+  if (/(^|[\s/:_-])(gpt-|o[134]-|o[134]$|chatgpt|codex)/i.test(modelKey)) return "openai";
+  if (/(^|[\s/:_-])(claude|haiku|sonnet|opus)/i.test(modelKey)) return "anthropic";
+  if (/(^|[\s/:_-])(gemini|gemma|imagen|veo)/i.test(modelKey)) return "google";
+  if (/(^|[\s/:_-])(qwen|qwq|tongyi|千问|通义)/i.test(modelKey)) return "qwen";
+  if (/(^|[\s/:_-])(kimi|moonshot)/i.test(modelKey)) return "moonshot";
+  if (/(^|[\s/:_-])deepseek/i.test(modelKey)) return "deepseek";
+
+  if (connection?.preset === "anthropic") return "anthropic";
+  if (connection?.preset === "deepseek") return "deepseek";
+
+  const connText = `${connection?.baseUrl ?? ""} ${connection?.name ?? option.group ?? ""}`.toLowerCase();
+  if (/openai\.com|openai/i.test(connText)) return "openai";
+  if (/anthropic|claude/i.test(connText)) return "anthropic";
+  if (/generativelanguage|googleapis|gemini|google|vertex/i.test(connText)) return "google";
+  if (/dashscope|qwen|tongyi|通义|阿里云/i.test(connText)) return "qwen";
+  if (/moonshot|kimi/i.test(connText)) return "moonshot";
+  if (/deepseek/i.test(connText)) return "deepseek";
+  if (/ollama|11434/i.test(connText)) return "ollama";
+  return "custom";
 }
 
 /** 下拉框里可选的全部模型 */
 export function modelOptions(s: Pick<Settings, "connections">): ModelOption[] {
   return [
-    { ...MOCK_MODEL, group: "内置" },
-    ...s.connections.flatMap((c) => c.models.map((m) => ({
-      value: `${c.id}/${m.id}`, modelId: m.id, label: m.displayName || m.id, group: c.name, contextWindow: validContextWindow(m.contextWindow),
-    }))),
+    { ...MOCK_MODEL, group: "内置", vendor: "builtin" },
+    ...s.connections.flatMap((c) => c.models.map((m) => {
+      const base = {
+        value: `${c.id}/${m.id}`,
+        modelId: m.id,
+        label: m.displayName || m.id,
+        group: c.name,
+        contextWindow: validContextWindow(m.contextWindow),
+      };
+      return { ...base, vendor: inferModelVendor(base, c) };
+    })),
   ];
+}
+
+/** 按用户在设置中勾选显示的厂商过滤对话模型列表。 */
+export function visibleModelOptions(s: Pick<Settings, "connections" | "hiddenModelVendors">): ModelOption[] {
+  const hidden = new Set(s.hiddenModelVendors ?? []);
+  if (!hidden.size) return modelOptions(s);
+  return modelOptions(s).filter((o) => !hidden.has(o.vendor));
 }
 
 export function currentOption(s: Pick<Settings, "connections" | "currentModel">): ModelOption {
@@ -154,6 +212,8 @@ export interface Settings {
   commandApproval: "ask" | "readonly" | "auto";
   /** 模型连接 */
   connections: Connection[];
+  /** 在对话模型选择器中隐藏的模型厂商 */
+  hiddenModelVendors: ModelVendorId[];
   /** 当前使用的模型："mock" 或 "连接id/模型名" */
   currentModel: string;
   reasoningEffort: ReasoningEffort;
@@ -181,6 +241,7 @@ export const DEFAULT_SETTINGS: Settings = {
   skillAutoEnable: false,
   commandApproval: "readonly",
   connections: [],
+  hiddenModelVendors: [],
   currentModel: "mock",
   reasoningEffort: "default",
   version: 2,
@@ -212,6 +273,9 @@ export function normalizeSettings(input: unknown): Settings {
     skillAutoEnable: typeof s.skillAutoEnable === "boolean" ? s.skillAutoEnable : d.skillAutoEnable,
     commandApproval: s.commandApproval === "ask" || s.commandApproval === "auto" ? s.commandApproval : "readonly",
     connections: Array.isArray(s.connections) ? s.connections.slice(0, 20).map(normalizeConnection).filter((c): c is Connection => !!c) : [],
+    hiddenModelVendors: Array.isArray(s.hiddenModelVendors)
+      ? [...new Set(s.hiddenModelVendors.filter((v): v is ModelVendorId => typeof v === "string" && VENDOR_ID_SET.has(v)))]
+      : [],
     currentModel: typeof s.currentModel === "string" && s.currentModel ? s.currentModel : d.currentModel,
     reasoningEffort: REASONING_EFFORTS.find((effort) => effort === s.reasoningEffort) ?? "default",
     version: d.version,

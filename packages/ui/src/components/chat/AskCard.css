@@ -1,0 +1,24 @@
+/* 提问卡片（AskCard.tsx）：选项一行一个、占满整行、前面带编号，和命令确认弹窗（ApprovalDock.css）一致。 */
+.ask-card { margin-top: 10px; padding: 14px 16px; border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-card); border: 1px solid var(--edge); }
+.ask-card.done { background: transparent; box-shadow: none; padding: 10px 14px; }
+.ask-label { font-size: 11.5px; color: var(--fg-3); margin-bottom: 4px; }
+.ask-question { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.ask-q { padding: 0; font-size: 14px; line-height: 1.6; color: var(--fg); }
+.ask-card.done .ask-q { color: var(--fg-2); font-size: 13px; }
+.ask-opts { display: flex; flex-direction: column; flex-wrap: nowrap; gap: 6px; margin-top: 12px; counter-reset: ask; }
+.ask-opt {
+  position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 34px; padding: 6px 12px;
+  text-align: left; line-height: 1.5; white-space: normal; border-radius: 8px; border: 1px solid var(--edge);
+  background: var(--surface); color: var(--fg); font-size: 13px; cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.ask-opt:hover { background: var(--hover); }
+.ask-opt::before { counter-increment: ask; content: counter(ask); width: 16px; flex: none; font: 11.5px var(--mono); opacity: 0.55; }
+.ask-opt[data-checked] { border-color: var(--fg); background: var(--soft); }
+.ask-opt:has(.ask-choice-input:focus-visible) { outline: 2px solid var(--fg-3); outline-offset: 2px; }
+.ask-choice-input { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+.ask-foot { display: flex; align-items: flex-end; gap: 8px; margin-top: 12px; }
+.ask-note { flex: 1; min-width: 0; resize: none; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--edge); background: var(--base); color: var(--fg); font: 13px/1.5 var(--font); outline: none; }
+.ask-note:focus { border-color: var(--fg-3); }
+.ask-send { flex: none; padding: 7px 14px; border-radius: 8px; border: 0; background: var(--accent); color: var(--accent-fg); font-size: 13px; cursor: pointer; }
+.ask-send:disabled { opacity: 0.35; cursor: default; }

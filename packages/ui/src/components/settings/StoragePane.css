@@ -1,0 +1,20 @@
+/* 存储管理页只出现在设置弹窗中，继承 .settings-modal 的表面色变量与公共控件样式。 */
+.settings-modal {
+  .storage-overview strong { font-size: 24px; font-weight: 630; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .storage-overview { display: grid; gap: 4px; }
+  .storage-bar { display: flex; gap: 3px; min-height: 10px; margin-block-start: 4px; border-radius: 999px; background: var(--set-well); }
+  .storage-bar span { flex-basis: 0; border-radius: 999px; transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, filter 0.18s ease; }
+  .storage-bar:hover span:not(:hover), .storage-bar.filtering span:not(.hi) { opacity: 0.32; }
+  .storage-bar span:hover, .storage-bar span.hi { transform: scaleY(1.32); filter: brightness(1.08); }
+  .storage-row { transition: opacity 0.18s ease; }
+  .storage-row.dimmed { opacity: 0.38; }
+  .storage-category { display: inline-flex; align-items: center; gap: 6px; }
+  .storage-category i { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+  .storage-value { margin-inline-start: auto; text-align: end; white-space: nowrap; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .set-unit { display: inline-flex; align-items: center; gap: 5px; }
+  .set-unit > span { color: var(--fg-3); font-size: 12px; }
+}
+
+@container settings-content (max-width: 540px) {
+  .settings-modal .storage-overview ~ .set-row { grid-template-columns: minmax(0, 1fr) auto; }
+}

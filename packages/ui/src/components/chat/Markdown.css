@@ -1,0 +1,21 @@
+/* Markdown 排版与表格样式（Markdown.tsx） */
+.md { width: 100%; word-break: break-word; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md blockquote, .md pre, .md .md-table { margin: 0 0 12px; }
+.md h1, .md h2, .md h3, .md h4 { line-height: 1.3; letter-spacing: -0.01em; margin: 22px 0 10px; }
+.md h1 { font-size: 24px; }
+.md h2 { font-size: 18px; }
+.md h3 { font-size: 15px; }
+.md ul, .md ol { padding-left: 22px; }
+.md li { margin: 2px 0; }
+.md a { color: inherit; text-underline-offset: 3px; }
+.md code { font: 12.5px var(--mono); background: var(--soft); padding: 1px 5px; border-radius: 5px; border: 1px solid var(--edge); }
+.md pre { background: var(--soft); padding: 12px 14px; border-radius: 10px; overflow-x: auto; border: 1px solid var(--edge); }
+.md pre code { background: none; padding: 0; border: 0; }
+.md blockquote { border-left: 2px solid var(--edge); padding-left: 12px; color: var(--fg-2); }
+.md hr { border: 0; border-top: 1px solid var(--edge); margin: 18px 0; }
+.md-table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 13px; }
+.md th, .md td { border-bottom: 1px solid var(--edge); padding: 6px 12px; text-align: left; }
+.md th { font-weight: 560; color: var(--fg-2); }

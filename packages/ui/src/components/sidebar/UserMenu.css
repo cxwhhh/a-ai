@@ -1,0 +1,88 @@
+/* ============ 左下角：用户与账号菜单（UserMenu.tsx） ============ */
+.account { position: relative; margin: 6px -2px 0; padding-top: 6px; box-shadow: 0 -1px 0 var(--edge); }
+.user-btn {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 6px 8px; border-radius: 10px; text-align: left;
+  transition: background 0.12s;
+}
+.user-btn:hover, .user-btn.on { background: var(--hover); }
+.user-id { flex: 1; min-width: 0; line-height: 1.3; font-size: 13px; font-weight: 400; color: var(--fg); }
+.user-sub { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 400; color: var(--fg-3); }
+.user-sub .dot { width: 5px; height: 5px; box-shadow: none; }
+.user-caret { flex: none; color: var(--fg-3); }
+
+.user-pop {
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 6px); z-index: 50;
+  padding: 6px;
+  background: var(--surface-2); border: 1px solid var(--edge); border-radius: 12px;
+  box-shadow: inset 0 1px 0 var(--edge-hi), 0 2px 6px rgba(0, 0, 0, 0.05), 0 20px 48px -14px rgba(0, 0, 0, 0.3);
+  transform-origin: bottom left;
+  animation: pop-up 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.user-pop-head { display: flex; align-items: center; gap: 10px; padding: 6px 8px 8px; }
+.user-pop-id { min-width: 0; font-size: 13px; font-weight: 560; line-height: 1.35; }
+.user-pop-sub { font-size: 11.5px; font-weight: 400; color: var(--fg-3); }
+.user-pop-sep { height: 1px; background: var(--edge); margin: 4px 2px; }
+.user-pop-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  height: 34px; padding: 0 10px; border-radius: 8px;
+  font-size: 13px; color: var(--fg-2); text-align: left;
+}
+.user-pop-item span { flex: 1; }
+.user-pop-item:hover { background: var(--hover); color: var(--fg); }
+
+.account-row { display: flex; align-items: center; gap: 4px; }
+.account-row > .user-btn { flex: 1; min-width: 0; }
+
+.account-update.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: auto;
+  min-width: 32px;
+  gap: 4px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.account-update.available {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 11%, transparent);
+}
+.account-update.available:hover {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 18%, transparent);
+}
+.account-update.error { color: var(--danger); }
+
+/* 圆形首字母头像，颜色与 ProfilePane 4 色色板保持一致 */
+.aai-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  border-radius: 999px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+  overflow: hidden;
+  transition: width 0.2s ease, height 0.2s ease, font-size 0.2s ease;
+}
+.aai-avatar.tone-blue {
+  background: light-dark(#93c5fd, #1e3a8a);
+  color: light-dark(#1e3a8a, #dbeafe);
+}
+.aai-avatar.tone-lime {
+  background: light-dark(#d9f99d, #365314);
+  color: light-dark(#3f6212, #ecfccb);
+}
+.aai-avatar.tone-pink {
+  background: light-dark(#fbcfe8, #831843);
+  color: light-dark(#9d174d, #fce7f3);
+}
+.aai-avatar.tone-neutral {
+  background: light-dark(#e7e5e4, #292524);
+  color: light-dark(#44403c, #e7e5e4);
+}
