@@ -34,7 +34,8 @@ export interface DelegationContext extends ResearchContext {
 export async function runSubagentTool(call: ToolCall, ctx: DelegationContext) {
   try {
     const parsed = parseToolArgs(call.arguments);
-    if (!parsed.ok) throw new SubagentRequestError(parsed.error);
+    if (!parsed.ok) 
+      throw new SubagentRequestError(parsed.error);
     const service = ctx.orchestrator ?? (standalone ??= new SubagentOrchestrator());
     if (call.name === "recover_subagent_tasks") {
       if (!ctx.interruptedInputId || ctx.disabled.research || ctx.disabled.recover_subagent_tasks) {

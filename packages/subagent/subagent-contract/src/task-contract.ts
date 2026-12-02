@@ -59,8 +59,16 @@ export const RESEARCH_SPEC: ToolSpec = withPurpose({
 });
 
 const listLimits = {
-  acceptance: [8, 500], plan: [8, 500], factKeys: [8, 120], tools: [12, 64], paths: [12, 500], writePaths: [12, 500], hosts: [12, 253],
-  contextMessages: [8, 120], contextArtifacts: [8, 120], contextFiles: [8, 500],
+  acceptance: [8, 500], 
+  plan: [8, 500], 
+  factKeys: [8, 120], 
+  tools: [12, 64], 
+  paths: [12, 500], 
+  writePaths: [12, 500], 
+  hosts: [12, 253],
+  contextMessages: [8, 120], 
+  contextArtifacts: [8, 120], 
+  contextFiles: [8, 500],
 } as const;
 
 export class SubagentRequestError extends Error {
@@ -69,20 +77,25 @@ export class SubagentRequestError extends Error {
 
 /** 结构化字段严格校验，防止拼错允许范围后退回到更宽的默认权限。 */
 export function parseTaskContract(input: unknown): TaskContract {
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw new SubagentRequestError("子任务参数必须是对象");
+  if (!input || typeof input !== "object" || Array.isArray(input)) 
+    throw new SubagentRequestError("子任务参数必须是对象");
   const raw = input as Record<string, unknown>;
   const fields = ["task", "name", "role", "purpose", "budget", "idempotencyKey", ...Object.keys(listLimits)];
   for (const key of Object.keys(raw)) {
-    if (!fields.includes(key)) throw new SubagentRequestError(`不支持的子任务字段：${key}`);
+    if (!fields.includes(key)) 
+      throw new SubagentRequestError(`不支持的子任务字段：${key}`);
   }
-  if (typeof raw.task !== "string" || !raw.task.trim() || raw.task.length > 4_000) throw new SubagentRequestError("task 必须是 1 至 4000 字的任务说明");
+  if (typeof raw.task !== "string" || !raw.task.trim() || raw.task.length > 4_000) 
+    throw new SubagentRequestError("task 必须是 1 至 4000 字的任务说明");
   const contract: TaskContract = { task: raw.task.trim() };
   if (raw.name !== undefined) {
-    if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > 120) throw new SubagentRequestError("子任务名称格式无效");
+    if (typeof raw.name !== "string" || !raw.name.trim() || raw.name.length > 120) 
+      throw new SubagentRequestError("子任务名称格式无效");
     contract.name = raw.name.trim().replace(/\s+/g, " ").slice(0, 24);
   }
   if (raw.role !== undefined) {
-    if (typeof raw.role !== "string" || !Object.hasOwn(ROLES, raw.role)) throw new SubagentRequestError("未知子 Agent 角色");
+    if (typeof raw.role !== "string" || !Object.hasOwn(ROLES, raw.role)) 
+      throw new SubagentRequestError("未知子 Agent 角色");
     contract.role = raw.role as SubagentRole;
   }
   for (const [key, max] of [["purpose", 200], ["idempotencyKey", 120]] as const) {
