@@ -1,5 +1,8 @@
 export type TaskStatus = "queued" | "running" | "completed" | "partial" | "blocked" | "failed" | "timed-out" | "cancelled" | "interrupted";
 export type TerminalTaskStatus = Exclude<TaskStatus, "queued" | "running">;
+/** 恢复资格与写入检查点读取共用这组终态。已完成或正在执行的任务不参与重试核验。 */
+export const RETRYABLE_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set(["partial", "blocked", "failed", "timed-out", "cancelled", "interrupted"]);
+
 export type BlockerCode = "budget" | "timeout" | "idle-timeout" | "repeated-output" | "tool-loop" | "cancelled" | "interrupted" | "truncated" | "model" | "tool" | "acceptance" | "queue" | "dependency";
 export type ProgressKind = "text" | "reasoning" | "tool-call" | "tool-output" | "tool-result";
 type LoopCode = "repeated-output" | "tool-loop";

@@ -1,10 +1,10 @@
-import type { ChatMessage, ToolSpec } from "../../llm/src/types";
-import type { Session } from "../../protocol/src/lib/shared";
-import { estimateRequest } from "../../context-engine/src/context";
-import { estimateTokens } from "../../protocol/src/lib/tokens";
+import type { ChatMessage, ToolSpec } from "../../../llm/src/types";
+import type { Session } from "../../../protocol/src/lib/shared";
+import { estimateRequest } from "../../../context-engine/src/context";
+import { estimateTokens } from "../../../protocol/src/lib/tokens";
 import type { CapabilityScope } from "./capability-scope";
-import { unwrapJsonOutput, type Evidence } from "./result-contract";
-import { SubagentRequestError, type TaskContract } from "./task-contract";
+import { unwrapJsonOutput, type Evidence } from "../../subagent-contract/src/result-contract";
+import { SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
 
 const EXCERPT_CHARS = 1_500;
 

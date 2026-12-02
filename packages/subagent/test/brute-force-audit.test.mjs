@@ -5,7 +5,7 @@ import path from "node:path";
 import { db, agents, data as workspace, load, overrides, store, routeFixture, routeState } from "../../../tests/fixtures/agent-runtime.mjs";
 
 const { SubagentOrchestrator, runSubagentTool } = load("packages/subagent/src/subagent.ts");
-const { ParentDelegation, parseDelegationPlan } = load("packages/subagent/src/delegation-policy.ts");
+const { ParentDelegation, parseDelegationPlan } = load("packages/subagent/subagent-orchestration/src/delegation-policy.ts");
 const {
   checkpointTask,
   getInterruptedWrites,
@@ -15,15 +15,15 @@ const {
   listRecoverableDelegations,
   registerTask,
   settleTask,
-} = load("packages/subagent/src/ownership-claim.ts");
-const { assessResult, readReviewDecision } = load("packages/subagent/src/result-contract.ts");
-const { boundedContext, readEvidence, validateChildCompaction } = load("packages/subagent/src/context-boundary.ts");
-const { capabilityScope } = load("packages/subagent/src/capability-scope.ts");
-const { beforeRepeatedTail, StreamRepetition } = load("packages/subagent/src/loop-guard.ts");
-const { parseTaskContract } = load("packages/subagent/src/task-contract.ts");
-const { budgetLimits, ROLES, TokenBudget } = load("packages/subagent/src/role-budget.ts");
-const { emptyProgress } = load("packages/subagent/src/progress-blockers.ts");
-const { verifyTaskWrites, canSafelyRecoverWrites } = load("packages/subagent/src/write-verification.ts");
+} = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
+const { assessResult, readReviewDecision } = load("packages/subagent/subagent-contract/src/result-contract.ts");
+const { boundedContext, readEvidence, validateChildCompaction } = load("packages/subagent/subagent-guardrails/src/context-boundary.ts");
+const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
+const { beforeRepeatedTail, StreamRepetition } = load("packages/subagent/subagent-guardrails/src/loop-guard.ts");
+const { parseTaskContract } = load("packages/subagent/subagent-contract/src/task-contract.ts");
+const { budgetLimits, ROLES, TokenBudget } = load("packages/subagent/subagent-contract/src/role-budget.ts");
+const { emptyProgress } = load("packages/subagent/subagent-contract/src/progress-blockers.ts");
+const { verifyTaskWrites, canSafelyRecoverWrites } = load("packages/subagent/subagent-recovery/src/write-verification.ts");
 const { agentSessions } = load("packages/session/src/agent-session.ts");
 const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
 const { hashFileBytes } = load("packages/workspace/src/file-fingerprint.ts");

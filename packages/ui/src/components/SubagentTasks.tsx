@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import type { TaskRecord } from "../../../subagent/src/ownership-claim";
-import type { SubagentRole } from "../../../subagent/src/role-budget";
+import type { TaskRecord } from "../../../subagent/subagent-recovery/src/ownership-claim";
+import type { SubagentRole } from "../../../subagent/subagent-contract/src/role-budget";
 import { api } from "../lib/client";
 import { IChevron, IRetry } from "./Icons";
 import { TraceMarkdown, TraceSection } from "./TraceDetailContent";

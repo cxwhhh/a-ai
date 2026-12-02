@@ -5,11 +5,11 @@ import path from "node:path";
 import { data as workspace, load, overrides, runAgent, store } from "../../../tests/fixtures/agent-runtime.mjs";
 
 const { SubagentOrchestrator, runSubagentTool } = load("packages/subagent/src/subagent.ts");
-const { ParentDelegation } = load("packages/subagent/src/delegation-policy.ts");
-const { getSubagentTask, listSubagentThreads } = load("packages/subagent/src/ownership-claim.ts");
+const { ParentDelegation } = load("packages/subagent/subagent-orchestration/src/delegation-policy.ts");
+const { getSubagentTask, listSubagentThreads } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
 const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
-const { capabilityScope } = load("packages/subagent/src/capability-scope.ts");
-const { ROLES } = load("packages/subagent/src/role-budget.ts");
+const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
+const { ROLES } = load("packages/subagent/subagent-contract/src/role-budget.ts");
 const { scopedCommandWorkspace } = load("packages/tools/src/isolated-command-workspace.ts");
 const { requestOperationApproval, answerApproval } = load("packages/permissions/src/approvals.ts");
 const { readFile: readTextTool, writeFile: writeTextTool, editFile: editTextTool } = load("packages/tools/src/files.ts");

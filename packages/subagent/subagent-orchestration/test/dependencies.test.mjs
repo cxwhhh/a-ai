@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { data, load, store } from "../../../tests/fixtures/agent-runtime.mjs";
+import { data, load, store } from "../../../../tests/fixtures/agent-runtime.mjs";
 
 const { SubagentOrchestrator, runSubagentTool } = load("packages/subagent/src/subagent.ts");
-const { ParentDelegation } = load("packages/subagent/src/delegation-policy.ts");
-const { getSubagentTask, listSubagentTasks } = load("packages/subagent/src/ownership-claim.ts");
+const { ParentDelegation } = load("packages/subagent/subagent-orchestration/src/delegation-policy.ts");
+const { getSubagentTask, listSubagentTasks } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
 
 const assignment = (taskKey, dependsOn = []) => ({
   taskKey, dependsOn, task: `核对 ${taskKey}`, name: taskKey, role: "analysis", plan: ["检查资料，交付引文"],

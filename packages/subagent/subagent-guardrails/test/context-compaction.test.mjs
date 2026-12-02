@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { load } from "../../../tests/fixtures/agent-runtime.mjs";
+import { load } from "../../../../tests/fixtures/agent-runtime.mjs";
 
-const { planChildCompaction, validateChildCompaction, readEvidence, boundedContext } = load("packages/subagent/src/context-boundary.ts");
+const { planChildCompaction, validateChildCompaction, readEvidence, boundedContext } = load("packages/subagent/subagent-guardrails/src/context-boundary.ts");
 
 const toolGroup = (step, calls) => [
   { role: "assistant", content: `第 ${step} 步思考`, toolCalls: calls.map((id) => ({ id, name: "read_file", arguments: `{"path":"f${id}.txt"}` })) },

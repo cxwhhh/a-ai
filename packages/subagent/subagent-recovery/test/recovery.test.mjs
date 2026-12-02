@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile, writeFile as saveFixture } from "node:fs/promises";
 import path from "node:path";
-import { db, agents, data as workspace, load, overrides, store, tool, routeFixture, routeState, readRun } from "../../../tests/fixtures/agent-runtime.mjs";
+import { db, agents, data as workspace, load, overrides, store, tool, routeFixture, routeState, readRun } from "../../../../tests/fixtures/agent-runtime.mjs";
 
 const { SubagentOrchestrator, runSubagentTool } = load("packages/subagent/src/subagent.ts");
-const { ParentDelegation } = load("packages/subagent/src/delegation-policy.ts");
-const { checkpointTask, getSubagentTask, listSubagentTasks, registerTask, settleTask } = load("packages/subagent/src/ownership-claim.ts");
-const { emptyProgress } = load("packages/subagent/src/progress-blockers.ts");
-const { budgetLimits } = load("packages/subagent/src/role-budget.ts");
+const { ParentDelegation } = load("packages/subagent/subagent-orchestration/src/delegation-policy.ts");
+const { checkpointTask, getSubagentTask, listSubagentTasks, registerTask, settleTask } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
+const { emptyProgress } = load("packages/subagent/subagent-contract/src/progress-blockers.ts");
+const { budgetLimits } = load("packages/subagent/subagent-contract/src/role-budget.ts");
 const { agentSessions } = load("packages/session/src/agent-session.ts");
 const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
 const { hashFileBytes } = load("packages/workspace/src/file-fingerprint.ts");

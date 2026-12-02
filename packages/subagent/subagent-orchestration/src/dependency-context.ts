@@ -1,5 +1,5 @@
-import type { selectContext } from "./context-boundary";
-import type { TaskRecord } from "./ownership-claim";
+import type { selectContext } from "../../subagent-guardrails/src/context-boundary";
+import type { TaskRecord } from "../../subagent-recovery/src/ownership-claim";
 
 /** 上游只有在原分工验收通过后，才能给依赖它的任务提供输入。 */
 export function dependencyIssue({ contract, result, status }: TaskRecord) {

@@ -4,8 +4,8 @@ import type { WorkspaceAppSummary } from "../../../protocol/src/workspace-app";
 import type { Settings, UsageStats } from "../../../protocol/src/lib/settings";
 import type { AgentLogEntry, AgentModelSelection } from "../../../protocol/src/agent-events";
 import type { SessionTrace, TraceRecordDetail } from "../../../conversation-trace/src/types";
-import type { RunningDelegation, SubagentThread, TaskRecord } from "../../../subagent/src/ownership-claim";
-import type { TaskContract } from "../../../subagent/src/task-contract";
+import type { RunningDelegation, SubagentThread, TaskRecord } from "../../../subagent/subagent-recovery/src/ownership-claim";
+import type { TaskContract } from "../../../subagent/subagent-contract/src/task-contract";
 
 /**
  * 所有接口请求都走这里：收到 401（没登录或登录过期）就跳到登录页。

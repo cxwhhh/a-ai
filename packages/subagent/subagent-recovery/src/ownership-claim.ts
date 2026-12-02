@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { SQLOutputValue } from "node:sqlite";
-import { db } from "../../storage/src/db";
-import type { StoredMessage } from "../../protocol/src/lib/shared";
-import type { ApprovalNotice } from "../../permissions/src/approvals";
-import { emptyProgress, type TaskProgress, type TaskStatus } from "./progress-blockers";
-import { assessResult, readReviewConcern, savedToolExcerpts, type Evidence, type TaskResult, type TaskVerification } from "./result-contract";
-import { DEFAULT_IDLE_TIMEOUT_MS, type BudgetLimits, type SubagentRole } from "./role-budget";
-import { SubagentRequestError, type TaskContract } from "./task-contract";
+import { db } from "../../../storage/src/db";
+import type { StoredMessage } from "../../../protocol/src/lib/shared";
+import type { ApprovalNotice } from "../../../permissions/src/approvals";
+import { emptyProgress, RETRYABLE_TASK_STATUSES, type TaskProgress, type TaskStatus } from "../../subagent-contract/src/progress-blockers";
+import { assessResult, readReviewConcern, savedToolExcerpts, type Evidence, type TaskResult, type TaskVerification } from "../../subagent-contract/src/result-contract";
+import { DEFAULT_IDLE_TIMEOUT_MS, type BudgetLimits, type SubagentRole } from "../../subagent-contract/src/role-budget";
+import { SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
 
 export interface TaskOwner {
   sessionId: string;
@@ -28,6 +28,8 @@ interface TaskAssignment {
   recoveryInputId?: string;
   tools?: string[];
   revisionPath?: string;
+  /** 普通续聊从旧写入契约继承的精确只读文件，供后续轮次继续沿用。 */
+  readOnlyFiles?: string[];
 }
 
 export interface TaskRecord extends TaskOrigin {
@@ -161,6 +163,46 @@ export function latestTaskRetry(owner: TaskOwner, task: TaskRecord): TaskRecord 
   return latest;
 }
 
+// 同一毫秒内的后代比祖先更新。随机 ID 只用来稳定同深度分支的顺序。
+const threadAttemptOrder = "CASE WHEN t.status IN ('queued','running') THEN 0 ELSE 1 END, t.created_at DESC, depth DESC, t.id DESC";
+
+/** 查找指定任务所属逻辑线程的当前代表尝试，保留原始 chat_active 供暂停判定。 */
+function threadHead(owner: TaskOwner, id: string) {
+  return db().prepare(`WITH RECURSIVE up(cur, parent) AS (
+      SELECT t.id, t.retry_of FROM subagent_tasks t WHERE ${owned} AND t.id = ?
+      UNION ALL
+      SELECT p.id, p.retry_of FROM up JOIN subagent_tasks p ON p.id = up.parent AND p.session_id = ?
+    ),
+    root_node AS (
+      SELECT cur AS root_id FROM up
+      WHERE parent IS NULL OR NOT EXISTS (SELECT 1 FROM subagent_tasks p WHERE p.id = up.parent AND p.session_id = ?)
+      LIMIT 1
+    ),
+    tree(id, depth) AS (
+      SELECT root_id, 0 FROM root_node
+      UNION ALL
+      SELECT t.id, tree.depth + 1 FROM tree JOIN subagent_tasks t ON t.retry_of = tree.id AND t.session_id = ?
+    )
+    SELECT t.id, t.status, t.chat_active FROM subagent_tasks t
+    JOIN tree ON tree.id = t.id
+    WHERE ${owned}
+    ORDER BY ${threadAttemptOrder}
+    LIMIT 1`).get(owner.sessionId, owner.userId, id, owner.sessionId, owner.sessionId, owner.sessionId, owner.sessionId, owner.userId);
+}
+
+/** 新尝试要检查整条线程是否活跃，并保留指定尝试和代表尝试的显式暂停。
+ * 进程中断或父轮取消留下的 NULL 不视为用户主动暂停，仍允许受控恢复。 */
+export function getTaskThreadState(owner: TaskOwner, id: string) {
+  const head = threadHead(owner, id);
+  const prior = head && head.id !== id
+    ? db().prepare(`SELECT chat_active FROM subagent_tasks t WHERE ${owned} AND id=?`).get(owner.sessionId, owner.userId, id)
+    : head;
+  return {
+    active: head?.status === "queued" || head?.status === "running",
+    paused: head?.chat_active === 0 || prior?.chat_active === 0,
+  };
+}
+
 /** 父轮恢复只读取当前历史链上由服务端识别为中断的输入。连着中断时仍可追溯原分工。 */
 export function listRecoverableDelegations(owner: TaskOwner, inputId: string) {
   settleInterrupted(owner);
@@ -170,10 +212,10 @@ export function listRecoverableDelegations(owner: TaskOwner, inputId: string) {
   const originalInputs = new Set(previous.flatMap(({ assignment }) => assignment?.recoveryInputId ? [assignment.recoveryInputId] : []));
   const candidates = [...previous, ...[...originalInputs].flatMap((id) => rows.all(owner.sessionId, owner.userId, id).map(read))];
   const originals = new Map(candidates.filter(({ assignment }) => !assignment?.recoveryInputId).map((task) => [task.id, task]));
-  const chatState = db().prepare(`SELECT chat_active FROM subagent_tasks t WHERE ${owned} AND id=?`);
   return [...originals.values()].map((task) => {
     const latest = latestTaskRetry(owner, task);
-    return { task, latest, paused: chatState.get(owner.sessionId, owner.userId, latest.id)?.chat_active === 0 };
+    // 线程的暂停状态以用户显式暂停（chat_active = 0）为准，同时检查原重试链末尾与整条线程的代表尝试（如续聊分叉 T2）。
+    return { task, latest, ...getTaskThreadState(owner, latest.id) };
   });
 }
 
@@ -194,13 +236,13 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
   settleInterrupted(owner);
   const cursor = before ? lookup(owner, before) : undefined;
   if (before && !cursor) throw new SubagentRequestError("任务分页游标不存在", 404);
-  const rows = db().prepare(`WITH RECURSIVE roots(id, root_id) AS (
-      SELECT t.id, t.id FROM subagent_tasks t
+  const rows = db().prepare(`WITH RECURSIVE roots(id, root_id, depth) AS (
+      SELECT t.id, t.id, 0 FROM subagent_tasks t
       WHERE t.session_id = ? AND (
         t.retry_of IS NULL OR NOT EXISTS (SELECT 1 FROM subagent_tasks p WHERE p.id = t.retry_of AND p.session_id = t.session_id)
       )
       UNION ALL
-      SELECT t.id, r.root_id FROM subagent_tasks t
+      SELECT t.id, r.root_id, r.depth + 1 FROM subagent_tasks t
       JOIN roots r ON t.retry_of = r.id
       WHERE t.session_id = ?
     ),
@@ -209,7 +251,7 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
         json_extract(t.snapshot, '$.progress') AS progress,
         ROW_NUMBER() OVER (
           PARTITION BY r.root_id
-          ORDER BY CASE WHEN t.status IN ('queued','running') THEN 0 ELSE 1 END, t.created_at DESC, t.id DESC
+          ORDER BY ${threadAttemptOrder}
         ) AS rn
       FROM subagent_tasks t
       JOIN roots r ON r.id = t.id
@@ -309,18 +351,19 @@ export function getInterruptedWrite(owner: TaskOwner, id: string) {
 
 /** 读取未正常完成子任务保存的全部写入检查点；旧记录仅有单文件 fileWrite 时自动兼容。 */
 export function getInterruptedWrites(owner: TaskOwner, id: string): TaskFileWrite[] {
-  const row = db().prepare(`SELECT snapshot FROM subagent_tasks t WHERE ${owned} AND id=? AND status IN ('interrupted','cancelled','timed-out','failed','partial')`)
+  const row = db().prepare(`SELECT snapshot, status FROM subagent_tasks t WHERE ${owned} AND id=?`)
     .get(owner.sessionId, owner.userId, id);
-  if (!row) return [];
+  if (!row || !RETRYABLE_TASK_STATUSES.has(row.status as TaskStatus)) return [];
   const snapshot = JSON.parse(String(row.snapshot)) as Checkpoint;
   if (snapshot.fileWrites?.length) return snapshot.fileWrites;
   return snapshot.fileWrite ? [snapshot.fileWrite] : [];
 }
 
-/** 暂停和恢复仅切换最新尝试的对话状态，保持历史执行结果、时间和预算。 */
+/** 暂停和恢复仅允许作用于该逻辑线程的当前代表尝试，拒绝旧标签页篡改已过期分叉节点。 */
 export function setSubagentChatActive(owner: TaskOwner, id: string, active: boolean) {
+  const head = threadHead(owner, id);
+  if (!head || head.id !== id) return undefined;
   const row = db().prepare(`UPDATE subagent_tasks AS t SET chat_active=? WHERE ${owned} AND id=?
-    AND NOT EXISTS (SELECT 1 FROM subagent_tasks next WHERE next.session_id=t.session_id AND next.retry_of=t.id)
     RETURNING *`).get(Number(active), owner.sessionId, owner.userId, id);
   return row && read(row);
 }

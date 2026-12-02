@@ -1,6 +1,6 @@
-import type { TaskContract } from "./task-contract";
-import { parseTaskContract, SubagentRequestError } from "./task-contract";
-import { MAX_TASK_TIMEOUT_MS, ROLES, budgetLimits } from "./role-budget";
+import type { TaskContract } from "../../subagent-contract/src/task-contract";
+import { parseTaskContract, SubagentRequestError } from "../../subagent-contract/src/task-contract";
+import { MAX_TASK_TIMEOUT_MS, ROLES, budgetLimits } from "../../subagent-contract/src/role-budget";
 
 /** 只接受顶层委派。默认沿用调研角色，声明的角色和额度由执行层最终裁决。 */
 export function admitDelegation(task: TaskContract, disabled: Record<string, string>, contextWindow: number, depth = 0) {

@@ -1,0 +1,643 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { ChatMessage, ToolCall, Usage } from "../../../llm/src/types";
+import { requireModelEnd } from "../../../llm/src/stream";
+import { logUsage } from "../../../application/usage/src/usage";
+import type { SubagentTraceKind, TraceToolResult } from "../../../conversation-trace/src/types";
+import { normalizeArgs, parseToolArgs } from "../../../agent-loop/src/args";
+import { estimateRequest, estimateUsage } from "../../../context-engine/src/context";
+import type { StoredMessage } from "../../../protocol/src/lib/shared";
+import { DEFAULT_MODEL_CONTEXT_WINDOW } from "../../../protocol/src/lib/settings";
+import type { ApprovalRequest } from "../../../tool-runtime/src/types";
+import { requestOperationApproval, type ApprovalNotice } from "../../../permissions/src/approvals";
+import { FILE_TOOLS, type CapabilityScope } from "../../subagent-guardrails/src/capability-scope";
+import { compactChildHistory, reviewCandidate } from "./child-maintenance";
+import { buildInitialMessages } from "./child-prompt";
+import { boundedContext, READ_EVIDENCE_SPEC, readEvidence, type selectContext } from "../../subagent-guardrails/src/context-boundary";
+import { beforeRepeatedTail, StreamRepetition, ToolRepetition } from "../../subagent-guardrails/src/loop-guard";
+import { checkpointTask, getInterruptedWrites, isFileRevision, settleTask } from "../../subagent-recovery/src/ownership-claim";
+import type { FileWriteVerification, TaskFileWrite, TaskRecord } from "../../subagent-recovery/src/ownership-claim";
+import { emptyProgress, stopReason, waitForCleanup, type Blocker, type ProgressKind, type TaskWatchdog, type TerminalTaskStatus } from "../../subagent-contract/src/progress-blockers";
+import { assessResult, readReviewConcern, readSubagentReply, savedToolExcerpts, type TaskResult, type TaskVerification } from "../../subagent-contract/src/result-contract";
+import { TokenBudget, WRITE_TOOLS } from "../../subagent-contract/src/role-budget";
+import { abortable, MAX_TOOL_RECEIPT_CHARS, type ChildChat, type ChildToolMessage, type DelegatedLookupClaimer, type PendingApprovalStore, type ResearchContext } from "../../subagent-recovery/src/runtime-types";
+import { codeOutcome, documentExcerpt, executeScopedTool, lookupSignature, resultSource, scopedToolSpecs } from "./scoped-tool-executor";
+import { normalizeFactKey } from "../../subagent-contract/src/task-contract";
+
+export interface RunSubagentTaskInput {
+  record: TaskRecord;
+  ctx: ResearchContext;
+  scope: CapabilityScope;
+  inherited: ReturnType<typeof selectContext>;
+  rolePrompt: string;
+  signal: AbortSignal;
+  watchdog: TaskWatchdog;
+  lookups?: DelegatedLookupClaimer;
+  chat: ChildChat;
+  pendingApprovals: PendingApprovalStore;
+  prior?: TaskRecord;
+  followup?: boolean;
+  verifiedWrites?: readonly FileWriteVerification[];
+}
+
+/**
+ * 单个子任务的完整执行引擎：
+ * 1. 恢复历史证据、已验收事实与跨代磁盘写指纹基线；
+ * 2. 运行受限步骤循环（流式防复读、动态上下文压缩、受限工具并发/串行派发、执行分支验证纠偏与收尾复核）；
+ * 3. 在统一终态门禁下结算并落库，确保中断或异常时也保留已核验进展与明确阻塞原因。
+ */
+export async function runSubagentTask(input: RunSubagentTaskInput): Promise<TaskRecord> {
+  const {
+    record, ctx, scope, inherited, rolePrompt, signal, watchdog, lookups, chat,
+    pendingApprovals, prior, followup = false, verifiedWrites,
+  } = input;
+  const { contract, limits, id, parentCallId } = record;
+  const traceKind: SubagentTraceKind = scope.revisionPath ? "revision" : followup ? "followup" : record.role;
+  const window = ctx.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
+  const criteria = contract.acceptance ?? [];
+  const facts = contract.factKeys ?? [];
+  const evidence = [...inherited.evidence];
+  const excerpts = new Map(inherited.excerpts);
+  // 历史已校验的事实按原证据 ID 继续引用。当前尝试重新核验权限，并独立结算预算。
+  const confirmed = prior?.result?.facts ?? [];
+  const previousToolText = savedToolExcerpts(prior?.messages);
+  const retainedIds = new Set(confirmed.flatMap(({ evidenceIds }) => evidenceIds).filter((key) => !excerpts.has(key)));
+  const cachedEvidence: { id: string; excerpt: string }[] = [];
+  for (const proof of prior?.evidence ?? []) {
+    if (!proof.tool || !scope.find(proof.tool)) continue;
+    try {
+      if (FILE_TOOLS.has(proof.tool)) scope.readPath(proof.source);
+      if (proof.tool === "web_fetch") scope.checkUrl(new URL(proof.source));
+    } catch { continue; }
+    const knownQuote = retainedIds.has(proof.id)
+      ? confirmed.filter(({ evidenceIds }) => evidenceIds.includes(proof.id)).map(({ quote }) => quote).join("\n") : "";
+    const excerpt = previousToolText.get(proof.id) || knownQuote;
+    if (!excerpt) continue;
+    evidence.push(proof);
+    excerpts.set(proof.id, excerpt);
+    if (!knownQuote && cachedEvidence.length < 6) cachedEvidence.push({ id: proof.id, excerpt: excerpt.slice(0, 300) });
+  }
+  const evidenceIds = [...previousToolText.keys(), ...evidence.map(({ id }) => id)];
+  const stepOffset = Math.max(0, ...evidenceIds.map((item) => Number(/^E(\d+)\./.exec(item)?.[1] ?? 0)));
+  const stillReadable = (evidenceId: string) => excerpts.has(evidenceId) &&
+    (!evidenceId.startsWith("D") || inherited.evidence.find((proof) => proof.id === evidenceId)?.source === prior?.evidence.find((proof) => proof.id === evidenceId)?.source);
+  const reusableFacts = confirmed.flatMap((fact) => {
+    const validIds = fact.evidenceIds.filter(stillReadable);
+    return validIds.length ? [{ ...fact, evidenceIds: validIds }] : [];
+  });
+  const carried = !followup && prior?.result ? {
+    facts: reusableFacts,
+    acceptance: prior.result.acceptance.map((check) => ({ ...check, evidenceIds: check.evidenceIds.filter(stillReadable) })),
+  } : undefined;
+  const assess = (text: string) => assessResult(text, criteria, evidence, facts, excerpts, carried);
+  const priorMessageCount = chat.messages.length - (followup ? 1 : 0);
+  const historyLength = chat.messages.length;
+  const progress = emptyProgress();
+  const budget = new TokenBudget(limits.tokens);
+  const toolRepetition = new ToolRepetition();
+  const allowedTools = scopedToolSpecs(scope.specs, facts);
+  const output = (text: string) => ctx.onOutput?.(text + "\n");
+  const confirm = async (call: ToolCall, request: ApprovalRequest) => {
+    const resume = watchdog.pause();
+    try {
+      if (ctx.confirm) {
+        // 优先使用父轮审批通道通过 onPending 回调传入的真实 ApprovalNotice（含真实 UUID approvalId），
+        // 使前端子线程内点击“允许/拒绝”可直接命中 answerApproval；未传 onPending 的调用方仍保留兜底占位。
+        const fallbackNotice: ApprovalNotice = { approvalId: `${id}:${call.id}`, command: request.command, reason: request.reason };
+        let activeNotice: ApprovalNotice | undefined = fallbackNotice;
+        pendingApprovals.set(id, fallbackNotice);
+        const onPending = (notice: ApprovalNotice | undefined) => {
+          if (notice) {
+            activeNotice = notice;
+            pendingApprovals.set(id, notice);
+          } else {
+            if (activeNotice && pendingApprovals.get(id) === activeNotice) pendingApprovals.delete(id);
+            activeNotice = undefined;
+          }
+        };
+        try { return await ctx.confirm(record, call, request, signal, onPending); }
+        finally {
+          if (activeNotice && pendingApprovals.get(id) === activeNotice) pendingApprovals.delete(id);
+        }
+      }
+      if (!ctx.commandApproval) return false;
+      return await requestOperationApproval({
+        ...ctx, mode: ctx.commandApproval, request, signal,
+        opened: (notice) => pendingApprovals.set(id, notice),
+        closed: () => pendingApprovals.delete(id),
+      });
+    } finally { resume(); }
+  };
+  let lastCheckpoint = 0;
+  let receivedGuidance = 0;
+  let answeredGuidance = 0;
+  let candidate: string | undefined;
+  const fileWrites = new Map<string, TaskFileWrite>();
+  if (!followup && prior && !isFileRevision(prior)) {
+    const verifiedByPath = new Map((verifiedWrites ?? []).map((item) => [item.path, item.status]));
+    for (const previous of getInterruptedWrites(ctx, prior.id)) {
+      const verifiedStatus = verifiedByPath.get(previous.path);
+      // 跨代继承写入哈希基线：若本次恢复未重写该文件就再次中断，下轮恢复仍能检测期间是否被外部修改磁盘。
+      if (verifiedStatus === "matches-expected") {
+        fileWrites.set(previous.path, { path: previous.path, beforeHash: previous.expectedHash, expectedHash: previous.expectedHash });
+      } else if (verifiedStatus === "matches-before" || !verifiedByPath.size) {
+        fileWrites.set(previous.path, previous);
+      }
+    }
+  }
+  const writtenPaths = new Set<string>(verifiedWrites?.filter(({ status }) => status === "matches-expected").map(({ path }) => path) ?? []);
+  const verification: TaskVerification[] = [];
+  let changes = 0;
+  let lastCheckedChange = 0;
+  let executionFailed = false;
+  const isImplementation = record.role === "implementation" && !followup && !scope.revisionPath;
+  const hasRunner = Boolean(scope.find("run_command") || scope.find("run_python"));
+  const writes = () => ({ fileWrite: scope.revisionPath ? fileWrites.get(scope.revisionPath) : undefined,
+    fileWrites: fileWrites.size ? [...fileWrites.values()] : undefined, writtenPaths: writtenPaths.size ? [...writtenPaths] : undefined,
+    verification: verification.length ? verification.slice(-8) : undefined });
+  const references = [...inherited.excerpts];
+  const checkpoint = () => {
+    // 已交给模型但尚未得到回复的用户补充，在创建新尝试时重新领取。
+    const unansweredMessages = chat.messages.slice(historyLength).filter(({ role }) => role === "user").slice(answeredGuidance);
+    if (!checkpointTask(ctx, id, { progress, evidence, messages: chat.messages, pendingMessages: chat.pending,
+      unansweredMessages, candidate, references, carried, ...writes() })) {
+      throw new Error("子任务所属会话已关闭");
+    }
+    lastCheckpoint = Date.now();
+  };
+  chat.save = checkpoint;
+  const advance = (kind: ProgressKind) => {
+    if (signal.aborted) return;
+    watchdog.progress();
+    const now = Date.now();
+    const first = !progress.lastProgressAt || (kind === "text" && !progress.lastOutputAt);
+    progress.lastProgressAt = now;
+    progress.lastProgressKind = kind;
+    if (kind === "text") progress.lastOutputAt = now;
+    // 首次进展即时可查，后续流片段合并存储。模型和工具边界继续保留完整快照。
+    if (first || now - lastCheckpoint >= 1_000) checkpoint();
+  };
+  const { messages, referenceIndex, prefixCount } = buildInitialMessages({
+    record, rolePrompt, criteria, facts, scope, inherited, followup, prior,
+    chatMessages: chat.messages, priorMessageCount, reusableFacts, cachedEvidence, previousToolText, excerpts, verifiedWrites,
+  });
+  const maintenanceEnv = { record, ctx, window, budget, progress, signal, watchdog, excerpts, checkpoint };
+
+  let summary = "";
+  let status: TerminalTaskStatus = "failed";
+  let blocker: Blocker | undefined;
+  let anyToolFailed = false;
+  let firstCandidate: string | undefined;
+  let reviewed = false;
+  let reviewAccepted = false;
+  let usedRepairTools = false;
+  let latestReply = "";
+
+  // 写入检查点记录意图；只有本轮已落盘或从上轮核验过的文件才算已有交付。
+  const hasPartialResult = () => Boolean(evidence.length || summary || writtenPaths.size);
+  try {
+    status = await runSteps();
+  } catch {
+    if (signal.aborted) ({ status, blocker } = stopReason(signal, hasPartialResult()));
+    else {
+      status = hasPartialResult() ? "partial" : "failed";
+      blocker = { code: "model", detail: "子任务执行中断，请查看对应轨迹或重试" };
+    }
+  }
+
+  let assessed = assess(summary);
+  if (firstCandidate !== undefined) {
+    const original = assess(firstCandidate);
+    // 修正中断或退回已有验收项时，沿用已校验的候选结果和新保存的证据。
+    if (status !== "completed" || original.facts.some(({ key }) => !assessed.facts.some((fact) => fact.key === key)) ||
+      original.acceptance.some(({ met }, index) => met && !assessed.acceptance[index].met)) {
+      assessed = original;
+      if (status === "completed") {
+        status = "partial";
+        blocker = { code: "acceptance", detail: "补证结果未保留原有的已验收内容" };
+      }
+    }
+  }
+  if (status === "completed" && (assessed.acceptance.some((check) => !check.met) || assessed.unresolved.length)) {
+    status = "partial";
+    blocker = { code: "acceptance", detail: "仍有验收项缺少可核对的证据，或模型报告了未完成项" };
+  } else if (status === "completed" && !criteria.length && anyToolFailed) {
+    status = "partial";
+    blocker = { code: "tool", detail: "至少一次工具执行失败，调研结果可能不完整" };
+  }
+  const unverifiedEdit = isImplementation && changes > 0 && verification.length === 0 && hasRunner;
+  if (status === "completed" && record.role === "implementation" &&
+      (executionFailed || (verification.length && lastCheckedChange < changes) || unverifiedEdit)) {
+    status = "partial";
+    blocker = {
+      code: "acceptance",
+      detail: executionFailed ? "最近一次执行未通过，仍需修复或重新验证"
+        : unverifiedEdit ? "已修改文件但尚未运行可用的测试或验证工具"
+        : "测试之后还有文件改动，仍需重新验证",
+    };
+  }
+  if (blocker) progress.blockers.push(blocker);
+  chat.save = undefined;
+  chat.messages.push(...chat.pending.splice(0));
+  const guidance = chat.messages.slice(historyLength).filter((message) => message.role === "user").map(({ content }) => content);
+  const unanswered = guidance.length - answeredGuidance;
+  if (unanswered) {
+    if (status === "completed") status = "partial";
+    assessed.unresolved.push(`有 ${unanswered} 条给子 Agent 的补充尚未回答`);
+  }
+  const dialogue = guidance.length ? { messages: guidance, reply: latestReply || undefined, unanswered } : undefined;
+  const result: TaskResult = { status, ...assessed, progress, evidence, dialogue, writtenPaths: writtenPaths.size ? [...writtenPaths] : undefined,
+    verification: verification.length ? verification.slice(-8) : undefined };
+  if (!settleTask(ctx, id, result, chat.messages, writes())) throw new Error("子任务结算记录已失效");
+  return { ...record, status, progress, evidence, messages: chat.messages, result,
+    writeAttempts: fileWrites.size ? [...fileWrites.keys()] : undefined, updatedAt: Date.now() };
+
+  async function runSteps(): Promise<TerminalTaskStatus> {
+    signal.throwIfAborted();
+    output(`子任务 ${id} 已开始（${record.role}）`);
+    const structured = criteria.length > 0 || facts.length > 0;
+    const reserveForFinal = structured && limits.tokens >= 12_000 ? Math.min(8_000, limits.tokens / 4) : 0;
+    let closing = false;
+    let repairedOutput = false;
+    let verificationReminded = 0;
+    let compactedSteps = 0;
+    const stepMaxOutput = isImplementation ? 8_192 : structured ? 4_096 : 2_048;
+    const maxCallArgsChars = isImplementation ? 128_000 : 32_000;
+    const maxTurnChars = isImplementation ? 64_000 : 32_000;
+    const needsHistoricalRead = !!prior && evidence.some(({ id: evidenceId }) => previousToolText.has(evidenceId) &&
+      excerpts.get(evidenceId) !== cachedEvidence.find((item) => item.id === evidenceId)?.excerpt);
+    for (let step = 1; step <= limits.steps; step++) {
+      signal.throwIfAborted();
+      let last = closing || step === limits.steps || progress.toolCalls >= limits.toolCalls || usedRepairTools;
+      let tools = last ? undefined : allowedTools;
+      // 长执行链路上先折叠较早的完整调用组，保留系统/任务前缀、最近 2 组调用与证据编号，减少上下文膨胀。
+      if (!last && step < limits.steps && compactedSteps < 3 && budget.inputRoom >= 2_048) {
+        const compactCeiling = Math.floor(Math.min(window, budget.inputRoom) * 0.72);
+        if (estimateRequest(messages, tools) > compactCeiling) {
+          const compacted = await compactChildHistory(maintenanceEnv, messages, prefixCount, step, tools);
+          if (compacted) compactedSteps++;
+        }
+      }
+      const stepGuidance = chat.pending.map(({ content }): ChatMessage => ({ role: "user", content: `【用户直接补充】${content}` }));
+      const ready = [...messages, ...stepGuidance];
+      const quotes = new Map<string, string[]>();
+      for (const fact of assess(candidate ?? "").facts) {
+        for (const evidenceId of fact.evidenceIds) quotes.set(evidenceId, [...(quotes.get(evidenceId) ?? []), fact.quote]);
+      }
+      const focus = { terms: [contract.task, ...criteria, ...facts], quotes };
+      const fit = (inputLimit: number) => {
+        const prepared = boundedContext(ready, tools, inputLimit, focus);
+        if (!tools || (!prepared.compactedEvidence && !needsHistoricalRead && !compactedSteps) || tools.includes(READ_EVIDENCE_SPEC)) return prepared;
+        tools = [...tools, READ_EVIDENCE_SPEC];
+        return boundedContext(ready, tools, inputLimit, focus);
+      };
+      const prepareStep = (keep: number, maxOutput: number) => {
+        const requestedOutput = Math.min(maxOutput, structured ? 1_536 : 512);
+        const inputLimit = Math.min(window - requestedOutput, budget.inputRoom - keep - requestedOutput + 128);
+        const prepared = fit(inputLimit);
+        const outputLimit = Math.min(maxOutput, window - prepared.tokens);
+        return { prepared, reserved: prepared.tokens <= inputLimit ? budget.reserve(prepared.tokens, outputLimit, keep) : null };
+      };
+      let attempt = last ? undefined : prepareStep(reserveForFinal, stepMaxOutput);
+      if (last || (reserveForFinal && !attempt?.reserved)) {
+        last = true;
+        tools = undefined;
+        ready.push({ role: "user", content: "现在交付已有结果。用简短 JSON 逐项引用已读到的证据原文，每条结论只写必要字段，无法证实的项如实说明。" });
+        attempt = prepareStep(0, structured ? 8_192 : isImplementation ? 4_096 : 2_048);
+      }
+      if (!attempt?.reserved && !reserveForFinal) {
+        const prepared = fit(Math.min(window - 128, budget.inputRoom));
+        attempt = { prepared, reserved: prepared.tokens <= window - 128 ? budget.reserve(prepared.tokens) : null };
+      }
+      const { prepared, reserved } = attempt ?? {};
+      if (!prepared || !reserved) {
+        blocker = { code: "budget", detail: "子任务剩余的上下文或 token 预算不足以发起下一次请求" };
+        return hasPartialResult() ? "partial" : "blocked";
+      }
+
+      const t0 = Date.now();
+      const assistant: StoredMessage = { id: randomUUID(), role: "assistant", content: "", createdAt: t0 };
+      chat.messages.push(...chat.pending.splice(0), assistant);
+      receivedGuidance += stepGuidance.length;
+      messages.push(...stepGuidance);
+      progress.steps = step;
+      checkpoint();
+      const request = { messages: prepared.messages, tools, maxOutputTokens: Math.min(reserved.output, window - prepared.tokens), signal };
+      const trace = ctx.trace;
+      const observed = trace?.recorder.request(ctx.provider, request, {
+        phase: "research", subagentKind: traceKind, step: trace.step, childStep: step, parentId: parentCallId, taskId: id,
+        referenceIndex,
+        agent: { stepBudget: limits.steps, contextWindow: window },
+      });
+      const calls: ToolCall[] = [];
+      let text = "";
+      let reasoning = "";
+      let raw: unknown;
+      let usage: Usage | undefined;
+      let finishReason: string | undefined;
+      let readComplete = false;
+      const earlierSummary = summary;
+      const textRepetition = new StreamRepetition();
+      const reasoningRepetition = new StreamRepetition();
+      const argumentRepetitions = new Map<number, StreamRepetition>();
+      const stopTextLoop = (count: number) => {
+        summary = beforeRepeatedTail(text, count) || earlierSummary;
+        watchdog.stopLoop("repeated-output", "正文持续重复同一段内容，已停止子任务");
+      };
+      const stream = (observed?.stream ?? requireModelEnd(ctx.provider.stream(request), signal))[Symbol.asyncIterator]();
+      try {
+        while (true) {
+          const next = await abortable(stream.next(), signal);
+          if (next.done) {
+            readComplete = true;
+            const repeated = textRepetition.repeatedTail();
+            if (repeated) stopTextLoop(repeated);
+            else if (reasoningRepetition.repeatedTail()) watchdog.stopLoop("repeated-output", "模型推理持续重复，已停止子任务");
+            else if ([...argumentRepetitions.values()].some((item) => item.repeatedTail())) {
+              watchdog.stopLoop("repeated-output", "模型持续重复工具参数，已停止子任务");
+            }
+            break;
+          }
+          const chunk = next.value;
+          if (chunk.type === "text") {
+            text += chunk.delta;
+            const repeated = textRepetition.append(chunk.delta);
+            if (repeated) { stopTextLoop(repeated); break; }
+            if (chunk.delta.trim()) {
+              summary = text;
+              if (!criteria.length && !facts.length) assistant.content = text;
+              advance("text");
+            }
+          } else if (chunk.type === "reasoning") {
+            reasoning += chunk.delta;
+            assistant.reasoning = reasoning;
+            if (reasoningRepetition.append(chunk.delta)) {
+              watchdog.stopLoop("repeated-output", "模型推理持续重复，已停止子任务");
+              break;
+            }
+            if (chunk.delta.trim()) advance("reasoning");
+          } else if (chunk.type === "tool_call_delta") {
+            if (chunk.delta.trim()) {
+              let detector = argumentRepetitions.get(chunk.index);
+              if (!detector) {
+                if (argumentRepetitions.size >= 64) { finishReason = "length"; break; }
+                argumentRepetitions.set(chunk.index, detector = new StreamRepetition());
+              }
+              if (detector.append(chunk.delta)) {
+                watchdog.stopLoop("repeated-output", "模型持续重复工具参数，已停止子任务");
+                break;
+              }
+              advance("tool-call");
+            }
+          } else if (chunk.type === "tool_call") {
+            if (chunk.call.arguments.length > maxCallArgsChars) { finishReason = "length"; break; }
+            calls.push({ ...chunk.call, arguments: normalizeArgs(chunk.call.arguments) });
+            advance("tool-call");
+          } else if (chunk.type === "raw") raw = chunk.raw;
+          else if (chunk.type === "done") { usage = chunk.usage; finishReason = chunk.finishReason; }
+          // 适配器可能不支持输出上限。限制本地接收，截断或超量的工具请求不会启动。
+          if (text.length + reasoning.length > maxTurnChars || calls.length > 64) {
+            finishReason = "length";
+            break;
+          }
+        }
+      } finally {
+        // 优先等迭代器正常关闭，超过取消宽限则保留当前快照并结束等待。
+        if (!readComplete && stream.return) await waitForCleanup(stream.return(undefined).catch(() => {}), signal);
+        const estimated = estimateUsage("", text + reasoning + calls.map((call) => call.arguments).join(""));
+        const measured = usage ?? { ...estimated, inputTokens: prepared.tokens };
+        assistant.durationMs = Date.now() - t0;
+        assistant.usage = measured;
+        reserved.settle(measured);
+        progress.inputTokens += measured.inputTokens;
+        progress.outputTokens += measured.outputTokens;
+        progress.estimated ||= measured.estimated === true;
+        logUsage(ctx.userId, ctx.sessionId, "chat", measured, t0);
+        checkpoint();
+      }
+      signal.throwIfAborted();
+      if (finishReason === "length" && structured && !repairedOutput && step < limits.steps && budget.inputRoom >= 1_536) {
+        // 截断可能发生在工具参数内部，整步都不派发。下一步用已保存的证据独立收尾一次。
+        repairedOutput = true;
+        closing = true;
+        continue;
+      }
+      if (finishReason === "length" || finishReason === "refusal" || budget.exhausted()) {
+        blocker = finishReason === "length" ? { code: "truncated", detail: "模型输出被截断" }
+          : finishReason === "refusal" ? { code: "model", detail: "模型未完成回答" }
+          : { code: "budget", detail: "子任务 token 预算已用完" };
+        return hasPartialResult() ? "partial" : "blocked";
+      }
+      if (!calls.length || last) {
+        if (calls.length) {
+          blocker = { code: "budget", detail: "工具额度已用完，模型没有按要求收尾" };
+          return hasPartialResult() ? "partial" : "blocked";
+        }
+        if (!text.trim()) {
+          blocker = { code: "model", detail: "模型在收尾阶段返回了空内容" };
+          return hasPartialResult() ? "partial" : "failed";
+        }
+        summary = text;
+        const assessment = assess(text);
+        const reply = receivedGuidance && structured ? readSubagentReply(text) : "";
+        assistant.content = [reply, assessment.summary].filter(Boolean).join("\n\n");
+        candidate = firstCandidate ?? text;
+        if (receivedGuidance && (reply || (!structured && assistant.content))) {
+          latestReply = assistant.content;
+          answeredGuidance = receivedGuidance;
+        }
+        checkpoint();
+        if (chat.pending.length && step < limits.steps) {
+          messages.push({ role: "assistant", content: text, raw });
+          continue;
+        }
+        // 执行分支在还有剩余步数与工具额度时，若最近验证失败、修改后未复测或改过文件但从未运行可用测试工具，先给有界纠偏反馈。
+        if (isImplementation && !last && step < limits.steps && progress.toolCalls < limits.toolCalls &&
+            budget.inputRoom >= 1_536 && verificationReminded < 2 &&
+            !(verificationReminded > 0 && assessment.unresolved.length > 0)) {
+          const reminder = executionFailed
+            ? "最近一次命令或脚本执行未通过。请根据报错继续修复代码并重新运行验证；如确因外部条件阻塞无法修复，请在下次回复的 unresolved 中如实说明原因。"
+            : verification.length > 0 && lastCheckedChange < changes
+              ? "你在上次验证之后又修改了文件。请重新运行测试或验证命令确认当前版本已通过，再交付最终结果。"
+              : changes > 0 && verification.length === 0 && hasRunner
+                ? "你已修改了工作区文件，但尚未运行任何测试或验证。请先使用可用执行工具验证当前修改，再交付最终结果。"
+                : undefined;
+          if (reminder) {
+            verificationReminded++;
+            messages.push({ role: "assistant", content: text, raw }, { role: "user", content: reminder });
+            continue;
+          }
+        }
+        const concern = structured ? readReviewConcern(text, excerpts) : undefined;
+        if (!concern && structured && !repairedOutput && step < limits.steps && assessment.unresolved.length &&
+            evidence.length && budget.inputRoom >= 1_536) {
+          repairedOutput = true;
+          closing = true;
+          firstCandidate = text;
+          messages.push({ role: "assistant", content: text, raw }, {
+            role: "user", content: `已有原文证据，请核对以下缺口并交付更短的 JSON，保留已核实项：\n${assessment.unresolved.slice(0, 8).join("\n")}`,
+          });
+          continue;
+        }
+        if (!concern || reviewAccepted) return "completed";
+        if (!reviewed && concern.cited.length && step < limits.steps) {
+          reviewed = true;
+          const decision = await reviewCandidate(maintenanceEnv, concern, assessment, step + 1);
+          signal.throwIfAborted();
+          if (decision?.action === "accept") {
+            reviewAccepted = true;
+            if (chat.pending.length && progress.steps < limits.steps) {
+              step = progress.steps;
+              messages.push({ role: "assistant", content: text, raw });
+              continue;
+            }
+            return "completed";
+          }
+          if (decision?.action === "revise" && progress.steps < limits.steps && !budget.exhausted()) {
+            firstCandidate = text;
+            messages.push({ role: "assistant", content: text, raw }, {
+              role: "user", content: `收尾复核要求补证：${decision.reason}\n按原契约补充核对，继续使用已有证据。缺口无法解决时按原格式说明。`,
+            });
+            step = progress.steps;
+            continue;
+          }
+          if (chat.pending.length && progress.steps < limits.steps) {
+            step = progress.steps;
+            messages.push({ role: "assistant", content: text, raw });
+            continue;
+          }
+        }
+        blocker = { code: "acceptance", detail: "报告标记的证据歧义尚未解决，请回读已有证据" };
+        return "partial";
+      }
+      if (new Set(calls.map((call) => call.id)).size !== calls.length) {
+        blocker = { code: "model", detail: "同一步返回了重复的工具调用 ID" };
+        return hasPartialResult() ? "partial" : "failed";
+      }
+
+      messages.push({ role: "assistant", content: text, toolCalls: calls, raw });
+      if (chat) {
+        assistant.content = text;
+        assistant.toolCalls = calls;
+        checkpoint();
+      }
+      const remaining = limits.toolCalls - progress.toolCalls;
+      let hasNewResult = false;
+      if (firstCandidate !== undefined) usedRepairTools = true;
+      // 微调调用也走原任务的取消和结算，文件替换沿用并发版本校验。
+      const runCall = async (call: ToolCall, index: number): Promise<ChildToolMessage> => {
+        const createdAt = Date.now();
+        const toolMessage = { role: "tool" as const, toolCallId: call.id, createdAt };
+        const remember = (response: ChildToolMessage, newResult = false) => {
+          // 并行调用各自在返回时保存正文，另一个调用悬停时也能回读这条证据。
+          chat.messages.push({ ...response, id: randomUUID() });
+          if (newResult) advance("tool-result");
+          checkpoint();
+          return response;
+        };
+        if (index >= remaining) return remember({ ...toolMessage, status: "skipped", content: "本子任务的工具调用额度已用完，此调用没有执行。" });
+        signal.throwIfAborted();
+        progress.toolCalls++;
+        output(`正在执行 ${call.name}（第 ${step} 步）`);
+        checkpoint();
+        let traceId: string | undefined;
+        const parsed = parseToolArgs(call.arguments);
+        if (call.name === READ_EVIDENCE_SPEC.name) {
+          try {
+            if (!tools?.includes(READ_EVIDENCE_SPEC)) throw new Error("本步未开放证据回读");
+            if (!parsed.ok) throw new Error(parsed.error);
+            const content = readEvidence(parsed.args, excerpts);
+            hasNewResult = true;
+            return remember({ ...toolMessage, status: "ok", content }, true);
+          } catch (error) {
+            return remember({ ...toolMessage, status: "denied", isError: true, content: (error as Error).message }, true);
+          }
+        }
+        const rawKey = parsed.ok ? parsed.args.factKey : undefined;
+        const factKey = typeof rawKey === "string" ? normalizeFactKey(rawKey) : undefined;
+        let signature = parsed.ok ? lookupSignature(call.name, parsed.args) : JSON.stringify([call.name, call.arguments]);
+        const toolOutput = new StreamRepetition();
+        const executeTool = () => executeScopedTool(call, ctx, scope, signal, {
+          taskId: id, role: record.role, factKey, facts, lookups,
+          confirm: (req) => confirm(call, req),
+          onLookup: (normalized) => { signature = normalized; },
+          checkpointFileWrite: (path, beforeHash, expectedHash) => {
+            fileWrites.set(path, { path, beforeHash, expectedHash });
+            checkpoint();
+          },
+          fileCommitted: (path) => { writtenPaths.add(path); changes++; checkpoint(); },
+          onOutput: (delta) => {
+            if (signal.aborted) return;
+            if (toolOutput.append(delta)) watchdog.stopLoop("repeated-output", "工具持续重复同一段输出，已停止子任务");
+            else if (delta.trim()) advance("tool-output");
+          },
+        });
+        const runsCode = call.name === "run_command" || call.name === "run_python";
+        const resume = runsCode ? watchdog.pause() : undefined;
+        let result: TraceToolResult;
+        try {
+          result = trace && observed?.id
+            ? await trace.recorder.tool(call, { step: trace.step, childStep: step, parentId: observed.id, taskId: id }, signal, executeTool, (value) => { traceId = value; })
+            : await executeTool();
+        } finally { resume?.(); }
+        if (WRITE_TOOLS.has(call.name) && !result.isError) {
+          writtenPaths.add(resultSource(call, result.content));
+          changes++;
+        }
+        if (runsCode) {
+          const execution = codeOutcome(result.content);
+          executionFailed = result.isError || !!(execution && (execution.exitCode !== 0 || execution.timedOut));
+          lastCheckedChange = changes;
+          if (execution) verification.push({ command: call.name === "run_command" && parsed.ok
+            ? String(parsed.args.command).slice(0, 240) : "run_python", ...execution });
+        }
+        signal.throwIfAborted();
+        const details = { ...toolMessage, status: result.status, isError: result.isError, errorKind: result.errorKind, durationMs: Date.now() - createdAt };
+        const evidenceId = `E${stepOffset + step}.${index + 1}`;
+        const document = !result.isError && call.name === "read_document" ? documentExcerpt(result.content, parsed.ok ? parsed.args.offset : undefined) : undefined;
+        const content = document?.text ?? result.content.slice(0, MAX_TOOL_RECEIPT_CHARS);
+        // 文件发生过修改后，重新读取文件或重新运行测试即使返回相同输出也是新版本的有效验证，不能复用修改前的重复键。
+        const resultKey = createHash("sha256")
+          .update(JSON.stringify([signature, factKey, result.status, result.isError, changes]))
+          .update(result.content.trim()).digest("hex");
+        const previous = toolRepetition.previous(resultKey);
+        if (previous !== undefined) {
+          output(`重复结果 · ${call.name}`);
+          return remember({ ...details, content: previous
+            ? `[${previous}] 与此前查询结果相同，沿用此证据。`
+            : "同一调用返回了相同的错误，请换一种方式继续。" });
+        }
+        hasNewResult = true;
+        toolRepetition.record(resultKey, result.isError ? "" : evidenceId);
+        if (!result.isError) {
+          evidence.push({ id: evidenceId, kind: "tool", source: resultSource(call, result.content), tool: call.name, childStep: step, callId: call.id, traceId, factKey });
+          excerpts.set(evidenceId, content);
+        } else anyToolFailed = true;
+        const response = remember({ ...details, content: result.isError ? content : `[${evidenceId}]\n${content}${document?.next ?? ""}` }, true);
+        output(`${result.isError ? "✗" : "✓"} ${call.name}`);
+        return response;
+      };
+      // 同一分支的文件写入与脚本验证按声明顺序执行。纯读取仍可并行。
+      const work = calls.some(({ name }) => WRITE_TOOLS.has(name) || name === "run_python" || name === "run_command")
+        ? (async () => {
+          const results: PromiseSettledResult<ChildToolMessage>[] = [];
+          for (const [index, call] of calls.entries()) {
+            if (signal.aborted) break;
+            results.push(...await Promise.allSettled([runCall(call, index)]));
+          }
+          return results;
+        })() : Promise.allSettled(calls.map(runCall));
+      const responses = await waitForCleanup(work, signal);
+      signal.throwIfAborted();
+      for (const response of responses ?? []) {
+        if (response.status === "rejected") throw response.reason;
+        const { role, toolCallId, content } = response.value;
+        messages.push({ role, toolCallId, content });
+      }
+      if (toolRepetition.endStep(hasNewResult)) {
+        watchdog.stopLoop("tool-loop", "连续两轮工具调用只得到已见过的结果，已停止子任务");
+        signal.throwIfAborted();
+      }
+    }
+    return hasPartialResult() ? "partial" : "failed";
+  }
+}

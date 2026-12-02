@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { readFile, writeFile as saveFixture } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { load, overrides, store } from "../../../tests/fixtures/agent-runtime.mjs";
+import { load, overrides, store } from "../../../../tests/fixtures/agent-runtime.mjs";
 
 const { SubagentOrchestrator, runSubagentTool } = load("packages/subagent/src/subagent.ts");
-const { ParentDelegation } = load("packages/subagent/src/delegation-policy.ts");
+const { ParentDelegation } = load("packages/subagent/subagent-orchestration/src/delegation-policy.ts");
 const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
 const { createConversationTrace } = load("packages/conversation-trace/src/recorder.ts");
 const { readSessionTrace } = load("packages/conversation-trace/src/projection.ts");

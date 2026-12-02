@@ -1,4 +1,4 @@
-import type { StoredMessage, ToolStatus } from "../../protocol/src/lib/shared";
+import type { StoredMessage, ToolStatus } from "../../../protocol/src/lib/shared";
 import type { TaskProgress, TerminalTaskStatus } from "./progress-blockers";
 import { normalizeFactKey } from "./task-contract";
 

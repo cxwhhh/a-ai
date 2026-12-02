@@ -5,7 +5,7 @@ import { addArtifact, addMessage, newId, replaceArtifact } from "../../storage/s
 import { describeToolResult } from "../../storage/src/tool-results";
 import { searchHistory } from "../../storage/src/history";
 import { historyReaders } from "../../storage/src/history-index";
-import { requestOperationApproval } from "../../permissions/src/approvals";
+import { requestOperationApproval, type ApprovalNotice } from "../../permissions/src/approvals";
 import { DEFAULT_MODEL_CONTEXT_WINDOW, type Settings } from "../../protocol/src/lib/settings";
 import { DELEGATION_PROMPT, SYSTEM_PROMPT } from "../../system-prompt/src/prompt";
 import { deferredCatalog, findTool, toolSpecs, toolsFor } from "../../tool-runtime/src/index";
@@ -36,9 +36,9 @@ import {
 import { envPrompt, turnEnv } from "./env";
 import { budgetHint, isPlanOnly, Progress, selfCheck } from "./steer";
 import { DELEGATE_SPEC, RESEARCH_SPEC, RECOVER_DELEGATION_SPEC, runSubagentTool, type SubagentOrchestrator } from "../../subagent/src/subagent";
-import { WRITE_TOOLS } from "../../subagent/src/role-budget";
-import { listRecoverableDelegations, subagentName } from "../../subagent/src/ownership-claim";
-import { ParentDelegation } from "../../subagent/src/delegation-policy";
+import { WRITE_TOOLS } from "../../subagent/subagent-contract/src/role-budget";
+import { listRecoverableDelegations, subagentName } from "../../subagent/subagent-recovery/src/ownership-claim";
+import { ParentDelegation } from "../../subagent/subagent-orchestration/src/delegation-policy";
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import nodePath from "node:path";
 import { resolvePath } from "../../workspace/src/access";
@@ -212,10 +212,15 @@ async function* executeTurn(opts: {
     wake();
   };
   /** 工具请求确认：按设置决定直接放行还是问用户（问的话循环停在这里，等 /api/approve） */
-  const confirm = (callId: string, req: ApprovalRequest, waitSignal = signal) => requestOperationApproval({
+  const confirm = (
+    callId: string,
+    req: ApprovalRequest,
+    waitSignal = signal,
+    onPending?: (notice: ApprovalNotice | undefined) => void,
+  ) => requestOperationApproval({
     userId: opts.userId, sessionId: session.id, mode: opts.commandApproval, signal: waitSignal, request: req,
-    opened: (notice) => emit({ type: "approval", callId, ...notice }),
-    closed: (allowed) => emit({ type: "approval_end", callId, allowed }),
+    opened: (notice) => { onPending?.(notice); emit({ type: "approval", callId, ...notice }); },
+    closed: (allowed) => { onPending?.(undefined); emit({ type: "approval_end", callId, allowed }); },
   });
 
   for (let step = 0; step < budget; step++) {
@@ -894,7 +899,7 @@ interface ExecCtx {
   /** 这一轮已经做出的产出物（“类型:标题” → id）。同一轮里同类型同标题再提交 = 修改那一份，不新建 */
   made: Map<string, string>;
   emit(e: AgentEvent): void;
-  confirm(callId: string, req: ApprovalRequest, signal?: AbortSignal): Promise<boolean>;
+  confirm(callId: string, req: ApprovalRequest, signal?: AbortSignal, onPending?: (notice: ApprovalNotice | undefined) => void): Promise<boolean>;
   checkpointFileWrite?(callId: string, path: string, before: string | null, expected: string): void;
   subagents?: SubagentOrchestrator;
   disabled: Record<string, string>;
@@ -915,8 +920,8 @@ async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session,
     disabled: ctx.disabled,
     session,
     registry: ctx.registry,
-    confirm: (task, childCall, req, signal) => ctx.confirm(`${call.id}:${task.id}:${childCall.id}`,
-      { ...req, reason: `子任务「${subagentName(task.contract)}」 · ${req.reason}` }, signal),
+    confirm: (task, childCall, req, signal, onPending) => ctx.confirm(`${call.id}:${task.id}:${childCall.id}`,
+      { ...req, reason: `子任务「${subagentName(task.contract)}」 · ${req.reason}` }, signal, onPending),
     onOutput: (text) => ctx.emit({
       type: "tool_output",
       callId: call.id,
@@ -1040,8 +1045,18 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
         else if (action === "copy") targets.push({ raw: args.to, includeDescendants: true });
       } else if (call.name === "archive") {
         const action = typeof args.action === "string" ? args.action : "";
-        if (action === "extract" || action === "unzip") targets.push({ raw: args.to ?? args.dest ?? ".", includeDescendants: true });
-        else if (action === "zip" || action === "create") targets.push({ raw: args.to ?? args.output });
+        if (action === "extract" || action === "unzip") {
+          // 与 archive.ts:77 保持同一默认解压目录推导，避免省略 to 时误锁整个工作区 "." 阻断无关目录解压。
+          const dest = typeof args.to === "string" && args.to.trim() ? args.to
+            : typeof args.dest === "string" && args.dest.trim() ? args.dest
+            : typeof args.path === "string" && args.path.trim() ? args.path.replace(/\.zip$/i, "") : ".";
+          targets.push({ raw: dest, includeDescendants: true });
+        } else if (action === "zip" || action === "create") {
+          const outZip = typeof args.to === "string" && args.to.trim() ? args.to
+            : typeof args.output === "string" && args.output.trim() ? args.output
+            : typeof args.path === "string" && args.path.trim() ? `${args.path.replace(/[\\/]+$/, "")}.zip` : undefined;
+          targets.push({ raw: outZip });
+        }
       }
       try {
         for (const item of targets) {

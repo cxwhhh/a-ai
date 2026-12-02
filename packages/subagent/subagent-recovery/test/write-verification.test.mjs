@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { rm, writeFile as saveFixture } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { load, store } from "../../../tests/fixtures/agent-runtime.mjs";
+import { load, store } from "../../../../tests/fixtures/agent-runtime.mjs";
 
 const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
 const { hashFileBytes } = load("packages/workspace/src/file-fingerprint.ts");
-const { verifyTaskWrites, canSafelyRecoverWrites } = load("packages/subagent/src/write-verification.ts");
+const { verifyTaskWrites, canSafelyRecoverWrites } = load("packages/subagent/subagent-recovery/src/write-verification.ts");
 
 function makeTask(overrides = {}) {
   return {

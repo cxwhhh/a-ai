@@ -9,7 +9,7 @@ import { commitWorkspaceFile } from "../../workspace/src/file-write";
 const INPUT_BYTES = 64 * 1024 * 1024;
 const OUTPUT_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 8_192;
-const reserved = new Set([".git", ".runs", ".task-home", ".npmrc", ".pypirc", ".git-credentials"]);
+const reserved = new Set([".runs", ".task-home"]);
 const hasReservedSegment = (target: string) => target.replace(/\\/g, "/").split("/").some((part) => reserved.has(part.toLowerCase()));
 
 async function fileBytes(file: string, limit: number, signal?: AbortSignal) {

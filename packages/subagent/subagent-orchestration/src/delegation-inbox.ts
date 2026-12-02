@@ -1,4 +1,4 @@
-import type { TaskRecord } from "./ownership-claim";
+import type { TaskRecord } from "../../subagent-recovery/src/ownership-claim";
 
 interface Assignment {
   record: TaskRecord;

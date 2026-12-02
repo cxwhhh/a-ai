@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { createPortal } from "react-dom";
-import type { SubagentThread } from "../../../subagent/src/ownership-claim";
+import type { SubagentThread } from "../../../subagent/subagent-recovery/src/ownership-claim";
 import { subagentIcon } from "../../../protocol/src/lib/agentIcons";
 import { api } from "../lib/client";
 import { cx } from "../utils/cx";

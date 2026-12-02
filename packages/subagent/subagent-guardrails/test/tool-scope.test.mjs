@@ -3,14 +3,14 @@ import dns from "node:dns/promises";
 import { access, lstat, mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { data, load, overrides } from "../../../tests/fixtures/agent-runtime.mjs";
+import { data, load, overrides } from "../../../../tests/fixtures/agent-runtime.mjs";
 
 const { archive } = load("packages/tools/src/archive.ts");
 const { downloadFile, fileOp } = load("packages/tools/src/file-ops.ts");
 const { httpRequest } = load("packages/tools/src/http-request.ts");
 const { queryData } = load("packages/tools/src/query-data.ts");
-const { capabilityScope } = load("packages/subagent/src/capability-scope.ts");
-const { ROLES } = load("packages/subagent/src/role-budget.ts");
+const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
+const { ROLES } = load("packages/subagent/subagent-contract/src/role-budget.ts");
 const tools = [archive, downloadFile, fileOp, httpRequest, queryData];
 
 test("请求和下载检查首个网址与重定向，拒绝后不请求目标或写文件", async (t) => {

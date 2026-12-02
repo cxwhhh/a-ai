@@ -1,8 +1,7 @@
-import { resolvePath } from "../../workspace/src/access";
-import { readFileHash } from "../../workspace/src/file-fingerprint";
+import { resolvePath } from "../../../workspace/src/access";
+import { readFileHash } from "../../../workspace/src/file-fingerprint";
+import { RETRYABLE_TASK_STATUSES } from "../../subagent-contract/src/progress-blockers";
 import { isFileRevision, type FileWriteVerification, type TaskFileWrite, type TaskRecord } from "./ownership-claim";
-
-const VERIFIABLE_STATUS = new Set(["interrupted", "cancelled", "timed-out", "failed", "partial"]);
 
 /**
  * 逐文件核验子任务记录的写入检查点，只读取磁盘指纹，不改写文件或任务终态。
@@ -16,7 +15,7 @@ export async function verifyTaskWrites(
   writes: readonly TaskFileWrite[],
   signal?: AbortSignal,
 ): Promise<FileWriteVerification[]> {
-  if (!VERIFIABLE_STATUS.has(task.status)) return [];
+  if (!RETRYABLE_TASK_STATUSES.has(task.status)) return [];
   if (!writes.length) {
     if (!isFileRevision(task)) return [];
     const fallbackPath = task.assignment?.revisionPath;

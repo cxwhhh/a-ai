@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { writeFile as saveFixture } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { load, overrides, store } from "../../../tests/fixtures/agent-runtime.mjs";
+import { load, overrides, store } from "../../../../tests/fixtures/agent-runtime.mjs";
 
 const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
-const { budgetLimits, EXECUTION_TOOLS, MAX_TASK_TOKENS, ROLES } = load("packages/subagent/src/role-budget.ts");
-const { parseTaskContract } = load("packages/subagent/src/task-contract.ts");
-const { capabilityScope } = load("packages/subagent/src/capability-scope.ts");
+const { budgetLimits, EXECUTION_TOOLS, MAX_TASK_TOKENS, ROLES } = load("packages/subagent/subagent-contract/src/role-budget.ts");
+const { parseTaskContract } = load("packages/subagent/subagent-contract/src/task-contract.ts");
+const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
 const { readFile: readText, writeFile, editFile } = load("packages/tools/src/files.ts");
 const { writeDocument } = load("packages/tools/src/write-document.ts");
 const { runPython } = load("packages/tools/src/run-python.ts");

@@ -1,5 +1,5 @@
-import type { ToolSpec } from "../../llm/src/types";
-import { withPurpose } from "../../tool-runtime/src/validate";
+import type { ToolSpec } from "../../../llm/src/types";
+import { withPurpose } from "../../../tool-runtime/src/validate";
 import { DEFAULT_TASK_TOKENS, MAX_TASK_TIMEOUT_MS, MAX_TASK_TOKENS, MIN_TASK_TIMEOUT_MS, ROLES } from "./role-budget";
 import type { BudgetLimits, SubagentRole } from "./role-budget";
 

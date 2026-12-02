@@ -13,9 +13,9 @@ import { openSessionWorkspace } from "../../../../../../../../../packages/worksp
 import { resolvePath } from "../../../../../../../../../packages/workspace/src/access";
 import { readFileHash } from "../../../../../../../../../packages/workspace/src/file-fingerprint";
 import { canAccessTasks, getInterruptedWrite, getInterruptedWrites, getSubagentTask, isFileRevision, listRunningDelegations, listSubagentTasks,
-  listSubagentThreads, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/src/ownership-claim";
-import { SubagentRequestError } from "../../../../../../../../../packages/subagent/src/task-contract";
-import { verifyTaskWrites } from "../../../../../../../../../packages/subagent/src/write-verification";
+  listSubagentThreads, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
+import { SubagentRequestError } from "../../../../../../../../../packages/subagent/subagent-contract/src/task-contract";
+import { verifyTaskWrites } from "../../../../../../../../../packages/subagent/subagent-recovery/src/write-verification";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 

@@ -9,7 +9,7 @@ import { ICheck, IChevron, IFileEdit, IX } from "./Icons";
 import { KindIcon } from "./KindIcon";
 import { IconPicker } from "./IconPicker";
 import { subagentIcon } from "../../../protocol/src/lib/agentIcons";
-import type { RunningDelegation } from "../../../subagent/src/ownership-claim";
+import type { RunningDelegation } from "../../../subagent/subagent-recovery/src/ownership-claim";
 import { api } from "../lib/client";
 import { WebThumbnail } from "./WebThumbnail";
 

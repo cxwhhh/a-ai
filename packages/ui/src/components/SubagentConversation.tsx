@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import type { Artifact, StoredMessage } from "../../../protocol/src/lib/shared";
 import type { View } from "../../../protocol/src/lib/outputs";
 import { subagentIcon } from "../../../protocol/src/lib/agentIcons";
-import type { TaskRecord } from "../../../subagent/src/ownership-claim";
+import type { TaskRecord } from "../../../subagent/subagent-recovery/src/ownership-claim";
 import { api } from "../lib/client";
 import { emptyLiveStore, LiveStoreContext } from "../lib/live";
 import { ChatPane } from "./ChatPane";
@@ -56,7 +56,7 @@ export function SubagentConversation({ sessionId, selected, sendKey, modKey, arc
   const writeVerifications = !verification && task?.writeVerifications?.length ? task.writeVerifications : undefined;
   const writesSafe = !task?.writeAttempts?.length ||
     (!!task.writeVerifications?.length && task.writeVerifications.every(({ status }) => status === "matches-expected" || status === "matches-before"));
-  const canRetryInThread = !!task && !running && task.status !== "queued" && task.status !== "completed" &&
+  const canRetryInThread = !!task && (task.chatActive || task.status === "interrupted") && !running && task.status !== "queued" && task.status !== "completed" &&
     canResume && !verification && task.assignment?.mode !== "revision" && writesSafe;
   const messages = useMemo(() => {
     const items = [...(task?.messages ?? []), ...(task?.pendingMessages ?? [])];
@@ -151,7 +151,11 @@ export function SubagentConversation({ sessionId, selected, sendKey, modKey, arc
       if (active) {
         const { task: resumed } = await api.resumeSubagentConversation(sessionId, attemptId);
         focusAfterResume.current = true;
-        setTask((current) => ({ ...resumed, revisionVerification: current?.revisionVerification }));
+        setTask((current) => ({
+          ...resumed,
+          revisionVerification: current?.revisionVerification,
+          writeVerifications: current?.writeVerifications,
+        }));
       } else {
         await api.stopSubagentTask(sessionId, attemptId);
         setTask((current) => current?.id === attemptId ? { ...current, chatActive: false } : current);

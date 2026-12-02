@@ -3,7 +3,7 @@ import { toolStatus, STATUS_LABEL, type StoredMessage } from "../../protocol/src
 import { db } from "../../storage/src/db";
 import { getSession } from "../../storage/src/store";
 import { parseToolArgs } from "../../agent-loop/src/args";
-import { DELEGATE_SPEC, RECOVER_DELEGATION_SPEC, RESEARCH_SPEC } from "../../subagent/src/task-contract";
+import { DELEGATE_SPEC, RECOVER_DELEGATION_SPEC, RESEARCH_SPEC } from "../../subagent/subagent-contract/src/task-contract";
 import { toolSpecs } from "../../tool-runtime/src/index";
 import { foldConsumedWork } from "../../session-projection/src/consumed-work";
 import type { Agent } from "../../agent-core/agent/src/runtime-types";

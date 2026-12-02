@@ -39,7 +39,7 @@
 > “我们的系统以前只有‘单文件微调（revision）’功能，旧数据库记录里没有 `mode` 字段，因此写了一个兼容函数：如果 `mode` 为空且历史消息里出现过 `edit_file`，就认为它是单文件微调。后来我们新增了多文件代码执行角色 `implementation`（支持中断后按磁盘哈希核验并受控恢复）。结果测试里只用了 `write_file` 全绿，上线后只要执行分支用了一次 `edit_file` 就无法恢复。你如何定位和根治？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/ownership-claim.ts:134-137`、`packages/subagent/src/subagent.ts:347`
+- 源码位置：`packages/subagent/subagent-recovery/src/ownership-claim.ts`（`isFileRevision`）、`packages/subagent/subagent-orchestration/src/orchestrator.ts`（`prepare`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 1
 - 问题代码：
 ```ts
@@ -78,7 +78,7 @@ export function isFileRevision(task: TaskRecord) {
 > “我们在 SQLite 的 `subagent_tasks` 表上建了 `UNIQUE(session_id, dedupe_key)` 防止重复提交。重试任务时 `dedupe_key` 设为 `retry:${prior.id}`。结果出现一个诡异线上问题：一个子任务失败后，用户在子线程里随口问了一句‘刚才为什么失败了？’；之后主 Agent 查恢复列表显示 `canRecover: true`，但一点恢复就报 409 冲突，这个任务再也恢复不了了。为什么？怎么修？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/subagent.ts:340`、`packages/subagent/src/ownership-claim.ts:140-152`
+- 源码位置：`packages/subagent/subagent-orchestration/src/orchestrator.ts`（`prepare` 去重键）、`packages/subagent/subagent-recovery/src/ownership-claim.ts`（`latestTaskRetry`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 2
 - 根因拆解：
   1. `prepare()` 写的是：`const key = prior ? \`retry:${prior.id}\` : ...` —— 无论这次是**恢复重试（`retry`）**、**普通续聊（`followup`）**还是**单文件微调（`revision`）**，只要传了 `retryOf = prior.id`，全都抢同一个 `dedupe_key = "retry:${prior.id}"`！
@@ -107,7 +107,7 @@ export function isFileRevision(task: TaskRecord) {
 > “我们的代码执行 Agent 在写文件前会记录 `{ path, beforeHash, expectedHash }` 作为检查点。中断恢复前先比对磁盘当前哈希：如果被用户手工改过（`changed`），就拒绝自动恢复以免覆盖用户代码。现在出现一个场景：第 1 次执行写完 `out.txt` 后中断；第 2 次恢复核验通过后只读了文件没重写，又被中断；接着用户在编辑器里手工改了 `out.txt`；第 3 次恢复居然直接放行覆盖了用户的文件！原因是什么？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/subagent.ts:551-559`、`packages/subagent/src/subagent.ts:158`
+- 源码位置：`packages/subagent/subagent-child/src/child-runner.ts`（`fileWrites` 跨代继承）、`packages/subagent/subagent-orchestration/src/orchestrator.ts`（`recoverTasks`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 3
 - 根因：
   - `T2` 启动时：
@@ -139,7 +139,7 @@ export function isFileRevision(task: TaskRecord) {
 > “为了安全，我们把代码执行 Agent（`implementation`）的终态普通续聊降权为只读模式（`readOnlyFollowup = true`），禁用了写文件和执行命令。但渗透测试发现：降权之后，模型反而能用 `read_file` 读出工作区里的 `.env` 密钥文件，而原执行模式是读不到的！为什么‘降权’反而导致了‘提权’？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/capability-scope.ts:56,110`
+- 源码位置：`packages/subagent/subagent-guardrails/src/capability-scope.ts`（`capabilityScope`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 7
 - 问题代码：
 ```ts
@@ -173,7 +173,7 @@ function readPath(requested?: string) {
 > “为了防止 LLM 幻觉篡改数据，我们在子 Agent 验收层做了数值+单位回检：要求模型提交的 `value` 必须在引文 `quote` 中找到同一处数值和单位。结果测试发现，引文写的是 `接口平均延迟 200ms`，模型交 `200m`（200 米）居然过了；引文写 `版本 2026-05-12`，模型交 `-5` 也过了；引文写 `气温区间 10-20°C`，模型交 `-20°C` 也过了！正则出了什么问题，怎么改？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/result-contract.ts:175-197`
+- 源码位置：`packages/subagent/subagent-contract/src/result-contract.ts`（`matchesMeasurement`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 4
 - 问题代码：
 ```ts
@@ -209,7 +209,7 @@ const readings = normalizeQuote(quote).matchAll(new RegExp(`${numberPattern}\\s*
 > “我们给子 Agent 做了独立的上下文压缩，触发条件是估算 token 超过窗口的 72%。在大窗口（128k）下工作正常，但切到小窗口模型（如 4096）跑 6 步长文件读取时，压缩一次都没触发过，日志里也没报错。排查思路是什么？怎么修复？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/subagent.ts:1056-1062`、`packages/subagent/src/context-boundary.ts:55-68`
+- 源码位置：`packages/subagent/subagent-child/src/child-maintenance.ts`（`compactChildHistory`）、`packages/subagent/subagent-guardrails/src/context-boundary.ts`（`boundedContext`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 6
 - 根因：
   - `compactChildHistory()` 把 `plan.part` 整段序列化进一条 `role: "user"` 消息（每条内容最多 `2,000` 字，4 步就是 8 条消息、上万字符）：
@@ -243,10 +243,10 @@ const readings = normalizeQuote(quote).matchAll(new RegExp(`${numberPattern}\\s*
 > “我们的子 Agent 支持运行中途接收用户实时补充消息（steering，以 `【用户直接补充】` 前缀注入对话）。后来加上了子任务轮内上下文压缩，发现只要压缩触发，用户在第 2 步发来的‘严禁修改旧字段’这类硬约束就可能凭空消失，模型第 5 步直接违背了用户要求。原因是什么？怎么修？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/context-boundary.ts:127-153`、`packages/subagent/src/subagent.ts:1092-1098`
+- 源码位置：`packages/subagent/subagent-guardrails/src/context-boundary.ts`（`planChildCompaction`）、`packages/subagent/subagent-child/src/child-maintenance.ts`（`compactChildHistory`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 11
 - 根因：
-  - `sendMessage()` 注入的 `【用户直接补充】` 是作为普通 `role: "user"` 消息追加到 `messages` 里的（`subagent.ts:738`）。
+  - `sendMessage()` 注入的 `【用户直接补充】` 是作为普通 `role: "user"` 消息追加到 `messages` 里的（`subagent-child/src/child-runner.ts`）。
   - 后续触发 `planChildCompaction(messages, prefixCount)` 时，它机械地把 `[prefixCount, keepFrom)` 全部划入 `plan.part` 交给摘要模型折叠。
   - 一旦摘要模型漏写了这条补充（真实模型非常常见），原消息被 `messages.splice(...)` 替换掉，用户的实时硬约束就彻底消失了！对比主 Agent 的 `buildContext()`，主 Agent 是明确豁免 `m.feedback?.kind === "note"` 不被折叠的。
 
@@ -275,7 +275,7 @@ const readings = normalizeQuote(quote).matchAll(new RegExp(`${numberPattern}\\s*
 > “为了防止写代码的子 Agent 改完文件不跑测试就交差，我们在循环里加了提醒：如果改过文件且存在可用测试工具但没跑测试，就发回一条提醒让它先测试，最多提醒 2 次防止死循环。结果遇到偷懒的模型，它连续无视 2 次提醒直接回复‘已完成’，系统最后竟然把任务状态标成了 `completed`！怎么补这个口子？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/subagent.ts:650-653, 868-884`
+- 源码位置：`packages/subagent/subagent-child/src/child-runner.ts`（步内提醒与终态兜底 `unverifiedEdit`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 13
 - 根因：
   - 步内提醒（876 行）考虑了 3 种未验证情况：
@@ -322,7 +322,7 @@ const readings = normalizeQuote(quote).matchAll(new RegExp(`${numberPattern}\\s*
 > “我们的子 Agent 在本地 Mock 模型下 100% 通过，一换上 DeepSeek-R1 / Claude 等真实模型，收尾复核和子任务压缩经常无故失败降级。日志里模型明明给出了正确的 JSON，只是外面包了 ```` ```json ... ``` ```` 或者前面带了一段 `<think>...</think>`。怎么系统性解决？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/result-contract.ts:51-56, 86-92`、`packages/subagent/src/context-boundary.ts:169-172`
+- 源码位置：`packages/subagent/subagent-contract/src/result-contract.ts`（`unwrapJsonOutput`、`readReviewDecision`）、`packages/subagent/subagent-guardrails/src/context-boundary.ts`（`validateChildCompaction`）
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 5
 - 根因：
   - 同一套代码里解析口径不统一：`readResultBody()` 和 `validateChildCompaction()` 剥了代码围栏，`readReviewDecision()` 直接裸调 `JSON.parse(text.trim())`；
@@ -352,7 +352,7 @@ const readings = normalizeQuote(quote).matchAll(new RegExp(`${numberPattern}\\s*
 > “数据库快照从单文件字段 `fileWrite` 升级成了多文件数组 `fileWrites`。我们在底层读取函数 `getInterruptedWrites()` 里很细心地写了兼容：`if (snapshot.fileWrites?.length) return snapshot.fileWrites; return snapshot.fileWrite ? [snapshot.fileWrite] : [];`。但对老数据测试时，核验依然被完全跳过了。为什么？”
 
 #### 2. 真实现象与代码定位
-- 源码位置：`packages/subagent/src/ownership-claim.ts:89-100`、`apps/server/src/routes/api/sessions/[id]/agent/subagents/route.ts:45,147`
+- 源码位置：`packages/subagent/subagent-recovery/src/ownership-claim.ts`（`read`）、`apps/server/src/routes/api/sessions/[id]/agent/subagents/route.ts`
 - 复现用例：`brute-force-audit.test.mjs` → 暴力测试 8
 - 问题代码：
 ```ts
@@ -409,7 +409,7 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q11【P0 · 并发读共享 vs 调研去重】：并行 `implementation` 分支同读共享头文件被 `DelegatedLookups` 互相拦截
 
 - **面试题**：为了避免两个调研子 Agent 重复搜索同一个问题浪费成本，你加了同轮只读查询去重表 `DelegatedLookups`。后来接入了并行写代码角色 `implementation`（模块 A 改 `a.ts`，模块 B 改 `b.ts`，但两者都要读公共类型 `src/types.ts`），结果模块 B 一读 `types.ts` 就报“已有其他子任务负责同一查询”。为什么？怎么改？
-- **源码与复现**：`packages/subagent/src/subagent.ts:1338-1342`；`brute-force-round2.test.mjs` → 二轮暴力测试 1。
+- **源码与复现**：`packages/subagent/subagent-child/src/scoped-tool-executor.ts`（`executeScopedTool`）；`brute-force-round2.test.mjs` → 二轮暴力测试 1。
 - **底层原理**：**读写锁语义（RWLock）与业务语义错配**。多个并行写代码分支读同一份公共上下文属于天然的 **共享只读（Shared Read）**，而 `DelegatedLookups` 原本针对的是 `research` 的“重复劳动防重”，并用 `factKey` 区分同一原文的不同事实。`implementation` 没有 `factKey`，导致共享读被降级成了互斥排他。
 - **解决方案**：将 `role` 传入 `executeScopedTool`，对 `role === "implementation"` 放行本地共享读（不参与跨分支去重抢占）；`research`/`review`/`analysis` 仍保留原有去重策略。
 - **进阶思考（加分项）**：更优演进是把 `DelegatedLookups` 从“拒绝第 2 个分支”升级为 **Read-Through 共享只读缓存**——第 1 个分支拉完结果直接缓存给第 2 个分支复用，既省外部调用又不报错打断模型。
@@ -419,7 +419,7 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q12【P0 · 多入口互斥完整性】：主对话 `file_op(delete/move)` 绕过 `trackParentWrite` 删除子任务独占文件
 
 - **面试题**：你做了主循环和子任务的文件写冲突协调（`trackParentWrite`），用 `write_file` / `edit_file` 测过完全没问题。但为什么生产环境里子任务正在写 `src/owned.ts`，主循环还能把 `src/owned.ts` 甚至整个 `src/` 目录直接删掉？
-- **源码与复现**：`packages/agent-loop/src/run.ts:1032-1039`、`packages/subagent/src/subagent.ts:95-115`；`brute-force-round2.test.mjs` → 二轮暴力测试 4。
+- **源码与复现**：`packages/agent-loop/src/run.ts`、`packages/subagent/subagent-orchestration/src/write-lock.ts`（`WriteLockCoordinator`）；`brute-force-round2.test.mjs` → 二轮暴力测试 4。
 - **底层原理**：安全工程中的 **完全中介原则（Complete Mediation）**——锁/访问控制如果只挂在部分写入口（`WRITE_TOOLS`），而漏掉其他能破坏同一资源的入口（`file_op` 删除/移动/复制、`archive` 解压覆盖）以及**父目录级联破坏**（删 `src/` 等于删 `src/owned.ts`），互斥不变式形同虚设。
 - **解决方案**：在 `run.ts` `execTool()` 中把 `file_op`（`delete`/`move`/`copy`）和 `archive`（`extract`/`zip`）全部纳入 `trackParentWrite` 占位保护；并在 `SubagentOrchestrator.activeWriteOwner()` 中增加 `includeDescendants` 参数，删除/移动目录时连带检查目录下所有子任务独占路径。
 
@@ -437,7 +437,7 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q14【P0 · 树状拓扑投影与指标去重】：`followup` + `retry` 分叉后线程列表分裂且双倍统计开销
 
 - **面试题**：在修完“续聊与重试共用去重键”之后，同一个失败任务 `T1` 现在可以同时拥有一个续聊子节点 `T2` 和一个恢复重试子节点 `T3`。但前端线程列表突然多出了一条重复线程，而且 `T1` 消耗的 token 和步数被统计了两遍！SQL 投影出了什么问题？
-- **源码与复现**：`packages/subagent/src/ownership-claim.ts:183-240`；`brute-force-round2.test.mjs` → 二轮暴力测试 2。
+- **源码与复现**：`packages/subagent/subagent-recovery/src/ownership-claim.ts`（`listSubagentThreads`、`threadAttemptsByRoot`）；`brute-force-round2.test.mjs` → 二轮暴力测试 2。
 - **底层原理**：**数据结构从链（Linked List）演进成树（Tree）时，依赖“叶子数量 = 实例数量”的查询必然失效**。原来 `NOT EXISTS (next.retry_of = t.id)` 默认每条线程是一条单链（只有一个叶子）；分叉后一棵树有两个叶子，叶子回溯祖先的 CTE 会把公共祖先 `T1` 重复聚合两遍。
 - **解决方案**：改用递归 CTE 先为每条记录找到其根任务 `root_id`（`retry_of IS NULL` 的祖先），用窗口函数 `ROW_NUMBER() OVER (PARTITION BY root_id ORDER BY active_first, created_at DESC, id DESC)` 保证**每棵树只投影 1 行代表记录**；统计指标则从 `root_id` 向下遍历整棵树，所有节点仅计入一次。
 
@@ -446,7 +446,7 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q15【P0 · 旁路分支可观测性一致】：父轮委派子任务等待审批时前端“待审批”红点全盲
 
 - **面试题**：前端线程列表里有一个 `awaitingApproval` 状态灯，用独立子任务接口测过完全正常；为什么主对话 `delegate_tasks` 派出的子任务卡在等待用户审批时，列表里永远显示 `awaitingApproval: false`？
-- **源码与复现**：`packages/subagent/src/subagent.ts:535-546`；`brute-force-round2.test.mjs` → 二轮暴力测试 3。
+- **源码与复现**：`packages/subagent/subagent-child/src/child-runner.ts`（`confirm` 审批登记）、`packages/subagent/subagent-orchestration/src/orchestrator.ts`（`pendingApproval`）；`brute-force-round2.test.mjs` → 二轮暴力测试 3。
 - **底层原理**：**双路径旁路（Dual-Path Drift）导致的可观测性缺口**。独立任务走内置 `requestOperationApproval`，在 `opened/closed` 回调里维护了 `pendingApprovals` Map；父轮委派任务走注入的 `ctx.confirm` 旁路直接 `return`，漏掉了同一套状态登记。
 - **解决方案**：在 `ctx.confirm` 分支外围同样用 `try / finally` 维护 `this.pendingApprovals.set(id, pendingNotice)`，并在 `finally` 中按引用比对清理（避免并行审批互相误删）。
 
@@ -455,7 +455,7 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q16【P1 · 协程心跳与看门狗】：压缩与收尾复核持续流式输出时被空闲看门狗误杀
 
 - **面试题**：子任务有 `TaskWatchdog` 检测 `idleTimeoutMs` 防模型卡死。为什么在配置较短空闲时限或长文本复核/压缩时，模型明明正在源源不断地流式吐 token，子任务却报 `idle-timeout` 死了？
-- **源码与复现**：`packages/subagent/src/subagent.ts:1077-1155`；`brute-force-round2.test.mjs` → 二轮暴力测试 6。
+- **源码与复现**：`packages/subagent/subagent-child/src/child-maintenance.ts`（`compactChildHistory`、`reviewCandidate`）；`brute-force-round2.test.mjs` → 二轮暴力测试 6。
 - **底层原理**：**活性探测（Liveness Heartbeat）必须覆盖所有长耗时子协程**。主循环流式消费时每收到非空白片段都调用 `advance()` 喂狗，但 `compactChildHistory()` 与 `reviewCandidate()` 这两个内部子流只读 chunk 不喂狗，在看门狗眼里等同于“死寂无响应”。
 - **解决方案**：在 `compactChildHistory()` 与 `reviewCandidate()` 启动时及收到非空白 `text` / `reasoning` chunk 时持续调用 `watchdog.progress()`——既保护正常流式输出不被误杀，又在真正卡死时仍保留超时兜底。
 
@@ -464,7 +464,7 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q17【P1 · 展示元数据与权限路径解耦】：`grep` 证据恢复时因 `proof.source` 存了搜索模式被误删
 
 - **面试题**：子任务在 `paths: ["."]` 下调用 `grep({ pattern: "../secret" })` 查到了证据 `E1.1`，随后中断并恢复。为什么恢复后检查点里的 `availableEvidenceIds` 变成了空的，明明权限范围一点都没变？
-- **源码与复现**：`packages/subagent/src/subagent.ts:504, 1430-1439`；`brute-force-round2.test.mjs` → 二轮暴力测试 7。
+- **源码与复现**：`packages/subagent/subagent-child/src/child-runner.ts`（历史证据复检）、`packages/subagent/subagent-child/src/scoped-tool-executor.ts`（`resultSource`）；`brute-force-round2.test.mjs` → 二轮暴力测试 7。
 - **底层原理**：**把“UI 展示字段”当成“安全校验输入”的语义混用**。`resultSource()` 在没传 `path` 时兜底存了 `args.pattern`（`"../secret"`）给界面展示；恢复阶段 `FILE_TOOLS.has(proof.tool)` 却把 `proof.source` 原样喂给 `scope.readPath()` 做路径越界检查，结果把搜索关键字当成路径穿越直接抛错丢弃证据。
 - **解决方案**：`resultSource()` 对 `FILE_TOOLS`（`grep`/`glob`/`list_files` 等）严格只记录真实文件/目录路径 `args.path ?? "."`，绝不混入搜索模式 `pattern`，既保住合法证据复用，又维持恢复时的严格目录范围校验。
 
@@ -473,7 +473,7 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q18【P1 · 异步竞态与状态持久化】：`reviewCandidate` 返回 `accept` 时恰逢 `sendMessage`，结论被丢弃强降 `partial`
 
 - **面试题**：收尾复核模型刚刚返回 `{"action":"accept"}`，同一毫秒用户发来一条 `sendMessage` 插话。子任务去回复用户插话后，下一步居然被强制降级成 `partial`（报“证据歧义尚未解决”）！怎么回事？
-- **源码与复现**：`packages/subagent/src/subagent.ts:897-917`；`brute-force-round2.test.mjs` → 二轮暴力测试 8。
+- **源码与复现**：`packages/subagent/subagent-child/src/child-runner.ts`（`runSteps` 收尾复核与 `reviewAccepted`）；`brute-force-round2.test.mjs` → 二轮暴力测试 8。
 - **底层原理**：**异步等待后的多条件分支顺序错误（Race Condition on Ephemeral State）**。代码在 `await reviewCandidate()` 之后先判 `if (chat.pending.length) continue;`，直接把刚拿到的局部变量 `decision` 扔进了垃圾桶，同时外部标志 `reviewed` 却已被置成 `true`——下一轮既不知道已经 `accept`，又不被允许重新 `review`，落入死胡同。
 - **解决方案**：引入持久化状态位 `reviewAccepted`；先处理 `decision`（`accept` 先置 `reviewAccepted = true`，`revise` 先把补证要求写入 `messages`），再决定是否因为 `chat.pending` 继续下一轮；外层入口改为 `if (!concern || reviewAccepted) return "completed"`。
 
@@ -482,6 +482,100 @@ writeAttempts: fileWrites?.map(({ path }) => path),
 ### Q19【P1 · 诚实降级与可诊断性】：已有有效证据时末步模型返回空正文，直接无原因记 `failed`
 
 - **面试题**：子任务前几步已经读到有效证据（甚至写完了文件），最后一步模型偶发返回纯空白字符串（`finishReason: "stop"`）。系统直接标成 `status: "failed"` 且 `blockers: []`，这有什么问题？
-- **源码与复现**：`packages/subagent/src/subagent.ts:852-853`；`brute-force-round2.test.mjs` → 二轮暴力测试 9。
+- **源码与复现**：`packages/subagent/subagent-child/src/child-runner.ts`（`runSteps` 末步空正文分支）；`brute-force-round2.test.mjs` → 二轮暴力测试 9。
 - **底层原理**：**终态状态机一致性与可诊断性**。异常、超时、截断路径都会保留已有进展（有证据/写入则判 `partial`）并写明 `blocker`；唯独空正文路径直接覆盖 `summary = ""` 且无 blocker 返回 `failed`，导致父 Agent 误以为“一无所获”并看不到失败根因。
 - **解决方案**：在覆盖 `summary` 前先检测 `!text.trim()`，写入明确 `blocker = { code: "model", detail: "模型在收尾阶段返回了空内容" }`，并按 `evidence.length || summary || writtenPaths.size ? "partial" : "failed"` 一致结算。
+
+
+---
+
+## 第三轮深水区暴力测试新增面试题（Q20–Q28，2026-12-01）
+
+> 复现套件：`packages/subagent/test/brute-force-round3.test.mjs`（8 组运行时对抗测试 + 1 处 UI 状态审计，已全部修复并通过 257/257 全量回归）
+
+| 编号 | 级别 | 考察方向 | 缺陷核心一句话 | 核心修复思路 |
+| --- | --- | --- | --- | --- |
+| Q20 | **P0** | 端到端动作句柄闭环 | 父轮委派子任务等待审批时，`pendingApproval.approvalId` 为拼接假 ID，子线程点“允许”调 `answerApproval` 恒 404 | `ResearchContext.confirm` 增加 `onPending` 回调，由 `run.ts` 透传 `requestOperationApproval` 生成的真实 UUID |
+| Q21 | **P0** | 树状状态一致性 | 失败任务续聊分叉 `T2` 后被用户暂停，`recover_subagent_tasks` 只看旧链末 `T1` 导致忽略暂停强行恢复 | `ownership-claim.ts` 新增 `threadHead()` 与 `isTaskExplicitlyPaused()`，同时检查原重试链末与线程代表尝试的显式 `chat_active = 0` |
+| Q22 | **P0** | 跨入口策略一致与三态语义 | 显式暂停的任务可被 `POST { retryTaskId }` 绕过；同时修复时若误把 `chat_active IS NULL` 当暂停会误杀中断恢复 | 严格区分 SQLite `chat_active` 三态：`0`（用户显式暂停）拦截全部续聊/恢复/独立重试，`NULL`（中断/取消）仍允许受控恢复与重试，`1` 全部放行 |
+| Q23 | **P0** | 全角色零信任防线 | `research` / `review` / `analysis` 只读子 Agent 绕过 `isSensitivePath`，在 `paths: ["."]` 下可直接 `read_file` 读出 `.env` 与 `id_rsa` | `capabilityScope.readPath()` 移除 `blockSensitive` 角色限制，全角色统一拦截 `isSensitivePath` |
+| Q24 | **P1** | DAG 预检与执行期同构 | 上游 `A` 因外部改盘不可恢复时，`recover_subagent_tasks({})` 预检仍把下游 `B` 标为 `canRecover: true` | 在预检阶段加入带记忆化和环保护的 `canRecoverTransitive()`，沿 `dependencyIds` 向上传递不可恢复状态 |
+| Q25 | **P1** | 并发锁双向对称 | 主循环对目录 `src` 持 `includeDescendants` 写占位期间，`checkWrites()` 仅精确查键放行了子任务写 `src/app.ts` | `parentWrites` 升级为 `{ exact, tree }` 计数结构，`hasParentWriteConflict()` 双向校验精确路径与祖先目录 `tree > 0` |
+| Q26 | **P1** | 锁粒度与真实执行一致 | 主循环 `archive({ action: "unzip", path: "uploads/pack.zip" })` 省略 `to` 时误锁 `"."`，误拦无冲突子任务 | `run.ts` 复用 `archive.ts:77` 口径，解压默认目标推导为 `path.replace(/\.zip$/i, "")` |
+| Q27 | **P1** | 树状分叉并发防篡改 | 线程分叉产生新代表尝试 `T3` 后，`setSubagentChatActive()` 仍允许旧标签页改写已过期分叉节点 `T2` | 废弃单链叶子条件 `NOT EXISTS (next.retry_of = t.id)`，改用 `threadHead()` 校验 `head.id === id` |
+| Q28 | **P1** | 前端乐观合并状态保真 | `SubagentConversation.tsx` 点“恢复对话”后覆写 `task` 只保留 `revisionVerification`，丢失 `writeVerifications` 致重试按钮消失 | `setChatActive(true)` 同步保留 `writeVerifications: current?.writeVerifications`，并将 `canRetryInThread` 与暂停语义对齐 |
+
+---
+
+### Q20【P0 · 端到端动作句柄闭环】：父轮委派子任务 `pendingApproval.approvalId` 为假 ID，前端放行恒 404
+
+- **面试题**：第二轮修完“父轮委派任务可见 `pendingApproval`”后，为什么用户在子线程弹窗里点“允许”按钮还是报 404，子任务一直卡死？
+- **源码与复现**：`packages/subagent/subagent-child/src/child-runner.ts`、`packages/subagent/subagent-recovery/src/runtime-types.ts`、`packages/agent-loop/src/run.ts`；`brute-force-round3.test.mjs` → 三轮暴力测试 1。
+- **底层原理**：**Action Handle（动作句柄）的跨层身份错配**。`child-runner.ts` 自己拼了 `${taskId}:${call.id}` 放进 `pendingApprovals`，但真正把 Promise `resolve` 注册进内存 Map（`approvals.ts`）的是父轮 `requestOperationApproval()`，它生成的是 `crypto.randomUUID()`。只测“对象非空”测不出句柄脱节，必须做“透出句柄 → 调 `answerApproval` 放行 → 任务落终态”的端到端闭环测试。
+- **解决方案**：给 `ResearchContext.confirm` 增加可选第 5 参数 `onPending?: (notice: ApprovalNotice | undefined) => void`；`run.ts` 在 `requestOperationApproval` 的 `opened`/`closed` 回调里把真实 `ApprovalNotice`（含真实 UUID）回传给 `child-runner.ts` 更新 `pendingApprovals`；未实现 `onPending` 的测试替身仍保留兜底占位。
+
+---
+
+### Q21 & Q22【P0 · 树状暂停一致性与 SQLite 三态语义】：续聊分叉暂停失效、独立重试绕过暂停，以及 `NULL` vs `0` 误杀陷阱
+
+- **面试题**：失败任务 `T1` 续聊出 `T2` 后用户在界面点了暂停；同时系统支持独立重试 `POST /subagents { retryTaskId }`。为什么 `recover_subagent_tasks` 和独立重试都绕过了暂停？更进一步，修复时如果直接写 `if (!prior.chatActive) throw 409`，为什么反而把所有正常的中断恢复全打挂了？
+- **源码与复现**：`packages/subagent/subagent-recovery/src/ownership-claim.ts`、`packages/subagent/subagent-orchestration/src/orchestrator.ts`；`brute-force-round3.test.mjs` → 三轮暴力测试 2、3；回测捕获见 `brute-force-audit.test.mjs` 测试 1、3。
+- **底层原理**：两个经典系统设计原则叠加：
+  1. **树状模型读写口径一致**：`listSubagentThreads()` 已按根任务 `root_id` 选代表节点（`T2`），暂停态检查也必须沿 `threadHead()` 覆盖代表节点。
+  2. **三态字段（Nullable Boolean）不可坍缩为二态**：`subagent_tasks.chat_active` 在库里有 `0`（用户显式暂停）、`1`（用户显式恢复）、`NULL`（从未操作）三种状态。`read()` 把 `cancelled/interrupted + NULL` 映射为 `chatActive = false`，只是为了让 UI 输入框提示先点“恢复对话”再发自由续聊；如果恢复/重试也去判断 `!prior.chatActive`，就会把“进程崩了但用户从未暂停（`NULL`）”误判成“用户显式暂停（`0`）”，导致受控恢复全线瘫痪。
+- **解决方案**：抽出 `isTaskExplicitlyPaused(owner, id)` 精确检查当前节点及 `threadHead()` 在 DB 中是否为显式 `chat_active = 0`；`followup` 继续要求 `prior.chatActive`，而 `!followup`（`recover_subagent_tasks` 与 `POST retryTaskId`）统一校验 `!isTaskExplicitlyPaused(ctx, prior.id)`；前端 `canRetryInThread` 使用 `task.chatActive || task.status === "interrupted"`。
+
+---
+
+### Q23【P0 · 全角色零信任边界】：只读子 Agent 在 `paths: ["."]` 下用 `read_file` 读出 `.env` 与私钥
+
+- **面试题**：`implementation` 分支已经禁止读取 `.env` 与 `id_rsa`，`grep`/`glob` 也跳过了敏感路径。为什么把角色换成 `research` / `review` / `analysis` 后，模型调一次 `read_file(".env")` 就能把工作区密钥整份读进 Prompt？
+- **源码与复现**：`packages/subagent/subagent-guardrails/src/capability-scope.ts`；`brute-force-round3.test.mjs` → 三轮暴力测试 4。
+- **底层原理**：**安全不变量不能按角色“只防最危险的那个”**。此前 `capabilityScope()` 仅在 `task.role === "implementation"` 时启用 `isSensitivePath` 检查，形成了典型的“木桶短板”：主 Agent 委派 `research` 调研仓库时默认放开 `paths: ["."]`，提示词注入或误判即可通过只读子 Agent 渗出敏感凭据。
+- **解决方案**：移除 `blockSensitive` 的角色分支，在 `capabilityScope().readPath()` 中对全部子 Agent 角色（`research` / `review` / `analysis` / `implementation` / `revision` / `followup`）无条件拦截 `isSensitivePath(resolved.full)`。
+
+---
+
+### Q24【P1 · DAG 预检传递闭包】：上游 `A` 不可恢复时，预检接口仍对下游 `B` 撒谎 `canRecover: true`
+
+- **面试题**：DAG 任务 `A → B` 中断，用户在外部手工修改了 `A` 写过的文件。为什么父 Agent 调用 `recover_subagent_tasks({})` 查看列表时，看到 `A.canRecover = false`，却看到 `B.canRecover = true`，选了 `B` 去恢复又直接撞 409？
+- **源码与复现**：`packages/subagent/subagent-orchestration/src/tool-adapter.ts`（`runSubagentTool` → `canRecoverTransitive`）；`brute-force-round3.test.mjs` → 三轮暴力测试 5。
+- **底层原理**：**预检（Dry-run / Inspect）必须与执行期（Commit）保持语义同构**。执行期 `recoverTasks()` 会沿 `dependencyIds` 递归校验上游（`dependencyIssue(dep)` 为真则要求上游一起可恢复），但预检只算了本节点局部的 `recoverable()`，导致主 Agent 被错误元数据误导、浪费整轮推理并触发 409 报错。
+- **解决方案**：在 `recover_subagent_tasks({})` 预检中实现带缓存与 `visiting` 环检测的 `canRecoverTransitive(id)`：若某上游 `dependencyIssue(dep.latest)` 为真且上游不可传递恢复，则同步将下游标为 `canRecover: false`。
+
+---
+
+### Q25 & Q26【P1 · 双向对称目录锁与精确锁粒度】：主循环目录占位漏拦子任务 + 解压省略 `to` 误锁整个工作区
+
+- **面试题**：主循环与子任务通过 `SubagentOrchestrator` 做文件写入冲突协调。为什么出现了一边漏拦（主循环删/移 `src` 目录时子任务仍获准写 `src/app.ts`）、一边误拦（主循环解压 `uploads/pack.zip` 省略 `to` 时被写 `src/owned.ts` 的子任务拦住）？
+- **源码与复现**：`packages/subagent/subagent-orchestration/src/write-lock.ts`、`packages/agent-loop/src/run.ts`；`brute-force-round3.test.mjs` → 三轮暴力测试 6、7。
+- **底层原理**：
+  1. **并发锁必须双向对称**：`activeWriteOwner`（主检查子）处理了目录级联，但 `checkWrites`（子检查主）只查了 `activeParent.has(k)` 精确键，导致目录级占位单向失效。
+  2. **锁目标推导必须与工具真实落盘路径同源**：`archive.ts:77` 在 `unzip` 省略 `to` 时实际解压到 `src.shown.replace(/\.zip$/i, "")`，而 `run.ts` 粗暴回退锁了 `"."`（带 `includeDescendants: true`），把整棵工作区树全锁死。
+- **解决方案**：将 `parentWrites` 升级为 `Map<string, { exact: number; tree: number }>`，新增 `hasParentWriteConflict(owner, filePath)` 同时检测精确键与祖先目录 `tree > 0`；在 `run.ts` 中对齐 `archive.ts` 的默认目标推导（`unzip` 去掉 `.zip` 后缀，`zip` 补默认 `.zip` 路径）。
+
+---
+
+### Q27 & Q28【P1 · 分叉防篡改与前端乐观合并保真】：过期分叉节点被旧标签页改写 + 恢复对话后丢失 `writeVerifications`
+
+- **面试题**：1) 线程 `T1` 分叉出 `T2(followup)` 后又恢复出新代表 `T3(retry)`，旧标签页拿着 `T2.id` 调暂停/恢复接口为什么居然返回 200 改了库？2) 用户在带多文件核验的 `implementation` 线程点“恢复对话”，为什么页面上的“恢复任务”按钮瞬间消失？
+- **源码与复现**：`packages/subagent/subagent-recovery/src/ownership-claim.ts`、`packages/ui/src/components/SubagentConversation.tsx`；`brute-force-round3.test.mjs` → 三轮暴力测试 8。
+- **底层原理**：
+  1. `setSubagentChatActive()` 仍用 `NOT EXISTS (next.retry_of = t.id)` 判断“最新节点”，在树状分叉后多个叶子都会满足该条件；必须统一改用 `threadHead()` 与 `listSubagentThreads()` 对齐。
+  2. `PATCH /subagents` 返回的 `task` 不重算昂贵的磁盘哈希 `writeVerifications`，前端 `setTask` 乐观合并时只保留了旧字段 `revisionVerification` 而漏掉了新字段 `writeVerifications`，导致依赖该字段的 `writesSafe` 瞬间变 `false`。
+- **解决方案**：`setSubagentChatActive()` 先查 `threadHead(owner, id)` 且要求 `head.id === id` 才允许更新；`SubagentConversation.tsx` 在 `setChatActive(true)` 中同步保留 `writeVerifications: current?.writeVerifications`。
+
+## 第四轮缺陷修复与验收（2026-12-02）
+
+在 `feat/subagent-recovery` 上用 `packages/subagent/test/brute-force-round4.test.mjs` 验收。修复前 8 项均复现，修复后 8 项全部通过。
+
+| 用例 | 已实施的修复 | 受控验收 |
+| --- | --- | --- |
+| 1 · 同毫秒代表节点 | 线程列表与代表查询共用活跃状态、时间、深度、UUID 的排序 | 选中 `T2` 并暂停成功，旧 `T1` 无法修改线程状态 |
+| 2 · 旧页面续聊 | 登记前查询线程的显式暂停状态 | 使用祖先 ID 新建续聊收到 409 |
+| 3 · `blocked` 写入核验 | 资格判定、检查点读取和指纹核验共用可恢复终态 | 按已保存哈希得到 `matches-expected` |
+| 4 · 结算保留落盘结果 | 执行异常的降级分支合用部分结果判定 | 继承已落盘文件后遇模型拒答仍结为 `partial` |
+| 5 · 只声明 `writePaths` 的续聊 | 原精确目标随子线程持久化为只读范围 | 连续两轮能读原文件，写入及执行工具不可用，邻近文件被拒绝 |
+| 6 · 凭据隔离 | 受限读取、微调和命令项目副本共用凭据判定 | 四类凭据路径的受限读取与微调均被拒绝 |
+| 7 · 写锁路径别名 | 冲突查询和占位共享规范化路径键 | 同一文件与目录的等价表示命中写锁 |
+| 8 · 同线程并发 | 新尝试登记前检查当前代表的排队或运行状态 | 运行中的线程拒绝旧页面续聊和独立重试 |

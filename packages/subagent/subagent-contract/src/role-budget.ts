@@ -1,4 +1,4 @@
-import type { Usage } from "../../llm/src/types";
+import type { Usage } from "../../../llm/src/types";
 
 const FILE_TOOLS = ["read_file", "read_document", "grep", "glob", "list_files"];
 export const WRITE_TOOLS = new Set(["write_file", "edit_file", "write_document"]);

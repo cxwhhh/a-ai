@@ -45,7 +45,7 @@ export interface SandboxInfo {
 
 /** 授权目录里也永远不让碰的东西：密钥、凭据、环境变量文件 */
 const SENSITIVE_DIRS = [".ssh", ".gnupg", ".aws", ".kube", ".docker", ".azure", ".config/gcloud", "Library/Keychains"];
-const SENSITIVE_RE = /(^|\/)(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.azure|\.config\/gcloud|Library\/Keychains|\.aai-apps)(\/|$)|(^|\/)\.env(\.[\w.-]+)?$|(^|\/)\.netrc$|(^|\/)id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$|\.(pem|key|p12|pfx)$/i;
+const SENSITIVE_RE = /(^|\/)(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.azure|\.config\/gcloud|Library\/Keychains|\.aai-apps|\.git|\.npmrc|\.pypirc|\.git-credentials)(\/|$)|(^|\/)\.env(\.[\w.-]+)?$|(^|\/)\.netrc$|(^|\/)id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$|\.(pem|key|p12|pfx)$/i;
 
 /** 这些目录下是“用户的个人文件”：没授权就不能访问。系统目录（/usr、/bin、/opt…）可以读，命令才能正常运行 */
 const PRIVATE_ROOTS = ["/Users", "/home", "/root", "/Volumes", "/mnt", "/media", "/srv", "/private/var/root"];
