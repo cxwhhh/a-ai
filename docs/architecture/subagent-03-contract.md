@@ -1,0 +1,34 @@
+# 03 · 任务契约、预算、进度与验收
+
+> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+
+![契约与验收](../diagrams/subagent/03-contract.svg)
+
+## 输入契约
+
+`task-contract.ts` 的三个 ToolSpec 是模型看见的调用格式；`parseTaskContract` 是运行时严校验。未知字段直接拒绝，不能用拼错路径字段退回更宽权限。task 为 1–4000 字符；name 原始最多120，规范化后24；purpose 200；幂等键120。列表大小与长度参见数据字典。`normalizeFactKey` 使用 NFKC/trim/lowercase，检查允许字符和重复。
+
+## 角色与预算
+
+| role | steps | toolCalls 默认/上限 | 工具范围 |
+|---|---:|---:|---|
+| research | 8 | 16/24 | web_search, web_fetch, 文件只读, calculator, current_time |
+| review | 6 | 16/24 | 文件只读、calculator |
+| analysis | 7 | 16/24 | 文件只读、calculator |
+| implementation | 24 | 36/48 | 文件只读、calculator、write_file/edit_file/write_document、run_python/run_command |
+
+文件只读组：read_file/read_document/grep/glob/list_files。最终是否允许由 capabilityScope 决定。`TokenBudget.available` 为累计额度，`inputRoom` = available−128，reserve(input,maxOutput=2048,keep=0) 计算 output，低于128返回 null，扣除 input+output；settle(usage) 按实际输入输出修正余额。累计预算不等于单次上下文限制。默认 token 48000 为基线，implementation 可按双倍 window 且最高256000；普通角色默认 max(48000,window)。显式额度上限256000。
+
+## 进度与取消
+
+`emptyProgress()` 初始化计数。`TaskWatchdog` 记录 performance.now；有效进展只更新时间，timer 到期再计算剩余 idle 时间。pause 增加等待计数、清 timer；最后一个 resume 恢复 idle 时钟（已关闭/取消不再启动）。总 timeout 与 idle timeout 独立；审批和脚本暂停 idle 不暂停总时限。`stopLoop` 使用 TaskLoopStop 把 repeated-output/tool-loop 分类。`waitForCleanup` 在 abort 后给 work 1000ms 清理宽限，并与 deadline Promise 竞争，最后移除监听/计时器。
+
+stopReason：重复输出/工具循环 → 有部分结果则 partial，否则 blocked；IdleTimeoutError/TimeoutError → timed-out；其他取消 → cancelled。业务进度或已写路径可继续保留在终态。
+
+## 结果验收
+
+`assessResult` 从结构化正文读取 checks/facts；逐验收项按 index 匹配，只有声明 met 且有有效证据 ID 才通过；事实模式仅允许当前 factKeys；同键多值冲突拒绝；value 长度、quote 长度、measurement 匹配及原文包含性验证；工具证据必须属于该 factKey；必要时允许回用 carried。事实模式 summary 只包含通过的键值，验收项证据还要来自已核验事实。`unresolved` 记录冲突、缺失、越界或未完信息。
+
+已验收是程序规则意义上的证据一致性，不保证来源真实性。`reviewCandidate` 可请求模型复核歧义，也不替代独立事实查证。`child-runner` 还会基于脚本回执、修改后是否重新验证、用户未答补充等条件将 completed 降为 partial。
+
+关键类型、完整字段及可选性参见 [数据字典](../reference/subagent.md)。

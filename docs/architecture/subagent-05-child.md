@@ -1,0 +1,37 @@
+# 05 · 单子 Agent 执行引擎
+
+> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+
+![执行循环](../diagrams/subagent/05-child.svg)
+
+## 5.1 初始化（runSubagentTask L48–196）
+
+从 RunSubagentTaskInput 解构 record/ctx/scope/inherited/rolePrompt/signal/watchdog/lookups/chat/pendingApprovals/prior/followup/verifiedWrites。拷贝继承 evidence/excerpts；历史工具证据重新检查当前 scope.find/readPath/checkUrl，只复用仍可读取的事实及引文。新证据的 E 步编号从历史最大 step 偏移。初始化 TokenBudget、进度、重复检测、allowedTools、文件写入哈希映射、writtenPaths、verification、changes、lastCheckedChange。`buildInitialMessages` 构建模型消息；`chat.save = checkpoint` 安装持久化入口。
+
+`checkpoint` 保存 progress/evidence/messages/pending/unanswered/candidate/references/carried/writes。`advance` 仅在未取消时更新 watchdog 和时间，首次进展即时保存，随后至少约1秒节流并在模型/工具边界保存。检查点不是完整事务日志或文件回滚。
+
+## 5.2 runSteps（L254 起）
+
+每步以 limits.steps、TokenBudget、上下文窗口为边界；在适当条件下调用 compactChildHistory（最多3次成功压缩步骤），boundedContext 压缩请求副本，必要时开放 read_evidence。将 pending 用户补充纳入下一次模型请求，更新 chat，并记录模型 trace。`ctx.provider.stream(request)`（或观测包装 stream）作为 async iterator，逐片处理 text/reasoning/tool call/usage/end，防重复、截断和取消；未完整读取时尝试 stream.return()，在清理宽限内等待。
+
+模型没有工具调用时，检查候选、验收和可修复问题；必要时触发补证或 reviewCandidate。模型产生工具调用时，检查重复 call ID，保留 assistant 工具消息，再执行工具。结构化结果解析失败、refusal、length 或预算不足均有降级路径。
+
+## 5.3 runCall（L523–619）
+
+每个调用先判断剩余额度；推进 toolCalls、检查点；read_evidence 为内部能力，须本步已开放。其余调用解析 factKey，构造 executeScopedTool 需要的回调（confirm、onLookup、checkpointFileWrite、fileCommitted、onOutput）。工具执行前后 trace、取消检查、结果状态及耗时；成功工具回执生成 Evidence 和 excerpts。read_document 可按结构化页片段截取；普通内容最多24000字符。结果 SHA256 结合签名、factKey、status、isError、changes、正文；重复时引用旧证据或提示重复错误。
+
+同一步含任何 write_file/edit_file/write_document/run_python/run_command 时，所有调用按声明顺序逐个 await；纯读取用 Promise.allSettled(calls.map(runCall))。实时完成的工具回执先进入持久聊天，供中途恢复；模型消息最终按 calls 顺序整理，保持工具消息协议。waitForCleanup 与取消信号协同。连续两轮无新结果停止。
+
+## 5.4 executeScopedTool
+
+scope.find → parseToolArgs → factKey 校验 → checkArgs（写入/脚本 strict）→ readPath/writePath/checkUrl → 规范查询 signature → 父轮 lookups.claim（implementation 共享读取例外）→ signal 检查 → 写前文件哈希及审批 → tool.run(args, ctx)。写入回调必须比较审批时版本与实际 beforeHash；不符拒绝。脚本通过 isolatedCommand/isolatedPython 传入授权输入与可写/输出目标；emitArtifact 明确拒绝。工具返回结构化状态或 inferStatus，错误/取消转换为 TraceToolResult。
+
+审批：confirm 暂停 idle watchdog，优先父轮 confirm 的真实 ApprovalNotice；无父回调时使用 commandApproval；都无时拒绝；finally 清理待审批并恢复 idle。总时限仍有效。
+
+## 5.5 维护与结算
+
+child-maintenance 的 compactChildHistory/reviewCandidate 使用同一预算、进度、signal、excerpts、checkpoint；它们是附加模型请求，不是另一个独立 Agent 实例。`runSteps` 结束后重新 assessResult，若补证丢失原已验收事实，保留旧候选并降级；缺验收、工具失败、最近文件改动没有对应验证、脚本失败、未答补充均可能使结果 partial。`writtenPaths` 仅包含已落盘/核验成功的路径，写入意图不是交付。`settleTask` 成功才返回最终 TaskRecord，否则 Promise 拒绝。
+
+## 5.6 线程和进程边界
+
+同一 Node 进程内 async functions/async iterators/Promise reactions；LLM HTTP streaming 及异步 I/O 允许交错等待。CPU 密集同步代码仍阻塞 JS；脚本工具经外部 sandbox 启动子进程或容器才形成独立进程边界。没有为每个子 Agent new Worker。取消依赖下游遵守 signal；清理宽限结束并不证明任意外部工作已停止。

@@ -1,0 +1,59 @@
+# 02 · 任务编排、并发与双向写锁
+
+> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+
+![任务编排](../diagrams/subagent/02-orchestration.svg)
+
+## 2.1 编排器运行对象
+
+`orchestrator.ts` L47–51：`running: Map<string, RunningTask>`、`pendingApprovals`、`writeLocks`、`accepting`。`start`/`continueTask` 可独立执行；`startPlan` 负责批量分工；`recoverTasks` 重建旧 DAG。`activeWriteOwner` 和 `trackParentWrite` 把父轮写入操作交给双向锁。
+
+## 2.2 准入、DAG 与事务
+
+`admitDelegation` 拒绝 disabled.research、depth != 0 和超出角色的显式工具。`parseDelegationPlan` 校验 objective/reason/synthesis/assignments、分工角色与步骤/验收项、事实唯一归属、taskKey、dependsOn；非 implementation 单项使用 research。构造直接依赖索引、下游邻接表和入度，按 Kahn 风格拓扑排序；循环/未知依赖在登记前拒绝。
+
+`startPlan` → `registerAssignments`：parent.assertOpen → 同一同步 SQLite 事务中 settleInterrupted、依拓扑顺序 prepare、parent.validate、checkBatchWrites → 提交后 parent.assign → 依拓扑顺序 launch/queueAfter。
+
+事务失败时不启动已预检的前几个分支。SQLite 调用是同步的，JS 同步段中不经过 await；它不是通用分布式锁，也不保障不同会话或外部程序的文件并发。
+
+## 2.3 prepare（L173–264）逐阶段
+
+| 阶段 | 源码关键动作 | 不变量 |
+|---|---|---|
+| 接入 | accepting、getSubagentTask、getTaskThreadState | 关闭/不存在/活跃/暂停时拒绝 |
+| 恢复 | mayHaveWritten、canSafelyRecoverWrites | 非微调有写入须安全核验；微调不能自动重试 |
+| 契约 | parseTaskContract、历史 timeout 兼容、续聊读权限 | 普通 implementation 续聊禁执行工具，旧写路径精确只读 |
+| 准入 | admitDelegation、budgetLimits | 角色和有效预算 |
+| 能力 | capabilityScope、scope.find | 明确请求却不可用的工具拒绝 |
+| 上下文 | selectContext、retry upstream、dependencyIssue | 不跳过旧上游验收 |
+| 指令 | 项目规则、taskRequirementsPrompt | 形成 rolePrompt 与指纹输入 |
+| 指纹 | SHA256(JSON.stringify([...])) | 契约排除 name；limits 排除 idleTimeoutMs；兼容缺省 timeout=120000、tokens=24000；包含 scope.identity、继承文本、provider.id、指令、排序依赖 ID |
+| 幂等键 | parent/inputId/显式键或指纹；background/显式键或 runId；retry/prior.id；followup 或 revision/prior.id/runId | 不同任务来源使用不同键空间 |
+| 登记 | registerTask(...); 返回 record, created, scope, inherited, prompt, prior, followup, verifiedWrites | 相同键不同指纹 → 409；命中旧记录不重新启动 |
+
+## 2.4 launch（L308–355）
+
+`created=false` 时直接返回已存在 finished 或 Promise.resolve(record)。否则创建 stop、总 timeout（unref）、TaskWatchdog；用 AbortSignal.any 组合任务/父轮/调用方；重建 ChildChat，将未回答消息重新入 pending；首次任务或续聊追加用户消息。调用 `runSubagentTask(...)` 得到 finished，再把运行对象放入 running。`finally` 清除总计时器、关闭 watchdog、删除运行项。parent.track(finished) 把完成承诺纳入父轮生命周期。
+
+`send` 仅活跃且 chat.save 可用时接收补充，按本次尝试用户消息与 pending 计算最多20条；先 push 再 checkpoint，保存失败 pop 回滚。`sendMessage`/`cancel` 先比较 userId/sessionId。`close` 禁止新接入，abort 所有运行项并等待 allSettled；cancelSession 只取消指定归属。
+
+## 2.5 queueAfter（L266–305）
+
+排队项也进入 running 并预留 writePaths；upstream.map(finished.then(...dependencyIssue...)) → Promise.all。`abortable(ready, signal)` 与取消竞争。上游结果不合格或等待取消则直接结算 queued 记录，不开模型。通过后 `startQueuedTask` 以 executor 和 queued 状态条件领取，拼接 `withDependencyContext`，再 launch。队列 finally 仅当 Map 中 finished 仍是自己才删除，防止误删新运行项。排队时间不占子任务自身 launch timeout，但受父轮共享截止时间约束。
+
+示例：A、B 无依赖并发；C dependsOn A/B。若 A 成功、B partial，则 C blocked，即使 B 有部分事实，也不能视为完整上游验收。
+
+## 2.6 写锁（write-lock.ts）
+
+`pathKey` 将反斜杠转斜杠，posix.normalize，去尾斜杠，非 Linux 小写。`ownerKey` 为 userId+NUL+sessionId。parentWrites 的 exact/tree 引用计数分别表示精确文件/目录级联占位。父写前 `trackParentWrite` 查询子任务并占位；返回幂等 release。子任务在整批 checkBatchWrites 时对照父占位、现有 running、同批其他写者。只有 DAG 传递闭包证明严格先后，才允许同批 A→B 接力写同一文件。待依赖期间也保留写目标。
+
+注意：这是进程内、同会话级协调，不是操作系统文件锁；不同会话、外部进程和直接文件修改不一定被这把锁阻挡。实际写前哈希/审批后版本校验仍必要。
+
+## 2.7 底层调度与取消
+
+- `async` 函数同步执行至 await；LLM I/O 等待时其他任务能运行。
+- Promise.all/allSettled/.then 不是 worker_threads；普通 JS 片段在同一 Node JS 执行线程交错。
+- I/O 由 Node/libuv 与操作系统承载；具体网络、文件 API 的线程使用不能简单归结为每个 Agent 一个线程。
+- 真正子进程边界位于外部 sandbox 的 child_process.spawn（Python/命令/Docker），不是 Orchestrator 创建的 Agent 线程。
+- AbortSignal 为协作取消；Promise.race 不会自动杀掉输掉竞争的工作。底层工具仍需响应 signal，并由 waitForCleanup/finally 清理。
+- DatabaseSync 及较长同步工作可能阻塞其他 JS 任务。并发上限、模型限流和公平性仍需实际压测。
