@@ -140,7 +140,7 @@
   transform: rotate(90deg);
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.16s ease;
 }
-.prompt-model-trigger { gap: 5px; padding-inline: 8px; border-radius: 999px; }
+.prompt-model-trigger { gap: 5px; max-width: 100%; min-width: 0; overflow: hidden; padding-inline: 8px; border-radius: 999px; white-space: nowrap; }
 .prompt-model-trigger[data-popup-open] .mp-trigger-chev {
   transform: rotate(-90deg);
   color: var(--fg-2);

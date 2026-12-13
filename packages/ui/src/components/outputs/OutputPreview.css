@@ -12,5 +12,5 @@
   height: auto;
   border-inline-start: 1px solid var(--edge);
   background: var(--surface-2);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-panel);
 }

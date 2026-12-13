@@ -596,7 +596,8 @@
     box-shadow: 0 0 0 3px rgb(217 119 87 / 16%);
   }
   .theme-check { position: absolute; inset: 5px 5px auto auto; display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: #d97757; color: #ffffff; }
-  .theme-label { line-height: 1.2; }
+  .theme-label { line-height: 1.2; color: light-dark(#57534e, #d6d3d1); }
+  .theme-card.on .theme-label { color: var(--fg); }
 
   /* 对话排版预览：对齐原型的暖陶土用户气泡 + 卡片助手气泡 + 代码预览语法着彩 */
   .set-preview, .set-code-preview { margin: 0; padding: 14px; background: var(--set-well); border: 1px solid var(--edge); border-radius: 12px; }

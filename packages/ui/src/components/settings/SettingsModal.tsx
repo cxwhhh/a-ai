@@ -148,7 +148,10 @@ export function SettingsModal(props: {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         // 菜单先处理 Esc，下一次 Esc 再关闭设置。
-        if (e.target instanceof Element && e.target.closest(".settings-choice-menu, .settings-choice-trigger[aria-expanded='true']")) return;
+        if (
+          (e.target instanceof Element && e.target.closest(".settings-choice-menu, .settings-choice-trigger[aria-expanded='true']"))
+          || modalLayer.current?.querySelector(".settings-choice-menu[data-open]")
+        ) return;
         e.stopPropagation();
         onClose();
       }

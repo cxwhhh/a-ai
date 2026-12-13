@@ -161,7 +161,7 @@ export function SandboxPane({ policy, tools, onViewChange }: { policy: ReactNode
     }>
       <div className="tool-grid">{visibleTools.map((tool) => <article key={tool.name} className="set-card tool-cell" title={tool.description}>
         <div className="mono">{tool.name}</div>
-        <div className="tool-cell-desc">{tool.description.split(/(?<=[。.!！?？])\s*/)[0]}</div>
+        <div className="tool-cell-desc">{tool.description.split(/(?<=[。!！?？])\s*|(?<=\.)(?=\s|$)/)[0]}</div>
       </article>)}</div>
       {!visibleTools.length && <div className="set-empty">没有匹配的工具</div>}
     </SettingsSection>}

@@ -59,7 +59,7 @@ export function useWorkspaceLayout(params: {
 
   // 面板 + 文件并排至少要左栏 288 + 对话 420 + 面板 282 + 文件 480 ≈ 1540px，不够就先把左栏让出来。
   const crowded = (!!view && showTaskPanel && !compactOutputPreview && winW < 1540)
-    || (winW <= 900 && (page === "artifacts" || threadsOpen || (!!curId && conversationView !== "chat")));
+    || (winW <= 900 && (page === "artifacts" || showTaskPanel || rightView || threadsOpen || (!!curId && conversationView !== "chat")));
   const showLeft = leftOpen && (!crowded || keepLeft);
 
   const expandLeft = () => {

@@ -158,8 +158,9 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     childOpen: !!child,
     chatWidth: settings.chatWidth,
   });
-  const uiRef = useRef({ view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, fromOutputs, showLeft });
-  uiRef.current = { view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, fromOutputs, showLeft };
+  const sideDrawerOpen = showLeft && winW <= 900;
+  const uiRef = useRef({ view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, sideDrawerOpen, fromOutputs, showLeft });
+  uiRef.current = { view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, sideDrawerOpen, fromOutputs, showLeft };
   const closeOutputPreview = useCallback(() => {
     setView(null);
     setOutputPickerOpen(false);
@@ -807,6 +808,10 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       } else if (e.key === "Escape" && uiRef.current.view && !runs.current.has(viewKey.current)) {
         e.preventDefault();
         closeOutputPreview();
+      } else if (e.key === "Escape" && uiRef.current.sideDrawerOpen) {
+        e.preventDefault();
+        setLeftOpen(false);
+        setKeepLeft(false);
       } else if (e.key === "Escape" && runs.current.has(viewKey.current)) {
         e.preventDefault();
         stop();
@@ -891,6 +896,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   const toggleList = () => {
     const { view: currentView, compactOutputPreview: compact, showTaskPanel: showing } = uiRef.current;
     setWorkspaceTabOpen(false);
+    if (!showing) setKeepLeft(false);
     if (currentView && compact) {
       setOutputPickerOpen(!showing);
       if (!showing) setListOpen(true);
@@ -965,8 +971,18 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
         ...(viewW ? { "--canvas-w": `${viewW}px` } : {}),
       } as React.CSSProperties}
     >
+      {sideDrawerOpen && (
+        <div
+          className="side-drawer-scrim"
+          aria-hidden="true"
+          onClick={() => {
+            setLeftOpen(false);
+            setKeepLeft(false);
+          }}
+        />
+      )}
       {showLeft ? (
-        <Sidebar {...sidebarProps} resizeHandle={<div {...sidebarHandleProps} />} onCollapse={() => setLeftOpen(false)} />
+        <Sidebar {...sidebarProps} resizeHandle={<div {...sidebarHandleProps} />} onCollapse={() => { setLeftOpen(false); setKeepLeft(false); }} />
       ) : (
         <>
           {/* 收起后：左边缘一条看不见的感应区，鼠标碰到就弹出悬浮左栏 */}

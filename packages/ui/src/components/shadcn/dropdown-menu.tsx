@@ -115,6 +115,30 @@ export function DropdownMenuTrigger({
 
 type PortalContainer = Element | DocumentFragment | RefObject<HTMLElement | null> | null;
 
+/** 如果弹层挂载在带有 backdrop-filter / transform 等属性的容器内，fixed 定位相对该包含块而非视口。 */
+function getFixedContainingBlockRect(container: Element | DocumentFragment): { top: number; left: number; width: number; height: number } {
+  let el: HTMLElement | null = container instanceof HTMLElement ? container : null;
+  while (el && el !== document.body && el !== document.documentElement) {
+    const cs = getComputedStyle(el);
+    const backdrop = cs.getPropertyValue("backdrop-filter") || cs.getPropertyValue("-webkit-backdrop-filter");
+    const contain = cs.contain || "";
+    const willChange = cs.willChange || "";
+    if (
+      (backdrop && backdrop !== "none")
+      || cs.transform !== "none"
+      || cs.filter !== "none"
+      || cs.perspective !== "none"
+      || /(?:^|\s)(layout|paint|strict|content)(?:\s|$)/.test(contain)
+      || /(?:^|,\s*)(transform|filter|backdrop-filter)(?:\s|,|$)/.test(willChange)
+    ) {
+      const r = el.getBoundingClientRect();
+      return { top: r.top, left: r.left, width: r.width, height: r.height };
+    }
+    el = el.parentElement;
+  }
+  return { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight };
+}
+
 export function DropdownMenuContent({
   align = "start",
   side = "bottom",
@@ -132,28 +156,37 @@ export function DropdownMenuContent({
 }) {
   const ctx = useContext(MenuCtx);
   const [pos, setPos] = useState<{ top: number; left: number; anchorWidth: number; availHeight: number } | null>(null);
+  const resolvedContainer = typeof document === "undefined"
+    ? null
+    : portalContainer && "current" in portalContainer
+      ? portalContainer.current ?? document.body
+      : portalContainer ?? document.body;
 
   const syncPosition = useCallback(() => {
     const trigger = ctx?.triggerRef.current;
-    if (!trigger) return;
+    if (!trigger || !resolvedContainer) return;
     const rect = trigger.getBoundingClientRect();
+    const cb = getFixedContainingBlockRect(resolvedContainer);
     const popup = ctx?.popupRef.current;
     const popupW = popup?.offsetWidth ?? Math.max(rect.width, 180);
     const popupH = popup?.offsetHeight ?? 260;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
 
-    let left = align === "end" ? rect.right - popupW : align === "center" ? rect.left + (rect.width - popupW) / 2 : rect.left;
-    left = Math.max(8, Math.min(vw - popupW - 8, left));
+    const relTop = rect.top - cb.top;
+    const relBottom = rect.bottom - cb.top;
+    const relLeft = rect.left - cb.left;
+    const relRight = rect.right - cb.left;
 
-    const spaceBelow = Math.max(120, vh - rect.bottom - sideOffset - 8);
-    const spaceAbove = Math.max(120, rect.top - sideOffset - 8);
+    let left = align === "end" ? relRight - popupW : align === "center" ? relLeft + (rect.width - popupW) / 2 : relLeft;
+    left = Math.max(8, Math.min(Math.max(8, cb.width - popupW - 8), left));
+
+    const spaceBelow = Math.max(100, cb.height - relBottom - sideOffset - 8);
+    const spaceAbove = Math.max(100, relTop - sideOffset - 8);
     const openUp = side === "top" || (spaceBelow < Math.min(popupH, 220) && spaceAbove > spaceBelow);
     const availHeight = openUp ? spaceAbove : spaceBelow;
-    const top = openUp ? Math.max(8, rect.top - sideOffset - Math.min(popupH, availHeight)) : rect.bottom + sideOffset;
+    const top = openUp ? Math.max(8, relTop - sideOffset - Math.min(popupH, availHeight)) : relBottom + sideOffset;
 
     setPos({ top, left, anchorWidth: rect.width, availHeight });
-  }, [align, ctx, side, sideOffset]);
+  }, [align, ctx, resolvedContainer, side, sideOffset]);
 
   useLayoutEffect(() => {
     if (!ctx?.open) {
@@ -179,13 +212,20 @@ export function DropdownMenuContent({
         ctx.triggerRef.current?.focus();
       }
     };
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target && ctx.popupRef.current?.contains(target)) return;
+      syncPosition();
+    };
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("resize", syncPosition);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("resize", syncPosition);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [ctx, syncPosition]);
 
@@ -197,11 +237,9 @@ export function DropdownMenuContent({
     selected?.focus({ preventScroll: true });
   }, [ctx?.open, ctx?.popupRef]);
 
-  if (!ctx?.open || typeof document === "undefined") return null;
+  if (!ctx?.open || !resolvedContainer) return null;
 
-  const container = portalContainer && "current" in portalContainer
-    ? portalContainer.current ?? document.body
-    : portalContainer ?? document.body;
+  const container = resolvedContainer;
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     props.onKeyDown?.(event);
@@ -239,6 +277,7 @@ export function DropdownMenuContent({
         ref={ctx.popupRef}
         id={ctx.menuId}
         role="menu"
+        data-open=""
         data-slot="dropdown-menu-content"
         className={cx("prompt-menu", className)}
         style={{

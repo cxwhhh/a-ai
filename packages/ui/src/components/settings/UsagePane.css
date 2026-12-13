@@ -11,13 +11,17 @@
   .usage-pal-pill {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     padding: 4px 10px;
     border-radius: 999px;
     background: var(--set-well);
     border: 1px solid var(--edge);
     font-size: 11px;
     color: var(--fg-3);
+  }
+  .usage-pal-pill > span {
+    margin-inline-end: 2px;
+    white-space: nowrap;
   }
   .usage-pal-btn {
     width: 16px;
