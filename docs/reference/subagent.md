@@ -1,6 +1,6 @@
 # Subagent API 与数据字典
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
 
 `?` 对应“否”。继承字段在主要对象中展开。类型中的 `|` 为联合类型；方法参数的可选性见签名。接口字段以源码为事实源，运行语义依据消费位置整理。
 
@@ -128,7 +128,8 @@
 | `recoveryInputId` | `string` | 否 | 原中断父输入 ID。 |
 | `tools` | `string[]` | 否 | 实际 scope.identity.tools；重试不扩大旧工具范围。 |
 | `revisionPath` | `string` | 否 | 明确的微调文件路径。 |
-| `readOnlyFiles` | `string[]` | 否 | 续聊继承旧写目标的精确只读授权。 |
+| `readOnlyFiles` | `string[]` | 否 | 续聊继承旧写目标的精确只读授权；微调期间同步保留于元数据，不开放给微调自身。 |
+| `readScope` | `{ paths?: string[]; contextFiles?: string[] }` | 否 | 微调轮次临时收窄路径范围前保留的原只读上下文，供后续普通续聊还原。 |
 
 ## TaskRecord
 
@@ -158,6 +159,7 @@
 | `pendingApproval` | `ApprovalNotice` | 否 | 运行期审批视图，非原始 read(row) 持久字段。 |
 | `unansweredMessages` | `StoredMessage[]` | 否 | 中断快照未答补充；read(row) 仅 interruptedFrom 存在时投影。 |
 | `interruptedFrom` | `"queued" \| "running"` | 否 | 旧执行器中断时原阶段。 |
+| `verificationPending` | `boolean` | 否 | `read()` 从尝试快照投影，普通执行任务由 `needsVerification()` 更新。重试继续检查，旧快照按落盘状态、工具和末次回执推断。只读续聊不继承执行权限。 |
 | `writeAttempts` | `string[]` | 否 | 由 snapshot.fileWrites/fileWrite 派生路径，不等同成功写入。 |
 | `revisionVerification` | `{ path?: string; status: FileWriteVerification["status"] }` | 否 | 单文件微调核验视图，类型等价简写。 |
 | `writeVerifications` | `FileWriteVerification[]` | 否 | 多文件核验视图，不改变原终态。 |
@@ -340,10 +342,11 @@
 | `interruptedFrom` | `"queued" \| "running"` | 否 | 中断时阶段。 |
 | `candidate` | `string` | 否 | 完整结束的候选输出；半截流不作为候选。 |
 | `carried` | `Pick<TaskResult, "facts" \| "acceptance">` | 否 | 可复用的已验收内容。 |
-| `references` | `[string, string][]` | 否 | 继承证据编号及节选。 |
+| `references` | `[string, string][]` | 否 | 执行器保存的引用编号和检查点原文。长引用只写预览与已核验引文，恢复时重新选择当前获准的原文。 |
 | `fileWrite` | `TaskFileWrite` | 否 | 兼容单文件检查点。 |
 | `fileWrites` | `TaskFileWrite[]` | 否 | 多文件写入意图及哈希。 |
 | `writtenPaths` | `string[]` | 否 | 实际已写路径。 |
+| `verificationPending` | `boolean` | 否 | 执行分支是否仍欠验证；随进度与结算写入检查点。 |
 | `verification` | `TaskVerification[]` | 否 | 验证回执。 |
 
 **运行边界：** checkpointTask 只更新当前 executor 的 running 记录；settleTask 比较 queued/running 状态，防止迟到更新覆盖终态。
@@ -445,6 +448,7 @@ launch 传给实际执行器的内部对象。
 | `previousToolText` | `ReadonlyMap<string, string>` | 是 | 历史工具原文索引。 |
 | `excerpts` | `ReadonlyMap<string, string>` | 是 | 当前证据原文索引。 |
 | `verifiedWrites` | `readonly FileWriteVerification[]` | 否 | 恢复文件状态。 |
+| `verificationPending` | `boolean` | 否 | `runSubagentTask` 传给 `buildInitialMessages` 的尝试级提示开关。为真时写入 `verificationRequired` 提示，缺省不提示。实际验收只读取工具结果和状态。 |
 
 ## ChildMaintenanceContext
 
@@ -489,7 +493,7 @@ launch 传给实际执行器的内部对象。
 | `DelegatedLookupClaimer` | runtime-types.ts L50 | claim(signature, taskId): boolean |
 | `RunningDelegation` | ownership-claim.ts L232 | listRunningDelegations 返回元素类型 |
 | `SubagentThread` | ownership-claim.ts L282 | listSubagentThreads 返回元素与 awaitingApproval 可选字段交集 |
-| `TaskWrites` | ownership-claim.ts L71 | fileWrite/fileWrites/writtenPaths/verification（均可选） |
+| `TaskWrites` | ownership-claim.ts L73 | fileWrite/fileWrites/writtenPaths/verification/verificationPending（均可选） |
 | `Assignment` | delegation-inbox.ts L3 | record + finished Promise |
 
 ## 核心 Class 的内存成员

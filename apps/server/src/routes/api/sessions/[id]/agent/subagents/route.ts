@@ -15,6 +15,7 @@ import { readFileHash } from "../../../../../../../../../packages/workspace/src/
 import { canAccessTasks, getInterruptedWrite, getInterruptedWrites, getSubagentTask, isFileRevision, listRunningDelegations, listSubagentTasks,
   listSubagentThreads, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
 import { SubagentRequestError } from "../../../../../../../../../packages/subagent/subagent-contract/src/task-contract";
+import { RETRYABLE_TASK_STATUSES } from "../../../../../../../../../packages/subagent/subagent-contract/src/progress-blockers";
 import { verifyTaskWrites } from "../../../../../../../../../packages/subagent/subagent-recovery/src/write-verification";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
@@ -26,7 +27,7 @@ function requestFailure(error: unknown) {
 
 /** 详情查询按当前字节核验最近一次写入，不提交修改或改变中断终态。 */
 async function verifyRevision(owner: TaskOwner, task: TaskRecord, signal: AbortSignal): Promise<TaskRecord["revisionVerification"]> {
-  if (!["interrupted", "cancelled", "timed-out"].includes(task.status) || !isFileRevision(task)) return;
+  if (!RETRYABLE_TASK_STATUSES.has(task.status) || !isFileRevision(task)) return;
   const write = getInterruptedWrite(owner, task.id);
   if (!write) return { path: task.assignment?.revisionPath, status: task.assignment?.mode === "revision" ? "not-started" : "unknown" };
   const path = write.path;

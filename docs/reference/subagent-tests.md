@@ -1,8 +1,8 @@
 # Subagent 测试文件导航
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)。
 
-根据该 Commit 的 Git 目录树定位 14 个 `.test.mjs` 文件。下列用途由文件命名与对应模块归属整理，不是对全部断言、通过率或覆盖率的验证。本次未运行测试、构建和类型检查。
+2026-12-13 第五轮首次全仓验证为 285 项。补入无效补证反例后，16 个子 Agent 测试文件共 128 项通过，全仓 286 项通过。执行命令和环境边界见[更新日志](../更新日志.md)。
 
 | 模块 | 测试文件 | 建议核对范围 |
 |---|---|---|
@@ -20,5 +20,7 @@
 | 审计 | test/brute-force-round2.test.mjs | 第二轮对抗回归 |
 | 审计 | test/brute-force-round3.test.mjs | 第三轮对抗回归 |
 | 审计 | test/brute-force-round4.test.mjs | 第四轮对抗回归 |
+| 审计 | test/brute-force-round5.test.mjs | 第五轮回归（验证欠账继承、同父轮重复恢复、未建只读文件、微调核验状态、沙箱凭据、微调后读范围还原） |
+| 边界 | [test/recovery-boundaries.test.mjs](../../packages/subagent/test/recovery-boundaries.test.mjs) | 10 项。未测、失败、通过、禁用工具后再次中断、同键冲突、重复恢复、未答重投、增量合并、无效补证、长引用末尾回读与指纹变化 |
 
 建议从仓库根目录按项目实际脚本运行 `pnpm typecheck`、`pnpm test`。不要把测试文件存在、历史提交信息或文档描述视为当前测试通过证明。

@@ -6,7 +6,7 @@ import type { CapabilityScope } from "./capability-scope";
 import { unwrapJsonOutput, type Evidence } from "../../subagent-contract/src/result-contract";
 import { SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
 
-const EXCERPT_CHARS = 1_500;
+export const EXCERPT_CHARS = 1_500;
 
 /** 只从当前会话的有效记录取明确引用。文件引用只传规范路径，内容仍经只读工具和权限分发。 */
 export function selectContext(task: TaskContract, session: Pick<Session, "messages" | "artifacts"> | undefined, scope: CapabilityScope) {
@@ -17,8 +17,10 @@ export function selectContext(task: TaskContract, session: Pick<Session, "messag
     const id = `C${evidence.length + 1}`;
     evidence.push({ id, kind, source });
     const excerpt = text.slice(0, EXCERPT_CHARS);
-    excerpts.set(id, excerpt);
-    sections.push(`[${id}] ${kind} ${source}\n${excerpt}`);
+    // 只限制首次请求的预览长度。原文留在当前任务内，回读仍须命中已授权的引用编号。
+    excerpts.set(id, text);
+    const more = text.length > excerpt.length ? `（节选，可用 read_evidence 从 offset=${excerpt.length} 继续）` : "";
+    sections.push(`[${id}] ${kind} ${source}${more}\n${excerpt}`);
   }
   function filePath(file: string) {
     try { return scope.readPath(file).shown; }

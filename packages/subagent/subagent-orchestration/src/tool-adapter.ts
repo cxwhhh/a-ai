@@ -66,7 +66,9 @@ export async function runSubagentTool(call: ToolCall, ctx: DelegationContext) {
           visiting.add(id);
           const entry = byId.get(id);
           if (!entry) return false;
-          const local = !entry.active && recoverable(entry.latest, entry.paused, verificationsById.get(id));
+          // recoverTasks 在同一父轮只复用已启动的尝试，失败后不能再把它宣传成可发起的新尝试。
+          const local = entry.latest.inputId !== ctx.origin.inputId && !entry.active &&
+            recoverable(entry.latest, entry.paused, verificationsById.get(id));
           if (!local) {
             effectiveRecoverable.set(id, false);
             return false;

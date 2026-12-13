@@ -1,6 +1,6 @@
 # Subagent 函数与文件索引
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
 
 以下涵盖 21 个 TypeScript 实现文件的主要入口与核心辅助函数；不是逐个局部变量或所有私有函数的完整 AST 清单。
 
@@ -16,14 +16,14 @@
 [subagent-orchestration/src/tool-adapter.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/tool-adapter.ts) · **工具协议适配**
 
 - 主要符号：`runSubagentTool`、`delegationReceipt`、`delegationJson`
-- 职责：解析 JSON、选择注入服务或 standalone；三种工具分支；收集结果并序列化回执。
+- 职责：解析 JSON、选择注入服务或 standalone；三种工具分支（含预检阶段排除同父轮已尝试失败的 `ctx.origin.inputId` 项）；收集结果并序列化回执。
 
 ## 03. `subagent-orchestration/src/orchestrator.ts`
 
 [subagent-orchestration/src/orchestrator.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/orchestrator.ts) · **任务编排**
 
 - 主要符号：`start`、`startPlan`、`recoverTasks`、`continueTask`、`registerAssignments`、`prepare`、`queueAfter`、`launch`、`activeWriteOwner`、`trackParentWrite`、`sendMessage`、`cancel`、`isBusy`、`pendingApproval`、`cancelSession`、`close`
-- 职责：原子登记、能力范围、指纹、DAG、运行项、取消和关闭。
+- 职责：原子登记（含同父轮已尝试失败任务拒绝 409、微调前原读范围 `readScope` 保留与还原、长引用指纹及正常中断未答消息回捞）、能力范围、指纹、DAG、运行项、取消和关闭。
 
 ## 04. `subagent-orchestration/src/delegation-policy.ts`
 
@@ -86,7 +86,7 @@
 [subagent-guardrails/src/capability-scope.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-guardrails/src/capability-scope.ts) · **能力边界**
 
 - 主要符号：`resolveRevisionFile`、`resolveWriteTarget`、`capabilityScope`、`readPath/writePath/checkUrl/find（返回对象）`
-- 职责：父工具×角色×禁用×资源约束；微调/续聊；沙箱能力裁决。
+- 职责：父工具×角色×禁用×资源约束；微调/续聊（`readPath` 对尚未创建的 `readOnlyFiles` 放行至工具报错相对路径、不泄露宿主机绝对路径）；沙箱能力裁决。
 
 ## 13. `subagent-guardrails/src/context-boundary.ts`
 
@@ -114,7 +114,7 @@
 [subagent-child/src/child-runner.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-child/src/child-runner.ts) · **单任务引擎**
 
 - 主要符号：`runSubagentTask`、`runSteps`、`runCall`、`checkpoint`、`advance`、`confirm（局部）`
-- 职责：初始化、模型异步流、工具调用、预算、证据、审批、检查点、结算。
+- 职责：初始化、模型异步流、工具调用、预算、证据、审批、检查点、验证欠账跨代保留（`verificationPending`）与增量补证结算。
 
 ## 17. `subagent-child/src/child-maintenance.ts`
 
@@ -142,7 +142,7 @@
 [subagent-recovery/src/ownership-claim.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-recovery/src/ownership-claim.ts) · **任务存储**
 
 - 主要符号：`canAccessTasks`、`settleInterrupted`、`isFileRevision`、`latestTaskRetry`、`getTaskThreadState`、`listRecoverableDelegations`、`listRunningDelegations`、`listSubagentThreads`、`subagentName`、`getSubagentTask`、`getInterruptedWrite(s)`、`setSubagentChatActive`、`listSubagentTasks`、`registerTask`、`startQueuedTask`、`checkpointTask`、`settleTask`
-- 职责：SQLite 所有权、幂等登记、executor 条件、线程/尝试链、投影、检查点及结算。
+- 职责：SQLite 所有权、幂等登记（含同键 `objective`/`taskKey` 校对）、executor 条件、线程/尝试链、投影、`getInterruptedWrite(s)` 对齐 `RETRYABLE_TASK_STATUSES`、检查点及结算。
 
 ## 21. `subagent-recovery/src/write-verification.ts`
 
@@ -150,3 +150,15 @@
 
 - 主要符号：`verifyTaskWrites`、`canSafelyRecoverWrites`
 - 职责：只读文件哈希比较；禁止不安全恢复。
+
+## 22. 恢复与补证调用索引
+
+| 源文件及函数 | 调用与结果 | 副作用和失败路径 |
+|---|---|---|
+| [orchestrator.ts](../../packages/subagent/subagent-orchestration/src/orchestrator.ts) · prepare / launch | 同步准备契约和长引用指纹，按原 ID 重投未答消息，返回记录及完成 Promise | 登记冲突回滚，完成后释放运行项和计时器 |
+| [ownership-claim.ts](../../packages/subagent/subagent-recovery/src/ownership-claim.ts) · registerTask / read | 比较去重键指向的记录、契约指纹、目标与编号，读取快照 | 同步 SQLite 操作，冲突抛出 409 |
+| [child-runner.ts](../../packages/subagent/subagent-child/src/child-runner.ts) · needsVerification / snapshotReferences | 两个同步闭包分别返回待验证标记、预览和引文列表 | 由 checkpoint 写入快照，原文 Map 只留在任务中 |
+| [context-boundary.ts](../../packages/subagent/subagent-guardrails/src/context-boundary.ts) · selectContext / readEvidence | 显式引用生成预览、证据和原文 Map，按编号和偏移或关键字同步分页 | 缺失引用、越权、越界返回错误。受工具步数和令牌预算约束 |
+| [result-contract.ts](../../packages/subagent/subagent-contract/src/result-contract.ts) · assessResult | 执行器用首份验收结果作为 carried，返回重新核对的事实、验收项和缺口 | 不访问数据库，不从旧值覆盖显式无效引文 |
+
+对应回归见 [recovery-boundaries.test.mjs](../../packages/subagent/test/recovery-boundaries.test.mjs) 和 [brute-force-round5.test.mjs](../../packages/subagent/test/brute-force-round5.test.mjs)。

@@ -1,6 +1,6 @@
 # 04 · 能力范围、上下文与防循环
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
 
 ![执行护栏](../diagrams/subagent/04-guardrails.svg)
 
@@ -10,7 +10,7 @@
 
 - implementation 才允许 writePaths；只允许精确文件，不把目录或通配符当写授权。
 - paths 缺省与 [] 有不同语义：显式空读范围在无其他精确许可时关闭文件读取；implementation 缺省读范围由 contextFiles 回退。
-- readPath 统一调用 resolvePath、限制微调对象、拒绝敏感路径、检查 roots/targets/精确只读文件。
+- readPath 统一调用 resolvePath、限制微调对象、拒绝敏感路径、检查 roots/targets/精确只读文件；对精确只读清单内尚未落盘的 `ENOENT` 文件放行至文件工具，以相对路径报错且不泄露宿主机绝对路径（若目标已变为目录仍拒绝）。
 - writePath 再解析目标并比较完整路径与授权映射；微调路径变更需重新打开。
 - hosts 指定后通用搜索禁用；checkUrl 限 http/https、无 URL 凭据、主机名精确匹配；重定向需由工具实现继续检查。
 - run_python 子任务仅 Docker；run_command 允许 Docker/Seatbelt；Docker 可以受控提交 owned outputs。具体隔离由 sandbox/工具层实现，scope 本身不是 OS 沙箱。
@@ -18,7 +18,7 @@
 
 ## 4.2 context-boundary：证据与原文分离
 
-`selectContext` 仅使用明确引用的 contextMessages/contextArtifacts/contextFiles；当前会话缺失引用拒绝。消息/文本产物生成 C1、C2…，截取1500字符，保存 Evidence 与 excerpts；文件型产物/文件路径仅将获准路径加入文本，不能借产物绕过 readPath。`withDependencyContext` 生成 D1.1 等上游事实引用；权限仍由下游契约确定。执行回执生成 E<step>.<index>。
+`selectContext` 只接受当前会话明确引用的消息、产物和文件。消息与文本产物按顺序生成 C1、C2 等编号。首轮预览上限 `EXCERPT_CHARS = 1_500`，按 JavaScript UTF-16 码元计数。长引用全文留在本任务的 `excerpts` 中，普通工具步骤可按编号回读。独立文件和文件型产物仍只传 `readPath` 核验后的路径。上游事实使用 D 编号，工具回执使用 E 编号。
 
 `boundedContext` 根据估算请求成本只压缩模型请求副本中的长工具回执；保留已有引文、分配 token 空间、按关键词权重选节，近期回执权重更高；不把原持久回执直接覆盖。`readEvidence` 仅从本任务 excerpts 取原文，offset/字面 query，片段1600字符，支持 nextOffset；不允许任意编号访问其他任务。
 

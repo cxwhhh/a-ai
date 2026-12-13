@@ -111,10 +111,15 @@ export function capabilityScope(task: TaskContract, roleTools: readonly string[]
     if (revisionFile && resolved.full !== revisionFile.full) throw new Error("只能读取所选微调文件");
     // 所有子 Agent 角色统一拦截工作区及授权目录中的敏感凭据（与 search.ts 保持一致）。
     if (isSensitivePath(requested ?? "") || isSensitivePath(resolved.full)) throw new Error("子任务不能读取敏感文件");
+    // 精确只读文件中的未创建路径交给文件工具返回干净的相对路径缺失错误，避免 lstatSync 抛出原始 ENOENT 泄露宿主机路径。
+    const allowedExactRead = resolved.inWorkspace && exactReads.has(resolved.shown) && (() => {
+      try { return lstatSync(resolved.full).isFile(); }
+      catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    })();
     if (roots && !targets.has(resolved.shown) && !roots.some((root) => {
       const relative = path.relative(root, resolved.full);
       return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
-    }) && !(resolved.inWorkspace && exactReads.has(resolved.shown) && lstatSync(resolved.full).isFile())) {
+    }) && !allowedExactRead) {
       throw new Error("文件路径超出此子任务的读取范围");
     }
     return resolved;

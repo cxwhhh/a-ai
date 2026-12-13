@@ -14,3 +14,6 @@ SVG 可无损放大；PNG 为 3600 像素宽。图内字段与调用来自本版
 | 05-child | [SVG](05-child.svg) | [PNG](05-child.png) | 3600 × 3859 |
 | 06-recovery | [SVG](06-recovery.svg) | [PNG](06-recovery.png) | 3600 × 3859 |
 | 07-data-model | [SVG](07-data-model.svg) | [PNG](07-data-model.png) | 3600 × 3928 |
+| 08-recovery-checks | [SVG](08-recovery-checks.svg) | [PNG](08-recovery-checks.png) | 3600 × 2520 |
+
+图 08 对应 `2d0e5a0` 加 2026-12-13 的本地实现。图 00 至 07 保留原有版本，恢复与验收细节以图 08 为准。

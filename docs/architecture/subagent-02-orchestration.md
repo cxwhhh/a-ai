@@ -1,6 +1,6 @@
 # 02 · 任务编排、并发与双向写锁
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
 
 ![任务编排](../diagrams/subagent/02-orchestration.svg)
 
@@ -16,28 +16,30 @@
 
 事务失败时不启动已预检的前几个分支。SQLite 调用是同步的，JS 同步段中不经过 await；它不是通用分布式锁，也不保障不同会话或外部程序的文件并发。
 
-## 2.3 prepare（L173–264）逐阶段
+## 2.3 prepare逐阶段
 
 | 阶段 | 源码关键动作 | 不变量 |
 |---|---|---|
 | 接入 | accepting、getSubagentTask、getTaskThreadState | 关闭/不存在/活跃/暂停时拒绝 |
 | 恢复 | mayHaveWritten、canSafelyRecoverWrites | 非微调有写入须安全核验；微调不能自动重试 |
-| 契约 | parseTaskContract、历史 timeout 兼容、续聊读权限 | 普通 implementation 续聊禁执行工具，旧写路径精确只读 |
+| 契约 | parseTaskContract、历史 timeout 兼容、续聊/微调读权限 | 普通 implementation 续聊禁执行工具并继承 `readOnlyFiles`；微调仅开放单文件但将原 `paths`/`contextFiles` 保留在 `assignment.readScope` 供后续普通续聊还原 |
 | 准入 | admitDelegation、budgetLimits | 角色和有效预算 |
 | 能力 | capabilityScope、scope.find | 明确请求却不可用的工具拒绝 |
 | 上下文 | selectContext、retry upstream、dependencyIssue | 不跳过旧上游验收 |
 | 指令 | 项目规则、taskRequirementsPrompt | 形成 rolePrompt 与指纹输入 |
-| 指纹 | SHA256(JSON.stringify([...])) | 契约排除 name；limits 排除 idleTimeoutMs；兼容缺省 timeout=120000、tokens=24000；包含 scope.identity、继承文本、provider.id、指令、排序依赖 ID |
+| 指纹 | SHA256(...) | 契约排除 name；limits 排除 idleTimeoutMs；兼容缺省 timeout=120000、tokens=24000；包含 scope.identity、继承文本（超 `EXCERPT_CHARS` 长引用追加原文哈希）、provider.id、指令、排序依赖 ID |
 | 幂等键 | parent/inputId/显式键或指纹；background/显式键或 runId；retry/prior.id；followup 或 revision/prior.id/runId | 不同任务来源使用不同键空间 |
-| 登记 | registerTask(...); 返回 record, created, scope, inherited, prompt, prior, followup, verifiedWrites | 相同键不同指纹 → 409；命中旧记录不重新启动 |
+| 登记 | registerTask(...); 返回 record, created, scope, inherited, prompt, prior, followup, verifiedWrites | 相同键不同指纹或 `objective`/`taskKey` 变化 → 409；命中旧记录不重新启动 |
 
-## 2.4 launch（L308–355）
+## 2.4 launch
 
 `created=false` 时直接返回已存在 finished 或 Promise.resolve(record)。否则创建 stop、总 timeout（unref）、TaskWatchdog；用 AbortSignal.any 组合任务/父轮/调用方；重建 ChildChat，将未回答消息重新入 pending；首次任务或续聊追加用户消息。调用 `runSubagentTask(...)` 得到 finished，再把运行对象放入 running。`finally` 清除总计时器、关闭 watchdog、删除运行项。parent.track(finished) 把完成承诺纳入父轮生命周期。
 
+进程中断优先用 `unansweredMessages`，并接上 `pendingMessages`。正常结算时 `chat.pending` 已写入 `messages`，`launch` 根据 `result.dialogue.unanswered` 选出最后 N 条用户消息，用原 ID 从历史中移出，再按顺序投递。只对已进历史的补充执行最近三条、每条 1,000 字符的预览限制。
+
 `send` 仅活跃且 chat.save 可用时接收补充，按本次尝试用户消息与 pending 计算最多20条；先 push 再 checkpoint，保存失败 pop 回滚。`sendMessage`/`cancel` 先比较 userId/sessionId。`close` 禁止新接入，abort 所有运行项并等待 allSettled；cancelSession 只取消指定归属。
 
-## 2.5 queueAfter（L266–305）
+## 2.5 queueAfter
 
 排队项也进入 running 并预留 writePaths；upstream.map(finished.then(...dependencyIssue...)) → Promise.all。`abortable(ready, signal)` 与取消竞争。上游结果不合格或等待取消则直接结算 queued 记录，不开模型。通过后 `startQueuedTask` 以 executor 和 queued 状态条件领取，拼接 `withDependencyContext`，再 launch。队列 finally 仅当 Map 中 finished 仍是自己才删除，防止误删新运行项。排队时间不占子任务自身 launch timeout，但受父轮共享截止时间约束。
 

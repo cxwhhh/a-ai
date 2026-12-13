@@ -1,6 +1,6 @@
 # 06 · 任务所有权、SQLite 与安全恢复
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
 
 ![状态与恢复](../diagrams/subagent/06-recovery.svg)
 
@@ -17,10 +17,10 @@
 | 状态 | role/status/chat_active/created_at/updated_at |
 | contract JSON | TaskContract + dependencyIds + assignment |
 | limits JSON | BudgetLimits |
-| snapshot JSON | progress/evidence/messages/pending/unanswered/candidate/references/carried/写入检查点 |
+| snapshot JSON | progress/evidence/messages/pending/unanswered/candidate/references/carried/写入检查点/verificationPending |
 | result JSON | 终态 TaskResult |
 
-`registerTask` INSERT SELECT sessions 的授权行，ON CONFLICT(session_id,dedupe_key) DO NOTHING；命中旧记录后比较 fingerprint，冲突409。`startQueuedTask` 仅当前 executor+queued 领取；`checkpointTask` 仅当前 executor+running 写入；`settleTask` 仅当前 executor+queued/running 更新终态。比较状态防迟到事件覆盖结果。
+`registerTask` INSERT SELECT sessions 的授权行，ON CONFLICT(session_id,dedupe_key) DO NOTHING；命中旧记录后比较 fingerprint、assignment.objective 与 assignment.key，冲突409。`startQueuedTask` 仅当前 executor+queued 领取；`checkpointTask` 仅当前 executor+running 写入；`settleTask` 仅当前 executor+queued/running 更新终态。比较状态防迟到事件覆盖结果。
 
 ## 6.2 状态机
 
@@ -41,7 +41,7 @@
 
 ## 6.4 父轮恢复流程
 
-`runSubagentTool(recover_subagent_tasks)` 无 ID 时读取 listRecoverableDelegations，核验写入并递归 canRecoverTransitive。选择 ID 后 `recoverTasks` 检查 parent.assertOpen，构建 available Map，磁盘核验在数据库事务外；事务内递归 visit 原任务及必要上游，已验收或本轮已启动的尝试复用；其余检查 recoverable、prepare 新记录，parent.validate、checkBatchWrites；事务提交后 parent.assign，依赖顺序 launch/queueAfter。仅允许上一轮中断范围；无法恢复或证据不足的上游不能被直接跳过。
+`runSubagentTool(recover_subagent_tasks)` 无 ID 时读取 listRecoverableDelegations，核验写入并递归 canRecoverTransitive（已在本父轮 `ctx.origin.inputId` 尝试过的分支不再报告 `canRecover=true`）。选择 ID 后 `recoverTasks` 检查 parent.assertOpen，构建 available Map，磁盘核验在数据库事务外；事务内递归 visit 原任务及必要上游，已验收或本轮仍活跃的尝试复用，同一父轮已尝试恢复但未通过验收的分支拒绝 409；其余检查 recoverable、prepare 新记录，parent.validate、checkBatchWrites；事务提交后 parent.assign，依赖顺序 launch/queueAfter。仅允许上一轮中断范围；无法恢复或证据不足的上游不能被直接跳过。单文件微调的 `getInterruptedWrite()` 与详情路由 `verifyRevision()` 同样统一使用 `RETRYABLE_TASK_STATUSES`。
 
 ## 6.5 安全边界
 

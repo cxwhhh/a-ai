@@ -30,6 +30,8 @@ interface TaskAssignment {
   revisionPath?: string;
   /** 普通续聊从旧写入契约继承的精确只读文件，供后续轮次继续沿用。 */
   readOnlyFiles?: string[];
+  /** 微调轮次临时收窄路径范围前保留的原只读上下文，供后续普通续聊还原。 */
+  readScope?: { paths?: string[]; contextFiles?: string[] };
 }
 
 export interface TaskRecord extends TaskOrigin {
@@ -53,6 +55,8 @@ export interface TaskRecord extends TaskOrigin {
   unansweredMessages?: StoredMessage[];
   interruptedFrom?: "queued" | "running";
   writeAttempts?: string[];
+  /** 执行分支仍需通过验证。旧快照缺省时由执行器依据落盘文件和末次回执判断。 */
+  verificationPending?: boolean;
   revisionVerification?: { path?: string; status: "matches-expected" | "matches-before" | "changed" | "unreadable" | "not-started" | "unknown" };
   /** 多文件执行分支的逐文件核验结果，仅用于展示与受控恢复决策，不修改原终态。 */
   writeVerifications?: FileWriteVerification[];
@@ -68,7 +72,7 @@ export interface FileWriteVerification {
 
 type Row = Record<string, SQLOutputValue>;
 export type TaskFileWrite = { path: string; beforeHash: string | null; expectedHash: string };
-type TaskWrites = { fileWrite?: TaskFileWrite; fileWrites?: TaskFileWrite[]; writtenPaths?: string[]; verification?: TaskVerification[] };
+type TaskWrites = { fileWrite?: TaskFileWrite; fileWrites?: TaskFileWrite[]; writtenPaths?: string[]; verification?: TaskVerification[]; verificationPending?: boolean };
 type Checkpoint = Pick<TaskRecord, "progress" | "evidence" | "messages" | "pendingMessages" | "unansweredMessages" | "interruptedFrom"> & {
   /** 只记完整结束的候选，半截流和待执行调用没有候选资格。 */
   candidate?: string;
@@ -88,7 +92,7 @@ function chatActive(row: Row) {
 }
 
 function read(row: Row): TaskRecord {
-  const { progress, evidence, messages, pendingMessages, unansweredMessages, interruptedFrom, fileWrite, fileWrites } = JSON.parse(String(row.snapshot)) as Checkpoint;
+  const { progress, evidence, messages, pendingMessages, unansweredMessages, interruptedFrom, fileWrite, fileWrites, verificationPending } = JSON.parse(String(row.snapshot)) as Checkpoint;
   const recordedWrites = fileWrites?.length ? fileWrites : fileWrite ? [fileWrite] : undefined;
   const { dependencyIds, assignment, ...contract } = JSON.parse(String(row.contract)) as TaskContract & {
     dependencyIds?: string[]; assignment?: TaskAssignment;
@@ -100,7 +104,7 @@ function read(row: Row): TaskRecord {
     role: row.role as SubagentRole, status: row.status as TaskStatus,
     chatActive: chatActive(row),
     contract, assignment, dependencyIds, limits: { idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS, ...JSON.parse(String(row.limits)) },
-    progress, evidence, messages, pendingMessages, interruptedFrom, writeAttempts: recordedWrites?.map(({ path }) => path),
+    progress, evidence, messages, pendingMessages, interruptedFrom, verificationPending, writeAttempts: recordedWrites?.map(({ path }) => path),
     unansweredMessages: interruptedFrom ? unansweredMessages : undefined, result: row.result ? JSON.parse(String(row.result)) : undefined,
     createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
   };
@@ -344,9 +348,10 @@ export function getSubagentTask(owner: TaskOwner, id: string) {
 }
 
 export function getInterruptedWrite(owner: TaskOwner, id: string) {
-  const row = db().prepare(`SELECT snapshot FROM subagent_tasks t WHERE ${owned} AND id=? AND status IN ('interrupted','cancelled','timed-out')`)
+  const row = db().prepare(`SELECT snapshot, status FROM subagent_tasks t WHERE ${owned} AND id=?`)
     .get(owner.sessionId, owner.userId, id);
-  return row ? (JSON.parse(String(row.snapshot)) as Checkpoint).fileWrite : undefined;
+  if (!row || !RETRYABLE_TASK_STATUSES.has(row.status as TaskStatus)) return undefined;
+  return (JSON.parse(String(row.snapshot)) as Checkpoint).fileWrite;
 }
 
 /** 读取未正常完成子任务保存的全部写入检查点；旧记录仅有单文件 fileWrite 时自动兼容。 */
@@ -402,7 +407,12 @@ export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: Tas
   const row = db().prepare(`SELECT t.* FROM subagent_tasks t WHERE ${owned} AND dedupe_key=?`).get(owner.sessionId, owner.userId, key);
   if (!row) throw new SubagentRequestError("会话不存在", 404);
   if (row.fingerprint !== fingerprint) throw new SubagentRequestError("该去重键已用于不同的子任务、上下文或权限范围", 409);
-  return { record: read(row), created: false };
+  // 保留旧的去重键，避免仅改分工编号就再次写文件。命中后还要核对实际传给模型的目标和回执编号。
+  const record = read(row);
+  if (record.assignment?.objective !== assignment?.objective || record.assignment?.key !== assignment?.key) {
+    throw new SubagentRequestError("该去重键对应的整体目标或 taskKey 已变化，请核对原分工后重新派发", 409);
+  }
+  return { record, created: false };
 }
 
 /** 只有当前执行器可以领取仍在等待的任务。取消或结算后，迟到的上游无法重新启动它。 */

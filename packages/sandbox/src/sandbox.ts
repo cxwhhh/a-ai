@@ -120,9 +120,9 @@ export function checkCommand(command: string, root: string, cwd: string): string
       return `${t} 不在授权范围内。可以访问的目录：${allowed.map((p) => (p === root ? `${p}（工作区）` : p)).join("、")}`;
     }
   }
-  // 相对路径写的 .env / 私钥（上面只检查了带 / 的路径）
-  if (/(^|[\s'"/=])\.env(\.(?!example\b)[\w-]+)?(?=$|[\s'";|&)])|(^|[\s'"/])[\w.-]+\.(pem|key|p12|pfx)(?=$|[\s'";|&)])/.test(command))
-    return "不允许读取密钥或 .env 这类环境变量文件";
+  // 相对路径写的 .env / 凭据 / 私钥（上面只检查了带 / 的路径）
+  if (/(^|[\s'"/=])(\.env(\.(?!example\b)[\w-]+)?|\.npmrc|\.pypirc|\.git-credentials|\.netrc|id_(rsa|dsa|ecdsa|ed25519)(\.pub)?|\.git\/config)(?=$|[\s'";|&)])|(^|[\s'"/])[\w.-]+\.(pem|key|p12|pfx)(?=$|[\s'";|&)])/i.test(command))
+    return "不允许读取密钥、凭据或 .env 这类环境变量文件";
   return null;
 }
 
@@ -377,7 +377,7 @@ const SEATBELT_SECRET_RE = [
   "/\\.aai-apps(/|$)",
   "/Library/Keychains(/|$)",
   "/\\.env($|\\.)",
-  "/\\.netrc$",
+  "/\\.(netrc|npmrc|pypirc|git-credentials)$",
   "/id_(rsa|dsa|ecdsa|ed25519)(\\.pub)?$",
   "\\.(pem|key|p12|pfx)$",
 ];

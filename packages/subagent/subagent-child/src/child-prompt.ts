@@ -50,6 +50,8 @@ export interface InitialMessagesInput {
   previousToolText: ReadonlyMap<string, string>;
   excerpts: ReadonlyMap<string, string>;
   verifiedWrites?: readonly FileWriteVerification[];
+  /** 恢复前缺少成功验证时提示模型补测，最终仍按实际工具回执验收。 */
+  verificationPending?: boolean;
 }
 
 /** 组装子任务初始消息前缀（系统提示、任务指令、引用背景与检查点/续聊资料），并返回引用槽位与固定前缀长度。 */
@@ -79,6 +81,7 @@ export function buildInitialMessages(input: InitialMessagesInput) {
       evidence: cachedEvidence,
       availableEvidenceIds: [...previousToolText.keys()].filter((id) => excerpts.has(id)),
       unresolved: prior.result?.unresolved.slice(0, 8),
+      ...(input.verificationPending && { verificationRequired: "上次尚未通过验证。请复测当前版本，无法执行时说明阻塞原因。" }),
       ...(verifiedWrites?.length ? {
         writeVerifications: verifiedWrites,
         writeRecoveryNote: "matches-expected 表示磁盘已是上次预期落盘内容，matches-before 表示仍停在写入前；继续修改前请先读取确认，避免重复覆盖。",

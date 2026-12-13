@@ -6,7 +6,7 @@ import { DEFAULT_MODEL_CONTEXT_WINDOW } from "../../../protocol/src/lib/settings
 import { tx } from "../../../storage/src/db";
 import { capabilityScope } from "../../subagent-guardrails/src/capability-scope";
 import { runSubagentTask } from "../../subagent-child/src/child-runner";
-import { selectContext } from "../../subagent-guardrails/src/context-boundary";
+import { EXCERPT_CHARS, selectContext } from "../../subagent-guardrails/src/context-boundary";
 import { admitDelegation, parseDelegationPlan, type ParentDelegation } from "./delegation-policy";
 import { dependencyIssue, withDependencyContext } from "./dependency-context";
 import {
@@ -28,7 +28,7 @@ import {
 } from "../../subagent-recovery/src/ownership-claim";
 import { emptyProgress, RETRYABLE_TASK_STATUSES, stopReason, TaskWatchdog } from "../../subagent-contract/src/progress-blockers";
 import { assessResult } from "../../subagent-contract/src/result-contract";
-import { EXECUTION_TOOLS, MIN_TASK_TIMEOUT_MS, WRITE_TOOLS } from "../../subagent-contract/src/role-budget";
+import { EXECUTION_TOOLS, MIN_TASK_TIMEOUT_MS } from "../../subagent-contract/src/role-budget";
 import { abortable, mayHaveWritten, recoverable, type ChildChat, type ResearchContext, type RunningTask } from "../../subagent-recovery/src/runtime-types";
 import { referencedRevisionFile } from "../../subagent-child/src/scoped-tool-executor";
 import { parseTaskContract, SubagentRequestError } from "../../subagent-contract/src/task-contract";
@@ -110,9 +110,12 @@ export class SubagentOrchestrator {
         const entry = available.get(id);
         if (!entry) throw new SubagentRequestError("只能恢复上一轮中断记录中的子任务", 404);
         const { task, latest } = entry;
-        if (!dependencyIssue(latest) || latest.inputId === origin.inputId) {
+        if (!dependencyIssue(latest) || (latest.inputId === origin.inputId && entry.active)) {
           entries.set(id, { record: latest, upstream: [] });
           return;
+        }
+        if (latest.inputId === origin.inputId) {
+          throw new SubagentRequestError(`子任务「${subagentName(latest.contract)}」本轮已尝试恢复但未通过验收，无法在同一父轮重复恢复`, 409);
         }
         const verifications = verified.get(latest.id);
         if (!recoverable(latest, entry.paused, verifications)) {
@@ -199,17 +202,29 @@ export class SubagentOrchestrator {
     const revisionFile = followup?.file && prior ? referencedRevisionFile(ctx.workspace, followup.file, prior) : undefined;
     const readOnlyFollowup = Boolean(followup && !revisionFile && retryContract?.role === "implementation");
     // 延续原可写目标的精确读取范围，不把文件当目录授权，也不挤占用户 paths 的数量上限。
-    const readOnlyFiles = revisionFile ? undefined
-      : (readOnlyFollowup ? retryContract?.writePaths : undefined) ?? prior?.assignment?.readOnlyFiles;
+    // 微调轮次临时把 paths 收窄为单文件，同时将原 paths/contextFiles 与可写目标保存在 assignment，供后续普通续聊还原。
+    const inheritedReadOnlyFiles = retryContract?.role === "implementation"
+      ? (retryContract.writePaths ?? prior?.assignment?.readOnlyFiles)
+      : prior?.assignment?.readOnlyFiles;
+    const readOnlyFiles = revisionFile ? undefined : (readOnlyFollowup ? inheritedReadOnlyFiles : prior?.assignment?.readOnlyFiles);
+    const savedReadScope = revisionFile && retryContract?.role === "implementation"
+      ? (prior?.assignment?.readScope ?? { paths: retryContract.paths, contextFiles: retryContract.contextFiles })
+      : undefined;
+    const followupPaths = readOnlyFollowup && prior?.assignment?.readScope
+      ? prior.assignment.readScope.paths
+      : revisionFile && retryContract?.role === "implementation" ? [revisionFile.shown] : retryContract?.paths;
+    const followupContextFiles = !revisionFile && retryContract?.role === "implementation"
+      ? (prior?.assignment?.readScope ? prior.assignment.readScope.contextFiles : retryContract.contextFiles)
+      : undefined;
     const contract = parseTaskContract(followup && retryContract ? {
       task: followup.message, name: subagentName(retryContract),
       role: retryContract.role, budget: retryContract.budget,
-      paths: revisionFile && retryContract.role === "implementation" ? [revisionFile.shown] : retryContract.paths,
-      // 普通子线程续聊（非微调）必须收敛为只读工具：原契约显式列出 tools 时过滤执行工具；省略 tools 时由 capabilityScope(readOnlyFollowup) 过滤。
-      tools: readOnlyFollowup
+      paths: followupPaths,
+      // 普通子线程续聊与微调均收敛非执行工具：微调仅开放单文件读写/编辑，普通续聊保留只读工具。
+      tools: retryContract.role === "implementation"
         ? retryContract.tools?.filter((name) => !EXECUTION_TOOLS.has(name))
-        : retryContract.role === "implementation" ? retryContract.tools?.filter((name) => !WRITE_TOOLS.has(name)) : retryContract.tools,
-      contextFiles: !revisionFile && retryContract.role === "implementation" ? retryContract.contextFiles : undefined, hosts: retryContract.hosts,
+        : retryContract.tools,
+      contextFiles: followupContextFiles, hosts: retryContract.hosts,
     } : retryContract ?? input);
     const { role, definition, limits } = admitDelegation(contract, ctx.disabled, ctx.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW);
     const scope = capabilityScope(contract, definition.tools, { ...ctx, revisionFile, readOnlyFollowup, readOnlyFiles, priorTools: followup ? undefined : prior?.assignment?.tools });
@@ -240,9 +255,13 @@ export class SubagentOrchestrator {
     fingerprintLimits.timeoutMs = fingerprintContract.budget?.timeoutMs ?? LEGACY_FINGERPRINT_TIMEOUT_MS;
     fingerprintLimits.tokens = fingerprintContract.budget?.tokens ?? 24_000;
     const dependencyFingerprint = dependencyIds ? [[...dependencyIds].sort()] : [];
-    const fingerprint = createHash("sha256")
-      .update(JSON.stringify([fingerprintContract, fingerprintLimits, scope.identity, inherited.text, ctx.provider.id, ...instructions, ...dependencyFingerprint]))
-      .digest("hex");
+    const hash = createHash("sha256")
+      .update(JSON.stringify([fingerprintContract, fingerprintLimits, scope.identity, inherited.text, ctx.provider.id, ...instructions, ...dependencyFingerprint]));
+    // 相同预览可能对应不同尾文。短引用仍沿用旧指纹，长引用按编号和长度分隔。
+    for (const [id, text] of inherited.excerpts) {
+      if (text.length > EXCERPT_CHARS) hash.update(`${id}:${text.length}:`).update(text);
+    }
+    const fingerprint = hash.digest("hex");
     // 重试恢复与普通续聊/文件微调使用正交的去重键空间：避免用户续聊一次就占死 retry:<id> 锁死后续恢复。
     const key = prior
       ? (followup ? `${revisionFile ? "revision" : "followup"}:${prior.id}:${origin.runId}` : `retry:${prior.id}`)
@@ -254,7 +273,9 @@ export class SubagentOrchestrator {
     const taskAssignment = {
       key: prior?.assignment?.key, objective: prior?.assignment?.objective,
       mode: revisionFile ? "revision" as const : followup ? "followup" as const : prior ? "retry" as const : undefined,
-      revisionPath: revisionFile?.shown, tools: scope.identity.tools, readOnlyFiles,
+      revisionPath: revisionFile?.shown, tools: scope.identity.tools,
+      readOnlyFiles: revisionFile ? inheritedReadOnlyFiles : readOnlyFiles,
+      readScope: savedReadScope,
       ...assignment,
     };
     return {
@@ -318,7 +339,12 @@ export class SubagentOrchestrator {
     if (ctx.signal) signals.push(ctx.signal);
     if (parent) signals.push(parent.signal);
     const signal = AbortSignal.any(signals);
-    const unanswered = prior?.unansweredMessages ?? [];
+    // 进程中断有独立的未答快照。正常结算（包括主动取消）已把待收消息并入历史，
+    // 按本次未答数取回末尾的用户消息，兼容旧记录并保留原 ID，避免被历史摘要截断或重复投递。
+    const count = prior?.result?.dialogue?.unanswered ?? 0;
+    const unanswered = prior?.unansweredMessages ?? (count > 0
+      ? prior?.messages?.filter(({ role }) => role === "user").slice(-count) ?? []
+      : []);
     const pending = new Set(unanswered.map(({ id }) => id));
     const chat: ChildChat = {
       messages: (prior?.messages ?? []).filter(({ id }) => !pending.has(id)),

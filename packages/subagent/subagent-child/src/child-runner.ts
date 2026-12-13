@@ -12,7 +12,7 @@ import { requestOperationApproval, type ApprovalNotice } from "../../../permissi
 import { FILE_TOOLS, type CapabilityScope } from "../../subagent-guardrails/src/capability-scope";
 import { compactChildHistory, reviewCandidate } from "./child-maintenance";
 import { buildInitialMessages } from "./child-prompt";
-import { boundedContext, READ_EVIDENCE_SPEC, readEvidence, type selectContext } from "../../subagent-guardrails/src/context-boundary";
+import { boundedContext, EXCERPT_CHARS, READ_EVIDENCE_SPEC, readEvidence, type selectContext } from "../../subagent-guardrails/src/context-boundary";
 import { beforeRepeatedTail, StreamRepetition, ToolRepetition } from "../../subagent-guardrails/src/loop-guard";
 import { checkpointTask, getInterruptedWrites, isFileRevision, settleTask } from "../../subagent-recovery/src/ownership-claim";
 import type { FileWriteVerification, TaskFileWrite, TaskRecord } from "../../subagent-recovery/src/ownership-claim";
@@ -151,10 +151,28 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   let executionFailed = false;
   const isImplementation = record.role === "implementation" && !followup && !scope.revisionPath;
   const hasRunner = Boolean(scope.find("run_command") || scope.find("run_python"));
+  // 磁盘哈希只能证明文件已落盘。写前检查点与写后回执之间也可能崩溃，此时不能沿用旧的验证结论。
+  const previousCheck = prior?.result?.verification?.at(-1);
+  const hadRunner = prior?.assignment?.tools?.some((name) => name === "run_command" || name === "run_python");
+  const uncertainWrite = writtenPaths.size > 0 && (hasRunner || hadRunner) &&
+    (prior?.verificationPending === undefined || prior.interruptedFrom === "running");
+  const inheritedPending = isImplementation && (prior?.verificationPending || uncertainWrite ||
+    (!!previousCheck && (previousCheck.exitCode !== 0 || previousCheck.timedOut)));
+  const needsFirstCheck = () => verification.length === 0 && (inheritedPending || changes > 0 && hasRunner);
+  const needsVerification = () => executionFailed || (lastCheckedChange < changes && verification.length > 0) || needsFirstCheck();
   const writes = () => ({ fileWrite: scope.revisionPath ? fileWrites.get(scope.revisionPath) : undefined,
     fileWrites: fileWrites.size ? [...fileWrites.values()] : undefined, writtenPaths: writtenPaths.size ? [...writtenPaths] : undefined,
+    verificationPending: isImplementation ? needsVerification() : undefined,
     verification: verification.length ? verification.slice(-8) : undefined });
-  const references = [...inherited.excerpts];
+  // 长消息只在内存中保留原文。检查点保存预览和通过原文校验的引文，避免每次进展都重写整份资料。
+  const hasLongReference = [...inherited.excerpts.values()].some((text) => text.length > EXCERPT_CHARS);
+  const snapshotReferences = (verified: TaskResult["facts"]) => [...inherited.excerpts].map(([key, source]): [string, string] => {
+    if (source.length <= EXCERPT_CHARS) return [key, source];
+    const preview = source.slice(0, EXCERPT_CHARS);
+    const quotes = verified.filter((fact) => fact.evidenceIds.includes(key) && !preview.includes(fact.quote));
+    return [key, [preview, ...quotes.map((fact) => fact.quote)].join("\n")];
+  });
+  let references = snapshotReferences(carried ? assess("").facts : []);
   const checkpoint = () => {
     // 已交给模型但尚未得到回复的用户补充，在创建新尝试时重新领取。
     const unansweredMessages = chat.messages.slice(historyLength).filter(({ role }) => role === "user").slice(answeredGuidance);
@@ -177,7 +195,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     if (first || now - lastCheckpoint >= 1_000) checkpoint();
   };
   const { messages, referenceIndex, prefixCount } = buildInitialMessages({
-    record, rolePrompt, criteria, facts, scope, inherited, followup, prior,
+    record, rolePrompt, criteria, facts, scope, inherited, followup, prior, verificationPending: inheritedPending,
     chatMessages: chat.messages, priorMessageCount, reusableFacts, cachedEvidence, previousToolText, excerpts, verifiedWrites,
   });
   const maintenanceEnv = { record, ctx, window, budget, progress, signal, watchdog, excerpts, checkpoint };
@@ -207,8 +225,11 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   let assessed = assess(summary);
   if (firstCandidate !== undefined) {
     const original = assess(firstCandidate);
-    // 修正中断或退回已有验收项时，沿用已校验的候选结果和新保存的证据。
-    if (status !== "completed" || original.facts.some(({ key }) => !assessed.facts.some((fact) => fact.key === key)) ||
+    // 只有补到新事实才合并省略项。否则空白或无效回答可能靠继承全部旧值消掉原有缺口。
+    const addsFact = assessed.facts.some(({ key }) => !original.facts.some((fact) => fact.key === key));
+    if (status === "completed" && !reviewed && addsFact) {
+      assessed = assessResult(summary, criteria, evidence, facts, excerpts, original);
+    } else if (status !== "completed" || original.facts.some(({ key }) => !assessed.facts.some((fact) => fact.key === key)) ||
       original.acceptance.some(({ met }, index) => met && !assessed.acceptance[index].met)) {
       assessed = original;
       if (status === "completed") {
@@ -224,16 +245,18 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     status = "partial";
     blocker = { code: "tool", detail: "至少一次工具执行失败，调研结果可能不完整" };
   }
-  const unverifiedEdit = isImplementation && changes > 0 && verification.length === 0 && hasRunner;
-  if (status === "completed" && record.role === "implementation" &&
-      (executionFailed || (verification.length && lastCheckedChange < changes) || unverifiedEdit)) {
+  // 模型可能在提醒后又漏填验收项。两种缺口同时保留，优先让调用方看到需要复测。
+  if (isImplementation && needsVerification() && (status === "completed" || status === "partial")) {
     status = "partial";
-    blocker = {
+    progress.blockers.push({
       code: "acceptance",
       detail: executionFailed ? "最近一次执行未通过，仍需修复或重新验证"
-        : unverifiedEdit ? "已修改文件但尚未运行可用的测试或验证工具"
+        : inheritedPending && !verification.length ? (hasRunner
+          ? "恢复后尚未运行可用的测试或验证工具，请复测当前版本"
+          : "恢复前的验证尚未通过，当前没有可用的验证工具")
+        : needsFirstCheck() ? "已修改文件但尚未运行可用的测试或验证工具"
         : "测试之后还有文件改动，仍需重新验证",
-    };
+    });
   }
   if (blocker) progress.blockers.push(blocker);
   chat.save = undefined;
@@ -286,7 +309,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
       const focus = { terms: [contract.task, ...criteria, ...facts], quotes };
       const fit = (inputLimit: number) => {
         const prepared = boundedContext(ready, tools, inputLimit, focus);
-        if (!tools || (!prepared.compactedEvidence && !needsHistoricalRead && !compactedSteps) || tools.includes(READ_EVIDENCE_SPEC)) return prepared;
+        if (!tools || (!hasLongReference && !prepared.compactedEvidence && !needsHistoricalRead && !compactedSteps) || tools.includes(READ_EVIDENCE_SPEC)) return prepared;
         tools = [...tools, READ_EVIDENCE_SPEC];
         return boundedContext(ready, tools, inputLimit, focus);
       };
@@ -441,6 +464,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         const reply = receivedGuidance && structured ? readSubagentReply(text) : "";
         assistant.content = [reply, assessment.summary].filter(Boolean).join("\n\n");
         candidate = firstCandidate ?? text;
+        if (hasLongReference && firstCandidate === undefined) references = snapshotReferences(assessment.facts);
         if (receivedGuidance && (reply || (!structured && assistant.content))) {
           latestReply = assistant.content;
           answeredGuidance = receivedGuidance;
@@ -451,15 +475,15 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           continue;
         }
         // 执行分支在还有剩余步数与工具额度时，若最近验证失败、修改后未复测或改过文件但从未运行可用测试工具，先给有界纠偏反馈。
-        if (isImplementation && !last && step < limits.steps && progress.toolCalls < limits.toolCalls &&
+        if (isImplementation && hasRunner && !last && step < limits.steps && progress.toolCalls < limits.toolCalls &&
             budget.inputRoom >= 1_536 && verificationReminded < 2 &&
             !(verificationReminded > 0 && assessment.unresolved.length > 0)) {
           const reminder = executionFailed
             ? "最近一次命令或脚本执行未通过。请根据报错继续修复代码并重新运行验证；如确因外部条件阻塞无法修复，请在下次回复的 unresolved 中如实说明原因。"
             : verification.length > 0 && lastCheckedChange < changes
               ? "你在上次验证之后又修改了文件。请重新运行测试或验证命令确认当前版本已通过，再交付最终结果。"
-              : changes > 0 && verification.length === 0 && hasRunner
-                ? "你已修改了工作区文件，但尚未运行任何测试或验证。请先使用可用执行工具验证当前修改，再交付最终结果。"
+              : needsFirstCheck()
+                ? "当前尝试尚未运行任何测试或验证。请先使用可用执行工具验证当前修改，再交付最终结果。"
                 : undefined;
           if (reminder) {
             verificationReminded++;
@@ -585,7 +609,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         }
         if (runsCode) {
           const execution = codeOutcome(result.content);
-          executionFailed = result.isError || !!(execution && (execution.exitCode !== 0 || execution.timedOut));
+          // 没有结构化退出码时，普通文本回执不能抵消上次验证失败。
+          executionFailed = result.isError || !execution || execution.exitCode !== 0 || execution.timedOut;
           lastCheckedChange = changes;
           if (execution) verification.push({ command: call.name === "run_command" && parsed.ok
             ? String(parsed.args.command).slice(0, 240) : "run_python", ...execution });
