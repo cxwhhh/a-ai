@@ -186,10 +186,13 @@ async function* executeTurn(opts: {
   const guard = new CallGuard();
   const progress = new Progress();
   const failedCompactKeepFrom = new Set<string>();
+  /** 仅记录因“摘要本身未缩小上下文（tokensAfter >= before）”而跳过的切点，便于回退尝试其他切分边界。 */
+  const skippedCompactKeepFrom = new Set<string>();
   let recalled: { retainedFrom: string; cards: ReturnType<typeof searchHistory>; lockedCount?: number } | undefined;
   /** 用上轮真实 API 返回的 inputTokens 校准本地 estimateTokens() 的低估偏差 */
   let inputScale = 1;
   let planned = false; // 这一轮第一步写了规划
+  let planContinue = false; // 上一步是“仅输出【规划】”，下一步附带临时 user 续跑提示避免末尾 assistant 触发 400
   let warmup = 0; // 本轮开头只读了技能（load_skill）的步数：读完技能后的第一步仍然可以只写规划
   let checked = false; // 已经自检过
   let toolRuns = 0;
@@ -254,7 +257,9 @@ async function* executeTurn(opts: {
 
       const stepTools = lastStep ? undefined : toolsNow();
       // 步数用了一半以上：请求末尾提醒还剩几步（只发给模型，不存进历史），一并纳入最终预算核算
-      const hint = lastStep ? null : budgetHint(step, budget);
+      const continueAfterPlan = planContinue;
+      planContinue = false;
+      const hint = lastStep ? null : (budgetHint(step, budget) ?? (continueAfterPlan ? `${FEEDBACK_TAG}规划已记录，请按上述规划立即开始执行第一步。` : null));
       let messages: ChatMessage[];
       let turnStart: number | null;
       let budgetMode: "normal" | "tight" | "hard-guard";
@@ -435,9 +440,10 @@ async function* executeTurn(opts: {
 
       // ---- 3. 没有工具调用 = 模型认为任务完成 → 先过反馈闭环的检查 ----
       if (!calls.length || lastStep) {
-        // 第一步只写了规划：不是交付，接着执行（这一步不占用户设置的步数）
+        // 第一步只写了规划：不是交付，接着执行（这一步不占用户设置的步数）；下一步附带临时 user 续跑提示，避免末尾 assistant 导致思考模型报 400
         if (!lastStep && isPlanOnly(step - warmup, assistant.content, calls)) {
           planned = true;
+          planContinue = true;
           budget++;
           continue;
         }
@@ -678,8 +684,16 @@ async function* executeTurn(opts: {
     const tightContext = tight ? context : buildContext(activeHistory, system, { tight: true, inputId: currentInputId, artifacts: session.artifacts });
     let guarded = assemble(tightContext.messages, true, tightContext.turnStart);
     if (measure(guarded) > hardLimit) guarded = assemble(tightContext.messages, false, tightContext.turnStart);
-    if (measure(guarded) > hardLimit) guarded = fitHardBudget(guarded, stepTools, hardLimit, inputScale);
-    return { ...tightContext, messages: guarded, budgetMode: "hard-guard", recalledCards: 0 };
+    if (measure(guarded) > hardLimit) guarded = fitHardBudget(guarded, stepTools, hardLimit, inputScale, tightContext.turnStart);
+    // fitHardBudget 第 4 级可能淘汰更早历史，重新定位当前轮真实用户消息索引供轨迹记录使用。
+    const guardedTurnStart = tightContext.turnStart === null
+      ? null
+      : (() => {
+        const idx = lastIndex(guarded, (m) => m.role === "user" && !m.content.startsWith(FEEDBACK_TAG) && !m.content.startsWith(NOTE_TAG)
+          && m.content !== "用户已替换当前任务要求。" && m.content !== "用户已清除当前任务要求。");
+        return idx >= 0 ? idx : null;
+      })();
+    return { ...tightContext, messages: guarded, turnStart: guardedTurnStart, budgetMode: "hard-guard", recalledCards: 0 };
   }
 
   /** 本轮的环境快照附在用户这一轮的真实消息末尾（优先用 buildContext 算出的 turnStart，避免误挂到 /任务要求 占位消息上） */
@@ -713,14 +727,16 @@ async function* executeTurn(opts: {
     let context = buildContext(activeHistory, system, { inputId, artifacts: session.artifacts });
     // 有显式 execution.inputId 时，跨轮用摘要、同轮用阶段工作态（避免第 2 步提前切进通用单轮摘要与工作态冲突）；
     // 无显式 execution.inputId 时，使用 planCompact 三层切分（含单轮按完整协议块压缩）。
+    // 跨轮最多允许尝试 2 次：若规则 1 成功后仍超 threshold，或规则 1 切点因未缩小体积被跳过，可继续尝试规则 2/规则 3；
+    // 若是模型输出格式或校验失败，则在 catch 中直接熔断本步后续压缩尝试，防止反复调用故障摘要器。
     const attempts: { inTurn: boolean; allowIntraTurn: boolean }[] = preferWorkingState
-      ? [{ inTurn: false, allowIntraTurn: false }, { inTurn: true, allowIntraTurn: false }]
-      : [{ inTurn: false, allowIntraTurn: true }];
+      ? [{ inTurn: false, allowIntraTurn: false }, { inTurn: false, allowIntraTurn: false }, { inTurn: true, allowIntraTurn: false }]
+      : [{ inTurn: false, allowIntraTurn: true }, { inTurn: false, allowIntraTurn: true }];
     for (const { inTurn, allowIntraTurn } of attempts) {
       const before = measureFull(context.messages, context.turnStart);
       if (before <= threshold) return { context, activeHistory, tight: false };
-      const plan = inTurn ? planWorkingState(activeHistory, inputId) : planCompact(activeHistory, { allowIntraTurn });
-      if (!plan || failedCompactKeepFrom.has(plan.keepFrom)) continue;
+      const plan = inTurn ? planWorkingState(activeHistory, inputId) : planCompact(activeHistory, { allowIntraTurn, skipKeepFrom: skippedCompactKeepFrom });
+      if (!plan || failedCompactKeepFrom.has(plan.keepFrom) || skippedCompactKeepFrom.has(plan.keepFrom)) continue;
       const startedAt = Date.now();
       try {
         const trace = opts.conversationTrace;
@@ -738,7 +754,7 @@ async function* executeTurn(opts: {
             },
           }).stream,
         } : provider;
-        const { summary, usage } = await summarize(summarizer, plan, signal, inTurn ? contextWindow : undefined);
+        const { summary, usage } = await summarize(summarizer, plan, signal, contextWindow);
         logUsage(opts.userId, session.id, "compact", usage, startedAt);
         const m: StoredMessage = {
           id: newId("m"),
@@ -762,7 +778,11 @@ async function* executeTurn(opts: {
         const nextHistory = [...activeHistory, m];
         const candidate = buildContext(nextHistory, system, { inputId, artifacts: session.artifacts });
         m.compact!.tokensAfter = measureFull(candidate.messages, candidate.turnStart);
-        if (m.compact!.tokensAfter >= before) throw new Error("摘要未缩小请求上下文");
+        if (m.compact!.tokensAfter >= before) {
+          skippedCompactKeepFrom.add(plan.keepFrom);
+          console.warn("[context] 压缩失败：摘要未缩小请求上下文");
+          continue;
+        }
         m.feedback!.summary += `（约 ${fmtK(before)} → ${fmtK(m.compact!.tokensAfter)} tokens）`;
         // 提交失败时继续使用上一份活动视图，避免这一步看到重启后无法恢复的摘要。
         addMessage(session, m);
@@ -775,8 +795,9 @@ async function* executeTurn(opts: {
       } catch (e) {
         if (signal?.aborted) throw e;
         failedCompactKeepFrom.add(plan.keepFrom);
-        // 摘要失败不影响回答：用瘦身后的历史继续，只打日志
+        // 摘要失败不影响回答：用瘦身后的历史继续，只打日志，并熔断本步其余跨轮重试避免浪费额度
         console.warn("[context] 压缩失败：", e instanceof Error ? e.message : e);
+        break;
       }
     }
     if (measureFull(context.messages, context.turnStart) > threshold) {

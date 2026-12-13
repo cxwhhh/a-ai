@@ -37,8 +37,10 @@ function StatsLink({ children, onClick }: { children: ReactNode; onClick(): void
 export function TraceStatistics({ analysis, rows, onOpen }: { analysis: TraceAnalysis; rows: TraceRow[]; onOpen(id: string, turn?: number): void }) {
   const { requests, tools, turns, models, issues, inputs } = analysis;
   const { reported, estimated, phases, subagentKinds, states, decode } = requests;
+  const childCompact = subagentKinds?.compact ?? 0;
+  // compact 归属于“压缩”而非 phases.research，拆分到压缩项括号内显示以保持子 Agent 总数自洽。
   const subagentBreakdown = Object.entries(subagentKinds ?? {})
-    .filter(([, count]) => typeof count === "number" && count > 0)
+    .filter(([kind, count]) => kind !== "compact" && typeof count === "number" && count > 0)
     .map(([kind, count]) => `${subagentKindNames[kind as SubagentTraceKind].replace(/^子 Agent · /, "")} ${count}`)
     .join(" · ");
   const byId = new Map(rows.map((row) => [row.id, row]));
@@ -70,7 +72,7 @@ export function TraceStatistics({ analysis, rows, onOpen }: { analysis: TraceAna
           { label: "进入模型 / 输入", value: `${inputs.consumed} / ${inputs.total}` },
           { label: "输入状态", value: inputStates.join(" · ") || "—" },
           { label: "排队取消", value: inputs.dropped },
-          { label: "模型请求", value: `主请求 ${phases.chat} · 压缩 ${phases.compact} · 子 Agent ${phases.research}${subagentBreakdown ? `（${subagentBreakdown}）` : ""}` },
+          { label: "模型请求", value: `主请求 ${phases.chat} · 压缩 ${phases.compact}${childCompact > 0 ? `（含子 Agent 摘要 ${childCompact}）` : ""} · 子 Agent ${phases.research}${subagentBreakdown ? `（${subagentBreakdown}）` : ""}` },
           { label: "请求状态", value: requestStates || "—" },
           ...(analysis.legacyModelRows ? [{ label: "缺请求快照", value: `${analysis.legacyModelRows} 条旧模型记录` }] : []),
         ]} />

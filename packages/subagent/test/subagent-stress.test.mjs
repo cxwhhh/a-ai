@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { test } from "node:test";
-import { data, load, store } from "../../../tests/fixtures/agent-runtime.mjs";
+import { data, load, overrides, store } from "../../../tests/fixtures/agent-runtime.mjs";
 
 const { SubagentOrchestrator, runSubagentTool } = load("packages/subagent/src/subagent.ts");
 const { ParentDelegation, parseDelegationPlan } = load("packages/subagent/src/delegation-policy.ts");
 const { boundedContext, planChildCompaction, readEvidence, validateChildCompaction } = load("packages/subagent/src/context-boundary.ts");
 const { assessResult, readReviewDecision } = load("packages/subagent/src/result-contract.ts");
 const { StreamRepetition } = load("packages/subagent/src/loop-guard.ts");
-const { TokenBudget } = load("packages/subagent/src/role-budget.ts");
+const { budgetLimits, EXECUTION_TOOLS, MAX_TASK_TOKENS, TokenBudget } = load("packages/subagent/src/role-budget.ts");
+const { capabilityScope, resolveRevisionFile } = load("packages/subagent/src/capability-scope.ts");
+const { checkpointTask, getInterruptedWrites, getSubagentTask, isFileRevision, listRecoverableDelegations, registerTask, setSubagentChatActive, settleTask } = load("packages/subagent/src/ownership-claim.ts");
+const { emptyProgress } = load("packages/subagent/src/progress-blockers.ts");
+const { verifyTaskWrites } = load("packages/subagent/src/write-verification.ts");
+const { hashFileBytes } = load("packages/workspace/src/file-fingerprint.ts");
+const { editFile, readFile: readText, writeFile: writeText } = load("packages/tools/src/files.ts");
 const { estimateRequest } = load("packages/context-engine/src/context.ts");
 
 function hasLoneSurrogate(str) {
@@ -304,6 +310,418 @@ test("[子Agent暴力10] sendMessage 缺少正文长度与空白校验，可直�
     releaseStream();
     await finished;
   } finally {
+    await orch.close();
+  }
+});
+
+test("[回归#4&#5&#6&#7] 执行分支 edit_file 误判微调、多跳恢复传承检查点、只声明 writePaths 续聊与微调路径加固", async () => {
+  const workspace = await mkdtemp(path.join(data, "subagent-reg-"));
+  await writeFile(path.join(workspace, "app.ts"), "export const v = 1;\n");
+  await writeFile(path.join(workspace, ".npmrc"), "//token\n");
+  await writeFile(path.join(workspace, "real.txt"), "hello\n");
+  await symlink(path.join(workspace, "real.txt"), path.join(workspace, "link.txt"));
+  await import("node:fs/promises").then(({ mkdir, writeFile: wf }) =>
+    Promise.all([
+      mkdir(path.join(workspace, ".git"), { recursive: true }).then(() => wf(path.join(workspace, ".git", "config"), "[core]\n")),
+      mkdir(path.join(workspace, ".task-home"), { recursive: true }).then(() => wf(path.join(workspace, ".task-home", "env.txt"), "SECRET=1\n")),
+    ]),
+  );
+
+  // #7: resolveRevisionFile 拒绝保留目录/凭据文件与工作区符号链接
+  assert.throws(() => resolveRevisionFile(workspace, ".git/config"));
+  assert.throws(() => resolveRevisionFile(workspace, ".npmrc"));
+  assert.throws(() => resolveRevisionFile(workspace, ".task-home/env.txt"));
+  assert.throws(() => resolveRevisionFile(workspace, "link.txt"));
+  assert.doesNotThrow(() => resolveRevisionFile(workspace, "real.txt"));
+
+  const registry = overrides["packages/tool-runtime/src/index.ts"];
+  const saved = { ...registry };
+  const extra = [readText, writeText, editFile];
+  const byName = new Map(extra.map((t) => [t.spec.name, t]));
+  registry.findTool = (name) => byName.get(name) ?? saved.findTool(name);
+  registry.toolSpecs = () => [...saved.toolSpecs().filter(({ name }) => !byName.has(name)), ...extra.map(({ spec }) => spec)];
+
+  const s = store.createSession("u");
+  const owner = { sessionId: s.id, userId: "u" };
+  const orch = new SubagentOrchestrator();
+  const parent = new ParentDelegation();
+  try {
+    // #4: 首次运行 implementation 调用 edit_file 后中断，isFileRevision 仍应为 false，允许父轮恢复
+    let firstDone;
+    const holdEdit = new Promise((r) => { firstDone = r; });
+    const editCtrl = new AbortController();
+    let eStep = 0;
+    const editProvider = {
+      id: "edit-impl",
+      async *stream() {
+        eStep++;
+        if (eStep === 1) {
+          yield { type: "tool_call", call: { id: "ed1", name: "edit_file", arguments: JSON.stringify({ path: "app.ts", old_string: "v = 1", new_string: "v = 2" }) } };
+          yield { type: "done", finishReason: "tool_calls" };
+          return;
+        }
+        await holdEdit;
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const t1 = orch.start(
+      { task: "修改 app.ts", role: "implementation", paths: ["app.ts"], writePaths: ["app.ts"], tools: ["read_file", "edit_file"] },
+      { ...owner, workspace, provider: editProvider, disabled: {}, session: s, signal: editCtrl.signal, confirm: async () => true },
+      { runId: "r-edit", inputId: "i-edit", parentCallId: "pc-edit" },
+      parent,
+    );
+    await new Promise((r) => setTimeout(r, 40));
+    editCtrl.abort();
+    firstDone();
+    const rec1 = await t1.finished;
+    assert.ok(rec1.writeAttempts?.includes("app.ts"));
+    assert.equal(isFileRevision(rec1), false);
+    const preview = await runSubagentTool(
+      { id: "prev1", name: "recover_subagent_tasks", arguments: "{}" },
+      { ...owner, workspace, provider: editProvider, disabled: {}, session: s, parent: new ParentDelegation(), origin: { runId: "r-rec", inputId: "i-rec", parentCallId: "pc-rec" }, interruptedInputId: "i-edit" },
+    );
+    const previewJson = JSON.parse(/```json\n([\s\S]+?)\n```/.exec(preview.content)[1]);
+    assert.equal(previewJson.results[0].canRecover, true);
+
+    // #5: 多跳恢复 Attempt 1 -> Attempt 2 中断前未重写入，Attempt 2 快照必须继承检查点；外部改动后 Attempt 3 拦截恢复
+    const recCtrl = new AbortController();
+    const recParent = new ParentDelegation();
+    let holdRec;
+    const waitRec = new Promise((r) => { holdRec = r; });
+    const waitProvider = {
+      id: "hop2",
+      async *stream() {
+        await waitRec;
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const [hop2] = await orch.recoverTasks(
+      [rec1.id],
+      { ...owner, workspace, provider: waitProvider, disabled: {}, session: s, signal: recCtrl.signal },
+      { runId: "r-hop2", inputId: "i-hop2", parentCallId: "pc-hop2" },
+      recParent,
+      "i-edit",
+    );
+    await new Promise((r) => setTimeout(r, 30));
+    recCtrl.abort();
+    holdRec();
+    const rec2 = await hop2.finished;
+    assert.ok(rec2.writeAttempts?.includes("app.ts"));
+    assert.ok(rec2.result?.writtenPaths?.includes("app.ts"));
+
+    // 外部改动 app.ts 后，第 3 跳核验返回 changed 并拒绝自动恢复
+    await writeFile(path.join(workspace, "app.ts"), "export const v = 999;\n");
+    const recParent3 = new ParentDelegation();
+    await assert.rejects(
+      () => orch.recoverTasks(
+        [rec1.id],
+        { ...owner, workspace, provider: waitProvider, disabled: {}, session: s },
+        { runId: "r-hop3", inputId: "i-hop3", parentCallId: "pc-hop3" },
+        recParent3,
+        "i-edit",
+      ),
+      /已被外部修改/,
+    );
+
+    // #6: 仅设 writePaths 省略 paths/contextFiles 的 implementation 任务，只读续聊不得报 403 且能读出所写文件
+    let fStep = 0;
+    let sawToolRead = false;
+    const writeOnlyProvider = {
+      id: "write-only",
+      async *stream({ messages, tools }) {
+        fStep++;
+        if (fStep === 1) {
+          yield { type: "tool_call", call: { id: "wo1", name: "write_file", arguments: JSON.stringify({ path: "out.txt", content: "生成正文" }) } };
+          yield { type: "done", finishReason: "tool_calls" };
+          return;
+        }
+        if (fStep === 2) {
+          yield { type: "text", delta: "已写入 out.txt" };
+          yield { type: "done", finishReason: "stop" };
+          return;
+        }
+        if (fStep === 3) {
+          assert.ok(tools.some((t) => t.name === "read_file"));
+          for (const execTool of EXECUTION_TOOLS) {
+            assert.equal(tools.some((t) => t.name === execTool), false);
+          }
+          yield { type: "tool_call", call: { id: "wo-read", name: "read_file", arguments: JSON.stringify({ path: "out.txt" }) } };
+          yield { type: "done", finishReason: "tool_calls" };
+          return;
+        }
+        sawToolRead = messages.some((m) => m.role === "tool" && m.content.includes("生成正文"));
+        yield { type: "text", delta: "已说明 out.txt" };
+        yield { type: "done", finishReason: "stop" };
+      },
+    };
+    const woTask = await orch.start(
+      { task: "写入 out.txt", role: "implementation", writePaths: ["out.txt"], tools: ["read_file", "write_file"] },
+      { ...owner, workspace, provider: writeOnlyProvider, disabled: {}, session: s, confirm: async () => true },
+      { runId: "r-wo", inputId: "i-wo", parentCallId: "pc-wo" },
+      parent,
+    ).finished;
+    assert.equal(woTask.status, "completed");
+    const followup = await orch.continueTask(
+      "解释刚才写的 out.txt",
+      undefined,
+      { ...owner, workspace, provider: writeOnlyProvider, disabled: {}, session: s },
+      { runId: "r-wo-follow", inputId: "i-wo-follow", retryOf: woTask.id },
+    ).finished;
+    assert.equal(followup.status, "completed");
+    assert.equal(sawToolRead, true);
+  } finally {
+    Object.assign(registry, saved);
+    await parent.close();
+    await orch.close();
+  }
+});
+
+test("[回归#12&#15&#17&#19] 预算封顶与保底、blocked 核验与取消穿透、grep 证据 source、非结构化与 revise 行为", async () => {
+  const workspace = await mkdtemp(path.join(data, "subagent-reg2-"));
+  await writeFile(path.join(workspace, "a.txt"), "TODO 核对清单\n");
+  const s = store.createSession("u");
+  const owner = { sessionId: s.id, userId: "u" };
+
+  // #12A: 非 implementation 默认预算在 1M 窗口下封顶 MAX_TASK_TOKENS
+  assert.equal(budgetLimits("research", {}, 1_000_000).tokens, MAX_TASK_TOKENS);
+
+  // #15A: blocked 状态写入检查点纳入 getInterruptedWrites & verifyTaskWrites，且已取消 signal 必须抛出 AbortError
+  const expected = Buffer.from("expected-bytes");
+  await writeFile(path.join(workspace, "b.txt"), expected);
+  const { record: blkRec } = registerTask(
+    owner,
+    { runId: "r-blk", inputId: "i-blk", parentCallId: "pc-blk" },
+    { task: "写 b.txt", role: "implementation", writePaths: ["b.txt"] },
+    "implementation",
+    budgetLimits("implementation", {}, 64_000),
+    "k-blk",
+    "fp-blk",
+  );
+  const blkWritesInput = {
+    fileWrites: [{ path: "b.txt", beforeHash: null, expectedHash: hashFileBytes(expected) }],
+    writtenPaths: ["b.txt"],
+  };
+  settleTask(owner, blkRec.id, {
+    status: "blocked", summary: "", acceptance: [], facts: [], unresolved: [],
+    progress: emptyProgress(), evidence: [], writtenPaths: ["b.txt"],
+  }, undefined, blkWritesInput);
+  const blkTask = getSubagentTask(owner, blkRec.id);
+  const blkWrites = getInterruptedWrites(owner, blkRec.id);
+  assert.equal(blkWrites.length, 1);
+  assert.deepEqual(await verifyTaskWrites(workspace, blkTask, blkWrites), [{ path: "b.txt", status: "matches-expected" }]);
+  const abortCtrl = new AbortController();
+  abortCtrl.abort();
+  await assert.rejects(() => verifyTaskWrites(workspace, blkTask, blkWrites, abortCtrl.signal));
+
+  // #15B: 中断任务被 continueTask 接管后，listRecoverableDelegations 标 branched=true 且 canRecover=false
+  const orch = new SubagentOrchestrator();
+  const { record: interTask } = registerTask(
+    owner,
+    { runId: "r-br", inputId: "i-br", parentCallId: "pc-br" },
+    { task: "调研文档", role: "research", tools: [] },
+    "research",
+    budgetLimits("research", {}, 32_000),
+    "k-br",
+    "fp-br",
+  );
+  settleTask(owner, interTask.id, {
+    status: "interrupted", summary: "中断", acceptance: [], facts: [], unresolved: [],
+    progress: emptyProgress(), evidence: [],
+  });
+  setSubagentChatActive(owner, interTask.id, true);
+  const follow = await orch.continueTask(
+    "补充追问",
+    undefined,
+    { ...owner, workspace, provider: { id: "noop", async *stream() { yield { type: "text", delta: "已续聊" }; yield { type: "done" }; } }, disabled: {}, session: s },
+    { runId: "r-br-follow", inputId: "i-br-follow", retryOf: interTask.id },
+  ).finished;
+  assert.equal(follow.status, "completed");
+  const recoverableEntries = listRecoverableDelegations(owner, "i-br");
+  assert.equal(recoverableEntries[0].branched, true);
+  const brPreview = await runSubagentTool(
+    { id: "br-prev", name: "recover_subagent_tasks", arguments: "{}" },
+    { ...owner, workspace, provider: { id: "noop", async *stream() {} }, disabled: {}, session: s, parent: new ParentDelegation(), origin: { runId: "r-br2", inputId: "i-br2", parentCallId: "pc-br2" }, interruptedInputId: "i-br" },
+  );
+  const brJson = JSON.parse(/```json\n([\s\S]+?)\n```/.exec(brPreview.content)[1]);
+  assert.equal(brJson.results[0].canRecover, false);
+
+  // #15C: recoverTasks 在 verifyTaskWrites 异步期间父轮关闭时必须在进事务前拒绝登记
+  const { record: wRec } = registerTask(
+    owner,
+    { runId: "r-close", inputId: "i-close", parentCallId: "pc-close" },
+    { task: "写 c.txt", role: "implementation", writePaths: ["c.txt"] },
+    "implementation",
+    budgetLimits("implementation", {}, 64_000),
+    "k-close",
+    "fp-close",
+  );
+  await writeFile(path.join(workspace, "c.txt"), "v1");
+  settleTask(owner, wRec.id, { status: "interrupted", summary: "", acceptance: [], facts: [], unresolved: [], progress: emptyProgress(), evidence: [] }, undefined, {
+    fileWrites: [{ path: "c.txt", beforeHash: null, expectedHash: hashFileBytes(Buffer.from("v1")) }],
+    writtenPaths: ["c.txt"],
+  });
+  const closingParent = new ParentDelegation();
+  const realHashModule = load("packages/workspace/src/file-fingerprint.ts");
+  // 直接触发一次带异步停顿的 verify：关闭 parent 发生在恢复校验期间
+  const closeSoon = setTimeout(() => { void closingParent.close(); }, 1);
+  // 若 readFileHash 太快，用 readFileHash hook 确保并发时序可复现
+  const origReadHash = realHashModule.readFileHash;
+  realHashModule.readFileHash = async (...args) => {
+    await closingParent.close();
+    return origReadHash(...args);
+  };
+  try {
+    await assert.rejects(
+      () => orch.recoverTasks(
+        [wRec.id],
+        { ...owner, workspace, provider: { id: "noop", async *stream() {} }, disabled: {}, session: s },
+        { runId: "r-close2", inputId: "i-close2", parentCallId: "pc-close2" },
+        closingParent,
+        "i-close",
+      ),
+      /已经结束|关闭/,
+    );
+  } finally {
+    clearTimeout(closeSoon);
+    realHashModule.readFileHash = origReadHash;
+  }
+
+  // #17: 无 path 的 grep 工具记录 proof.source === "."
+  const registry = overrides["packages/tool-runtime/src/index.ts"];
+  const savedReg = { ...registry };
+  const grepTool = {
+    spec: { name: "grep", description: "搜索", parameters: { type: "object", properties: { pattern: { type: "string" }, path: { type: "string" } }, required: ["pattern"] } },
+    run: async ({ pattern }) => ({ content: `a.txt:1: ${pattern} 核对清单` }),
+  };
+  registry.findTool = (name) => (name === "grep" ? grepTool : savedReg.findTool(name));
+  registry.toolSpecs = () => [...savedReg.toolSpecs().filter((t) => t.name !== "grep"), grepTool.spec];
+  try {
+    let gStep = 0;
+    const grepTask = await orch.start(
+      { task: "搜索 TODO", role: "review", paths: ["."], tools: ["grep"] },
+      { ...owner, workspace, provider: {
+        id: "grep-test",
+        async *stream() {
+          gStep++;
+          if (gStep === 1) yield { type: "tool_call", call: { id: "g1", name: "grep", arguments: JSON.stringify({ pattern: "TODO" }) } };
+          else yield { type: "text", delta: "找到 TODO" };
+          yield { type: "done", finishReason: gStep === 1 ? "tool_calls" : "stop" };
+        },
+      }, disabled: {}, session: s },
+      { runId: "r-grep", inputId: "i-grep", parentCallId: "pc-grep" },
+      new ParentDelegation(),
+    ).finished;
+    assert.equal(grepTask.evidence[0].source, ".");
+
+    // #12B: structured 最终交付步在仅剩约 600 token 时可走 128-token 兜底收尾，不会提前 abort 为 budget blocked
+    let fbStep = 0;
+    const fallbackBudgetTask = await orch.start(
+      { task: "精简结构化交付", role: "review", paths: ["a.txt"], tools: ["grep"], acceptance: ["确认 TODO"], factKeys: ["k:1"], budget: { steps: 2, tokens: 12_000 } },
+      { ...owner, workspace, contextWindow: 12_000, provider: {
+        id: "budget-fallback",
+        async *stream() {
+          fbStep++;
+          if (fbStep === 1) {
+            yield { type: "tool_call", call: { id: "fb1", name: "grep", arguments: JSON.stringify({ pattern: "TODO", path: "a.txt", factKey: "k:1" }) } };
+            yield { type: "done", finishReason: "tool_calls", usage: { inputTokens: 10_600, outputTokens: 100 } };
+            return;
+          }
+          yield { type: "text", delta: JSON.stringify({
+            summary: "ok",
+            checks: [{ index: 1, met: true, evidenceIds: ["E1.1"] }],
+            facts: [{ key: "k:1", value: "TODO 核对清单", quote: "TODO 核对清单", evidenceIds: ["E1.1"] }],
+            unresolved: [],
+          }) };
+          yield { type: "done", finishReason: "stop", usage: { inputTokens: 200, outputTokens: 100 } };
+        },
+      }, disabled: {}, session: s },
+      { runId: "r-fb", inputId: "i-fb", parentCallId: "pc-fb" },
+      new ParentDelegation(),
+    ).finished;
+    assert.equal(fallbackBudgetTask.status, "completed");
+
+    // #19A: 非结构化最后一步不注入 JSON 要求，且空文本保留已有 summary 与证据返回 partial
+    let lastReqContent = "";
+    let uStep = 0;
+    const unstructTask = await orch.start(
+      { task: "总结要点", role: "review", paths: ["."], tools: ["grep"], budget: { steps: 2 } },
+      { ...owner, workspace, provider: {
+        id: "unstruct-empty",
+        async *stream({ messages }) {
+          uStep++;
+          if (uStep === 1) {
+            yield { type: "tool_call", call: { id: "ug1", name: "grep", arguments: JSON.stringify({ pattern: "TODO" }) } };
+            yield { type: "done", finishReason: "tool_calls" };
+            return;
+          }
+          lastReqContent = messages.at(-1).content;
+          yield { type: "text", delta: "   " };
+          yield { type: "done", finishReason: "stop" };
+        },
+      }, disabled: {}, session: s },
+      { runId: "r-unstruct", inputId: "i-unstruct", parentCallId: "pc-unstruct" },
+      new ParentDelegation(),
+    ).finished;
+    assert.equal(lastReqContent.includes("简短 JSON"), false);
+    assert.equal(unstructTask.status, "partial");
+    assert.equal(unstructTask.progress.blockers[0]?.code, "model");
+
+    // #19B: reviewCandidate 返回 revise 后清 closing=false（后续步仍开放工具）且不覆盖已有 firstCandidate
+    let rvStep = 0;
+    let toolSeenAfterRevise = false;
+    const reviseTask = await orch.start(
+      { task: "复核补证", role: "review", paths: ["a.txt"], tools: ["grep"], acceptance: ["核对"], factKeys: ["k:1"], budget: { steps: 6 } },
+      { ...owner, workspace, provider: {
+        id: "revise-closing",
+        async *stream({ messages, tools }) {
+          if (messages[0].content.includes("收尾复核")) {
+            yield { type: "text", delta: JSON.stringify({ action: "revise", reason: "继续补读原文" }) };
+            yield { type: "done", finishReason: "stop" };
+            return;
+          }
+          rvStep++;
+          if (rvStep === 1) {
+            yield { type: "tool_call", call: { id: "rv1", name: "grep", arguments: JSON.stringify({ pattern: "TODO", path: "a.txt", factKey: "k:1" }) } };
+            yield { type: "done", finishReason: "tool_calls" };
+            return;
+          }
+          if (rvStep === 2) {
+            // 先经历一次输出截断，把 closing 置为 true
+            yield { type: "text", delta: "半截输出" };
+            yield { type: "done", finishReason: "length" };
+            return;
+          }
+          if (rvStep === 3) {
+            // 触发 review-check，要求 revise
+            yield { type: "text", delta: JSON.stringify({
+              summary: "初稿结论",
+              checks: [{ index: 1, met: true, evidenceIds: ["E1.1"] }],
+              facts: [{ key: "k:1", value: "TODO 核对清单", quote: "TODO 核对清单", evidenceIds: ["E1.1"] }],
+              unresolved: [],
+              review: { reason: "仍需复核", evidenceIds: ["E1.1"] },
+            }) };
+            yield { type: "done", finishReason: "stop" };
+            return;
+          }
+          if (rvStep === 4) {
+            toolSeenAfterRevise = Array.isArray(tools) && tools.length > 0;
+            yield { type: "text", delta: JSON.stringify({
+              summary: "复核后最终结论",
+              checks: [{ index: 1, met: true, evidenceIds: ["E1.1"] }],
+              facts: [{ key: "k:1", value: "TODO 核对清单", quote: "TODO 核对清单", evidenceIds: ["E1.1"] }],
+              unresolved: [],
+            }) };
+            yield { type: "done", finishReason: "stop" };
+          }
+        },
+      }, disabled: {}, session: s },
+      { runId: "r-revise", inputId: "i-revise", parentCallId: "pc-revise" },
+      new ParentDelegation(),
+    ).finished;
+    assert.equal(reviseTask.status, "completed");
+    assert.equal(toolSeenAfterRevise, true);
+  } finally {
+    Object.assign(registry, savedReg);
     await orch.close();
   }
 });

@@ -2,7 +2,7 @@ import { resolvePath } from "../../workspace/src/access";
 import { readFileHash } from "../../workspace/src/file-fingerprint";
 import { isFileRevision, type FileWriteVerification, type TaskFileWrite, type TaskRecord } from "./ownership-claim";
 
-const VERIFIABLE_STATUS = new Set(["interrupted", "cancelled", "timed-out", "failed", "partial"]);
+const VERIFIABLE_STATUS = new Set(["interrupted", "cancelled", "timed-out", "failed", "partial", "blocked"]);
 
 /**
  * 逐文件核验子任务记录的写入检查点，只读取磁盘指纹，不改写文件或任务终态。
@@ -26,6 +26,7 @@ export async function verifyTaskWrites(
   }
   const results: FileWriteVerification[] = [];
   for (const write of writes) {
+    signal?.throwIfAborted();
     try {
       const file = resolvePath(workspace, write.path, "read");
       if (!file.inWorkspace || file.shown !== write.path) {
@@ -38,7 +39,8 @@ export async function verifyTaskWrites(
         status: hash === write.expectedHash ? "matches-expected"
           : hash === write.beforeHash ? "matches-before" : "changed",
       });
-    } catch {
+    } catch (error) {
+      if (signal?.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
       results.push({ path: write.path, status: "unreadable" });
     }
   }

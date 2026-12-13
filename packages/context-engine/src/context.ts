@@ -4,6 +4,7 @@ import type { Artifact, StoredMessage } from "../../protocol/src/lib/shared";
 import { STATUS_LABEL, toolStatus } from "../../protocol/src/lib/shared";
 import { estimateTokens } from "../../protocol/src/lib/tokens";
 import { FEEDBACK_TAG } from "../../verifier/src/verify";
+import { NOTE_TAG } from "../../protocol/src/lib/message-tags";
 import { fileRecoveryMessage, type FileRecovery } from "../../session/session-recovery/src/file-recovery";
 import { delegationResultTools, describeToolResult } from "../../storage/src/tool-results";
 import { SUMMARY_FORMAT, validateSummary } from "./summary";
@@ -331,17 +332,40 @@ function workingState(messages: StoredMessage[], inputId?: string) {
   }
 }
 
+/** 在发送视图中定位当前轮的真实用户起点，供 fitHardBudget 在极端裁减时保住当前轮语义与工具思考。 */
+function locateCurrentTurnStart(msgs: ChatMessage[], hinted?: number | null): number {
+  if (typeof hinted === "number" && hinted >= 1 && hinted < msgs.length && msgs[hinted]?.role === "user") {
+    return hinted;
+  }
+  for (let i = msgs.length - 1; i >= 1; i--) {
+    const m = msgs[i];
+    if (
+      m.role === "user"
+      && !m.content.startsWith(FEEDBACK_TAG)
+      && !m.content.startsWith(NOTE_TAG)
+      && m.content !== "用户已替换当前任务要求。"
+      && m.content !== "用户已清除当前任务要求。"
+    ) {
+      return i;
+    }
+  }
+  for (let i = msgs.length - 1; i >= 1; i--) {
+    if (msgs[i].role === "user") return i;
+  }
+  return -1;
+}
+
 /**
  * 最终发送前硬预算护栏：
  * 当压缩、tight 模式以及撤掉附加卡片/环境快照后，估算输入仍超过 hardLimit（例如第 0 步超长用户输入、
  * 单轮大量工具调用或超长历史）时，逐级收缩并增量更新 token 计数（O(N) 复杂度）：
  *   1. 按从旧到新收缩 tool 结果正文（600 → 200）；
- *   2. 清理 assistant 思考与超长工具参数，收缩较长非系统消息（末尾 user 留给第 3 级按密度处理）；
+ *   2. 清理旧轮/无工具 assistant 的思考与超长工具参数，当前轮带工具的 assistant 保留非空 reasoning（过长时截短）；
  *   3. 按消息实际字符/token 密度收敛裁短超长 user 消息，保住头尾；
- *   4. 若仍超限（例如几十上百条历史消息累计超出小窗口），按完整协议块从最早消息起安全丢弃，
- *      始终保留 system、首条 user 锚点与最近协议块，确保 assistant/tool 配对完整。
+ *   4. 若仍超限（例如几十上百条历史消息累计超出小窗口），先按完整协议块整块淘汰旧轮，再保留当前轮 user 锚点
+ *      与最新实质协议块（遇到末尾临时步数提醒 budgetHint 先撤掉提醒再保最新实质步），确保配对与协议合法。
  */
-export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined, hardLimit: number, scale = 1): ChatMessage[] {
+export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined, hardLimit: number, scale = 1, turnStart?: number | null): ChatMessage[] {
   const factor = Number.isFinite(scale) ? Math.max(1, scale) : 1;
   let rawTokens = estimateRequest(msgs, tools);
   if (Math.ceil(rawTokens * factor) <= hardLimit) return msgs;
@@ -355,6 +379,7 @@ export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined
     fn(copy[index]);
     rawTokens += estimateMessageTokens(copy[index]) - before;
   };
+  const turnStartIdx = locateCurrentTurnStart(copy, turnStart);
 
   // 1. 先按从旧到新收缩 tool 结果正文（不删消息，保持 tool_call/tool 配对）
   for (const limit of [600, 200]) {
@@ -366,19 +391,39 @@ export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined
     if (fits()) return copy;
   }
 
-  // 2. 去掉 assistant 的思考与超长工具参数，并收缩较长的非系统消息（末尾 user 留给第 3 级按密度精细裁剪）
+  // 2. 去掉旧轮/无工具调用 assistant 的思考与超长工具参数，并收缩较长的非系统消息（末尾 user 留给第 3 级按密度精细裁剪）
   for (let i = 1; i < copy.length && !fits(); i++) {
     const isLastUser = i === copy.length - 1 && copy[i].role === "user";
     if (isLastUser) continue;
     mutateMsg(i, (m) => {
       if (m.role === "assistant") {
-        m.reasoning = undefined;
-        m.raw = undefined;
-        if (m.toolCalls?.length) {
-          m.toolCalls = m.toolCalls.map((call) => (call.arguments.length > 300 ? { ...call, arguments: omitArgs(call.arguments) } : call));
+        // DeepSeek 思考模式要求当前轮带 tool_calls 的 assistant 保留非空 reasoning_content，仅过长时裁剪而不清空。
+        const preserveCurrentToolReasoning = turnStartIdx >= 1 && i > turnStartIdx && Boolean(m.toolCalls?.length);
+        let modified = false;
+        if (preserveCurrentToolReasoning) {
+          if (m.reasoning && m.reasoning.length > 400) {
+            m.reasoning = clip(m.reasoning, 400);
+            modified = true;
+          }
+        } else if (m.reasoning !== undefined || m.raw !== undefined) {
+          m.reasoning = undefined;
+          m.raw = undefined;
         }
+        if (m.toolCalls?.length) {
+          m.toolCalls = m.toolCalls.map((call) => {
+            if (call.arguments.length <= 300) return call;
+            modified = true;
+            return { ...call, arguments: omitArgs(call.arguments) };
+          });
+        }
+        if (m.content.length > 400) {
+          m.content = clip(m.content, 400);
+          modified = true;
+        }
+        if (modified) m.raw = undefined;
+      } else if (m.content.length > 400) {
+        m.content = clip(m.content, 400);
       }
-      if (m.content.length > 400) m.content = clip(m.content, 400);
     });
   }
   if (fits()) return copy;
@@ -401,8 +446,8 @@ export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined
   if (fits()) return copy;
 
   // 4. 终极兜底（多轮/大量工具累计仍超硬上限）：把非系统消息切分为不可拆分的协议块（assistant+紧随其后的 tool 为一块），
-  // 保住 system、首条 user 锚点与最新协议块，从最早的中间块开始整块丢弃，绝不拆坏 tool_call/tool 配对。
-  const blocks: { msgs: ChatMessage[]; tokens: number }[] = [];
+  // 优先从最早旧轮开始淘汰，保留当前轮真实 user 锚点 U_curr 与最新实质协议块，绝不拆坏 tool_call/tool 配对。
+  const blocks: { msgs: ChatMessage[]; tokens: number; start: number; end: number }[] = [];
   for (let i = 1; i < copy.length; ) {
     const start = i;
     const m = copy[i++];
@@ -410,26 +455,63 @@ export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined
       while (i < copy.length && copy[i].role === "tool") i++;
     }
     const slice = copy.slice(start, i);
-    blocks.push({ msgs: slice, tokens: slice.reduce((sum, item) => sum + estimateMessageTokens(item), 0) });
+    blocks.push({ msgs: slice, tokens: slice.reduce((sum, item) => sum + estimateMessageTokens(item), 0), start, end: i });
   }
   if (blocks.length > 1) {
-    // 保留第 0 块（若是 user 则作为对话锚点）与最后 1 块，优先从第 1 块开始向后丢弃旧协议块
-    const keepHead = blocks[0].msgs[0].role === "user" ? 1 : 0;
-    let dropIdx = keepHead;
-    while (!fits() && dropIdx < blocks.length - 1) {
-      rawTokens -= blocks[dropIdx].tokens;
-      dropIdx++;
+    const foundTurnBlock = turnStartIdx >= 1 ? blocks.findIndex((b) => turnStartIdx >= b.start && turnStartIdx < b.end) : -1;
+    const turnBlockIdx = foundTurnBlock >= 0 ? foundTurnBlock : (blocks[0].msgs[0].role === "user" ? 0 : -1);
+    const isBudgetHintBlock = (b: { msgs: ChatMessage[] }) =>
+      b.msgs.length === 1 && b.msgs[0].role === "user"
+      && b.msgs[0].content.startsWith(FEEDBACK_TAG) && b.msgs[0].content.includes("本轮已用 ");
+
+    let keptBlocks: typeof blocks;
+    if (turnBlockIdx >= 0) {
+      // 4a. 先整块淘汰旧轮（0 .. turnBlockIdx - 1），尽量完整保住当前轮
+      let curStart = 0;
+      while (!fits() && curStart < turnBlockIdx) {
+        rawTokens -= blocks[curStart].tokens;
+        curStart++;
+      }
+      if (fits()) {
+        keptBlocks = blocks.slice(curStart);
+      } else {
+        // 4b. 旧轮已全部移除仍超限：固定当前轮 user 锚点，先撤末尾临时步数提醒，再从当前轮最早执行块向后丢弃
+        let endIdx = blocks.length;
+        if (!fits() && endIdx - turnBlockIdx > 2 && isBudgetHintBlock(blocks[endIdx - 1])) {
+          rawTokens -= blocks[endIdx - 1].tokens;
+          endIdx--;
+        }
+        let dropIdx = turnBlockIdx + 1;
+        while (!fits() && dropIdx < endIdx - 1) {
+          rawTokens -= blocks[dropIdx].tokens;
+          dropIdx++;
+        }
+        keptBlocks = [blocks[turnBlockIdx], ...blocks.slice(dropIdx, endIdx)];
+      }
+    } else {
+      const keepHead = blocks[0].msgs[0].role === "user" ? 1 : 0;
+      let dropIdx = keepHead;
+      while (!fits() && dropIdx < blocks.length - 1) {
+        rawTokens -= blocks[dropIdx].tokens;
+        dropIdx++;
+      }
+      keptBlocks = [...blocks.slice(0, keepHead), ...blocks.slice(dropIdx)];
     }
-    const keptBlocks = [...blocks.slice(0, keepHead), ...blocks.slice(dropIdx)];
+
     const rebuilt: ChatMessage[] = [copy[0], ...keptBlocks.flatMap((b) => b.msgs)];
-    // 若仅剩锚点+最后一块仍略超，再将剩余 tool 正文与参数压到最小合法形式
+    // 若仅剩锚点+最后一块仍略超，再将剩余 tool 正文、参数、思考与普通正文压到最小合法形式
     if (!fits()) {
       for (let i = 1; i < rebuilt.length && Math.ceil(rawTokens * factor) > hardLimit; i++) {
         const before = estimateMessageTokens(rebuilt[i]);
         const m = rebuilt[i];
         if (m.role === "tool" && m.content.length > 80) m.content = clip(m.content, 80);
         else if (m.role === "assistant" && m.toolCalls?.length) {
+          if (m.reasoning && m.reasoning.length > 80) {
+            m.reasoning = clip(m.reasoning, 80);
+            m.raw = undefined;
+          }
           m.toolCalls = m.toolCalls.map((call) => (call.arguments.length > 80 ? { ...call, arguments: omitArgs(call.arguments, 0) } : call));
+          if (m.content.length > 200) m.content = clip(m.content, 200);
         } else if (m.content.length > 200) {
           m.content = clip(m.content, 200);
         }
@@ -543,13 +625,14 @@ function omitArgs(args: string, previewChars = 300) {
  *      按“协议块边界”切分，优先保留最近 KEEP_RECENT_STEPS 步（不够省时退到最近 1 步），
  *      上下文重建时由 buildContext 补回有界的用户锚点。
  */
-export function planCompact(messages: StoredMessage[], opts: { allowIntraTurn?: boolean } = {}) {
+export function planCompact(messages: StoredMessage[], opts: { allowIntraTurn?: boolean; skipKeepFrom?: ReadonlySet<string> } = {}) {
   const c = lastCompact(messages);
   const from = c ? c.keepIndex : 0;
   const oldAnchor = c && c.turnUserIndex < c.keepIndex ? estimateRequest([anchorUser(messages[c.turnUserIndex])]) : 0;
 
   const tryCut = (keepIndex: number) => {
     if (keepIndex <= from || keepIndex >= messages.length) return null;
+    if (opts.skipKeepFrom?.has(messages[keepIndex].id)) return null;
     if (!isCompactBoundary(messages[keepIndex])) return null;
     const turnUserIndex = isRealUser(messages[keepIndex]) ? keepIndex : findTurnUserIndex(messages, keepIndex);
     if (turnUserIndex < 0) return null;
@@ -633,7 +716,9 @@ export function planWorkingState(messages: StoredMessage[], inputId?: string) {
   if (steps.length <= 2) return null;
   const keepIndex = steps[steps.length - 2];
   const part = messages.slice(from, keepIndex).filter((m) => m.feedback?.kind !== "compact");
-  const tokens = estimateRequest(part);
+  // buildContext 会保留当前轮的 note 补充消息，且已卸载的大工具结果在请求里只占短指针，估算净省必须按同一口径避免误触无益压缩。
+  const compressible = part.filter((m) => m.feedback?.kind !== "note");
+  const tokens = estimateRequest(slim(compressible));
   if (tokens < MIN_COMPACT_TOKENS) return null;
   return {
     previous: saved?.message.content ?? "", part: [messages[start], ...part], inputId,
@@ -662,16 +747,36 @@ export async function summarize(
   let retryFeedback: { reply: string; reason: string } | undefined;
 
   for (let attempt = 1; attempt <= MAX_SUMMARY_ATTEMPTS; attempt++) {
+    let userContent = input;
+    let retryMsgs: ChatMessage[] = [];
+    if (retryFeedback) {
+      const retryInstruction = `上一次输出的摘要未通过校验：${retryFeedback.reason}。请严格按 JSON 格式修正后重新输出：所有 sourceId 必须取自上面对话，confirmed.quote 必须逐字摘自对应来源，progress.status 必须与 [工具凭据 status=…] 完全一致。`;
+      if (contextWindow) {
+        // 纠错重试把“失败回复 + 纠错指令”也算进窗口预算：先给回复分配不超过可用空间 1/4（封顶 4000 字），
+        // 必要时同步收紧对话正文，防止传入 contextWindow 时第 2 次重试请求超窗报 400。
+        const baseTokens = estimateTokens(prompt + prefix + retryInstruction) + maxOutputTokens + 64;
+        const retryRoom = contextWindow - baseTokens;
+        const maxReplyChars = retryRoom > 512 ? Math.min(4_000, Math.floor((retryRoom - 256) * 0.25)) : 0;
+        const replyClip = maxReplyChars > 0 ? retryFeedback.reply.slice(0, maxReplyChars) : "";
+        const transcriptBudget = Math.max(80, retryRoom - estimateTokens(replyClip) - 16);
+        if (estimateTokens(userContent) > transcriptBudget) {
+          userContent = prefix + transcript(plan.part, transcriptBudget);
+        }
+        retryMsgs = [
+          ...(replyClip ? [{ role: "assistant" as const, content: replyClip }] : []),
+          { role: "user" as const, content: retryInstruction },
+        ];
+      } else {
+        retryMsgs = [
+          ...(retryFeedback.reply ? [{ role: "assistant" as const, content: retryFeedback.reply.slice(0, 4_000) }] : []),
+          { role: "user" as const, content: retryInstruction },
+        ];
+      }
+    }
     const messages: ChatMessage[] = [
       { role: "system", content: prompt },
-      { role: "user", content: input },
-      ...(retryFeedback ? [
-        ...(retryFeedback.reply ? [{ role: "assistant" as const, content: retryFeedback.reply.slice(0, 4_000) }] : []),
-        {
-          role: "user" as const,
-          content: `上一次输出的摘要未通过校验：${retryFeedback.reason}。请严格按 JSON 格式修正后重新输出：所有 sourceId 必须取自上面对话，confirmed.quote 必须逐字摘自对应来源，progress.status 必须与 [工具凭据 status=…] 完全一致。`,
-        },
-      ] : []),
+      { role: "user", content: userContent },
+      ...retryMsgs,
     ];
     let text = "";
     let usage: Usage | undefined;
@@ -735,12 +840,17 @@ function transcript(part: StoredMessage[], budget = SUMMARY_INPUT_CHARS) {
       for (const c of m.toolCalls ?? []) lines.push(`[调用 ${c.name}] ${cut(c.arguments, 400)}`);
     } else if (m.role === "tool") {
       const evidence = m.toolResult ? `大型结果，原文可按此 ID 回读。关键字段：${cut(JSON.stringify(m.toolResult.fields), 600)}` : cut(m.content, 600);
-      lines.push(`[工具凭据 status=${toolStatus(m)} sourceId=${m.id}] ${evidence}`);
+      // withFileRecoveries 生成的恢复核验消息在 plan.sources 中被排除，不能向摘要模型标注可引用的 sourceId，避免引发必定校验失败的重试锁死。
+      if (m.id.startsWith("recovery:")) {
+        lines.push(`[恢复核验 status=${toolStatus(m)}（仅供背景参考，不可作为 sourceId 引用）] ${evidence}`);
+      } else {
+        lines.push(`[工具凭据 status=${toolStatus(m)} sourceId=${m.id}] ${evidence}`);
+      }
     }
   }
   const all = lines.join("\n");
   if (all.length <= SUMMARY_INPUT_CHARS && estimateTokens(all) <= budget) return all;
-  const chars = Math.min(SUMMARY_INPUT_CHARS, budget - 24);
+  const chars = Math.max(40, Math.min(SUMMARY_INPUT_CHARS, budget - 24));
   const head = Math.floor(chars / 3);
   return all.slice(0, head) + "\n…（中间省略）…\n" + all.slice(-(chars - head));
 }

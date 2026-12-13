@@ -42,12 +42,35 @@ function quoteMatchesSource(source: StoredMessage, quote: string) {
   return false;
 }
 
-/** 从模型回复中提取 JSON 对象正文：兼容纯 JSON、前置说明 + ```json 围栏以及单行围栏。 */
+/** 尝试解析候选 JSON 字符串是否合法，失败时返回 null。 */
+function isValidJson(candidate: string): boolean {
+  try {
+    JSON.parse(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 从模型回复中提取 JSON 对象正文：兼容纯 JSON、前置说明、```json 围栏以及 quote 内嵌代码块围栏。 */
 function extractJsonObject(text: string): string {
   const trimmed = text.trim();
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed;
-  const fenced = /```(?:json)?[ \t]*(?:\r?\n)?([\s\S]*?)```/i.exec(trimmed);
-  if (fenced) return fenced[1].trim();
+  const openFence = /```(?:json)?[ \t]*(?:\r?\n)?/i.exec(trimmed);
+  if (openFence) {
+    const bodyStart = openFence.index + openFence[0].length;
+    // 引语 quote 中可能包含 Markdown ``` 代码块，优先尝试截到最后一个闭合围栏，解析失败再回退首个闭合围栏。
+    const lastClose = trimmed.lastIndexOf("```");
+    if (lastClose > bodyStart) {
+      const greedy = trimmed.slice(bodyStart, lastClose).trim();
+      if (isValidJson(greedy)) return greedy;
+    }
+    const lazy = /```(?:json)?[ \t]*(?:\r?\n)?([\s\S]*?)```/i.exec(trimmed);
+    if (lazy) {
+      const candidate = lazy[1].trim();
+      if (isValidJson(candidate)) return candidate;
+    }
+  }
   const start = trimmed.indexOf("{");
   const end = trimmed.lastIndexOf("}");
   if (start >= 0 && end > start) return trimmed.slice(start, end + 1);

@@ -11,10 +11,13 @@ const {
   hardInputBudget,
   pairCalls,
   planCompact,
+  planWorkingState,
   summarize,
   withFileRecoveries,
 } = load("packages/context-engine/src/context.ts");
 const { validateSummary } = load("packages/context-engine/src/summary.ts");
+const { createConversationTrace } = load("packages/conversation-trace/src/recorder.ts");
+const { listTraceEntries, readTraceEntry, readTraceRecordView } = load("packages/conversation-trace/src/store.ts");
 const { deriveWorkingState } = load("packages/context-engine/src/working-state.ts");
 const { searchHistory, readHistoryExecution } = load("packages/storage/src/history.ts");
 const { describeToolResult, readToolResult } = load("packages/storage/src/tool-results.ts");
@@ -402,4 +405,245 @@ test("[暴力10] 超长会话性能压测（400 条消息下 buildContext + plan
   assert.ok(plan && plan.tokens > 2_000);
   assert.ok(calibratedRequestTokens(guarded, undefined, 1.2) <= 8_000, `400 条消息经 fitHardBudget 后仍超 8000: ${calibratedRequestTokens(guarded, undefined, 1.2)}`);
   assert.ok(elapsed < 500, `400 条消息上下文处理耗时过长: ${elapsed.toFixed(1)}ms`);
+});
+
+test("[回归#1] isPlanOnly 续跑不向模型发送末尾 assistant，且 toAnthropic 合并相邻 assistant 时剔除后置 thinking", async () => {
+  // 1A. runAgent 在第 0 步仅输出【规划】时，第 1 步发给 provider 的最后一条消息必须为 role=user，且不落库污染反馈历史
+  const s = store.createSession("u");
+  store.addMessage(s, { id: store.newId("m"), role: "user", content: "先做计划再回答", createdAt: 1 });
+  const requests = [];
+  const provider = {
+    id: "test-plan-only",
+    async *stream({ messages }) {
+      requests.push(messages);
+      yield { type: "text", delta: requests.length === 1 ? "【规划】\n1. 直接回答" : "正式交付" };
+      yield { type: "done", finishReason: "stop", usage: { inputTokens: 100, outputTokens: 20 } };
+    },
+  };
+  const emptyTools = { toolsFor: () => [], toolSpecs: () => [], deferredCatalog: () => "", findTool: () => undefined };
+  for await (const ev of runAgent({ session: s, provider, userId: "u", workspace: data, multiAgent: false, maxSteps: 3, tools: emptyTools })) {
+    assert.notEqual(ev.type, "error", ev.message);
+  }
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].at(-1)?.role, "user");
+  assert.equal(s.messages.some((m) => m.feedback && m.content.includes("规划已记录")), false);
+
+  // 1B. toAnthropic 合并相邻两个均含 thinking 块的 assistant 时，合并后绝不能在 text 之后残留 thinking
+  const anth = toAnthropic([
+    { role: "system", content: "sys" },
+    { role: "user", content: "hi" },
+    {
+      role: "assistant",
+      content: "第一段",
+      raw: { provider: "anthropic", content: [{ type: "thinking", thinking: "t1", signature: "s1" }, { type: "text", text: "第一段" }] },
+    },
+    {
+      role: "assistant",
+      content: "第二段",
+      raw: { provider: "anthropic", content: [{ type: "thinking", thinking: "t2", signature: "s2" }, { type: "text", text: "第二段" }] },
+    },
+  ]);
+  assert.equal(anth.messages.length, 2);
+  const blocks = anth.messages[1].content;
+  assert.deepEqual(blocks.map((b) => b.type), ["thinking", "text", "text"]);
+});
+
+test("[回归#2&#3] fitHardBudget 保留当前轮工具思考并优先锚定 U_curr，hard-guard 同步刷新轨迹 turnStart", async () => {
+  // 2A. 多轮历史：旧轮应被优先淘汰，当前轮锚点 U_curr 与末尾 toolCalls 助手的非空 reasoning 必须保留，budgetHint 让位给实质步
+  const multiTurn = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "OLD_TURN_USER " + "旧轮".repeat(600) },
+    { role: "assistant", content: "旧轮回复 " + "旧".repeat(400), reasoning: "旧思考".repeat(300) },
+    { role: "user", content: "CURR_TURN_USER 保留当前目标" },
+    { role: "assistant", content: "", reasoning: "当前轮推理".repeat(120), toolCalls: [{ id: "tc1", name: "read_file", arguments: "{}" }] },
+    { role: "tool", toolCallId: "tc1", content: "当前结果 " + "数据".repeat(500) },
+    { role: "user", content: `${FEEDBACK_TAG}本轮已用 4/6 步，还剩 2 步（含最后的回答）。` },
+  ];
+  const guarded = fitHardBudget(multiTurn, undefined, 700, 1, 3);
+  assertProtocolInvariants(guarded, "hard-curr-turn");
+  assert.equal(guarded.some((m) => m.content.includes("OLD_TURN_USER")), false);
+  assert.equal(guarded.some((m) => m.content.includes("CURR_TURN_USER")), true);
+  assert.equal(guarded.some((m) => m.content.includes("本轮已用 4/6 步")), false);
+  const currAssistant = guarded.find((m) => m.role === "assistant" && m.toolCalls?.length);
+  assert.ok(currAssistant && currAssistant.reasoning && currAssistant.reasoning.length > 0);
+
+  // 2B. runAgent 触发 hard-guard 后，对话轨迹 turnStart 应指向缩减后 guarded 中真实的当前轮 user
+  const s = store.createSession("u");
+  store.addMessage(s, { id: "old-u", role: "user", content: "很早的旧需求 " + "背景".repeat(800), createdAt: 1 });
+  store.addMessage(s, { id: "old-a", role: "assistant", content: "旧回答 " + "细节".repeat(800), createdAt: 2 });
+  const curr = { id: "curr-u", role: "user", content: "CURRENT_GOAL 只需要回答这题", createdAt: 3 };
+  store.addMessage(s, curr);
+  const trace = createConversationTrace({ sessionId: s.id, runId: "run-hg", inputId: curr.id, model: "m", effort: "default" });
+  let step = 0;
+  const noopTool = {
+    spec: { name: "noop_tool", description: "测试", parameters: { type: "object", properties: {} } },
+    parallelSafe: true,
+    run: async () => ({ content: "TOOL_BODY " + "长内容".repeat(700) }),
+  };
+  const provider = {
+    id: "test-hg-trace",
+    async *stream() {
+      step++;
+      if (step === 1) yield { type: "tool_call", call: { id: "hc1", name: "noop_tool", arguments: "{}" } };
+      else yield { type: "text", delta: "完成" };
+      yield { type: "done", finishReason: step === 1 ? "tool_calls" : "stop" };
+    },
+  };
+  for await (const ev of runAgent({
+    session: s, provider, userId: "u", workspace: data, multiAgent: false, contextWindow: 1_800, maxSteps: 3,
+    conversationTrace: trace, execution: { runId: "run-hg", inputId: curr.id },
+    tools: { toolsFor: () => [noopTool.spec], toolSpecs: () => [noopTool.spec], deferredCatalog: () => "", findTool: () => noopTool },
+  })) {
+    assert.notEqual(ev.type, "error", ev.message);
+  }
+  const entries = listTraceEntries(s.id, "u").filter((e) => e.meta.kind === "request" && e.meta.phase === "chat");
+  const lastEntry = readTraceEntry(s.id, "u", entries.at(-1).id, true);
+  assert.equal(lastEntry.request.agent.budgetMode, "hard-guard");
+  const view = readTraceRecordView(s.id, "u", entries.at(-1).id, true);
+  assert.ok(view.request.messages[0]?.content.includes("CURRENT_GOAL"));
+});
+
+test("[回归#8&#9&#10&#11] 摘要传窗重算重试预算、未缩小体积跳过回退、工作态减重估算与恢复消息去 sourceId", async () => {
+  // #8: summarize 传入 contextWindow=2600 且首次失败触发纠错重试时，第 2 次请求+maxOutputTokens 不超窗
+  const srcUser = { id: "u-sum", role: "user", content: "核对清单 " + "细节材料".repeat(400), createdAt: 1 };
+  const fakePlan = { previous: "", part: [srcUser], sources: new Map([[srcUser.id, srcUser]]), keepFrom: "u-keep", tokens: 3_000 };
+  const sumRequests = [];
+  const retryingProvider = {
+    id: "sum-budget",
+    async *stream(req) {
+      sumRequests.push(req);
+      if (sumRequests.length === 1) {
+        yield { type: "text", delta: "错误格式".repeat(600) };
+      } else {
+        yield { type: "text", delta: JSON.stringify({ goal: "核对清单", constraints: [], confirmed: [{ sourceId: srcUser.id, quote: "核对清单" }], progress: [], pending: [] }) };
+      }
+      yield { type: "done", finishReason: "stop" };
+    },
+  };
+  await summarize(retryingProvider, fakePlan, undefined, 2_600);
+  assert.equal(sumRequests.length, 2);
+  assert.ok(estimateRequest(sumRequests[1].messages) + sumRequests[1].maxOutputTokens <= 2_600);
+
+  // #9: planCompact skipKeepFrom 回退 + runAgent 遇规则1 tokensAfter>=before 自动回退规则2
+  const compactMsgs = [
+    { id: "u1", role: "user", content: "第一轮超长说明 " + "甲".repeat(2_200), createdAt: 1 },
+    { id: "a1", role: "assistant", content: "第一轮回复", createdAt: 2 },
+    { id: "u2", role: "user", content: "第二轮补充 " + "乙".repeat(2_200), createdAt: 3 },
+    { id: "a2", role: "assistant", content: "第二轮回复", createdAt: 4 },
+    { id: "u3", role: "user", content: "第三轮短问", createdAt: 5 },
+    { id: "a3", role: "assistant", content: "第三轮回复", createdAt: 6 },
+    { id: "u4", role: "user", content: "第四轮继续", createdAt: 7 },
+  ];
+  const rule1 = planCompact(compactMsgs);
+  assert.equal(rule1.keepFrom, "u3");
+  const rule2 = planCompact(compactMsgs, { skipKeepFrom: new Set(["u3"]) });
+  assert.equal(rule2.keepFrom, "u4");
+
+  const s = store.createSession("u");
+  for (const m of [
+    { id: "cu1", role: "user", content: "SHORT_U1 " + "数据甲".repeat(750), createdAt: 1 },
+    { id: "ca1", role: "assistant", content: "答1", createdAt: 2 },
+    { id: "cu2", role: "user", content: "LONG_U2 " + "数据乙".repeat(850), createdAt: 3 },
+    { id: "ca2", role: "assistant", content: "答2", createdAt: 4 },
+    { id: "cu3", role: "user", content: "CU3 " + "丙".repeat(400), createdAt: 5 },
+    { id: "ca3", role: "assistant", content: "答3", createdAt: 6 },
+    { id: "cu4", role: "user", content: "当前轮", createdAt: 7 },
+  ]) store.addMessage(s, m);
+  const keepSeen = [];
+  const fallbackProvider = {
+    id: "test-rule2-fallback",
+    async *stream({ messages }) {
+      if (messages[0].content.startsWith(COMPACT_TAG)) {
+        const userText = messages[1].content;
+        const isRule1Only = !userText.includes("CU3");
+        keepSeen.push(isRule1Only ? "rule1" : "rule2");
+        if (isRule1Only) {
+          // 故意返回大于 rule1 体积的摘要，使 tokensAfter >= before
+          yield { type: "text", delta: JSON.stringify({
+            goal: "SHORT_U1", constraints: Array.from({ length: 12 }, (_, i) => `c${i}` + "超长展开".repeat(120)),
+            confirmed: [{ sourceId: "cu1", quote: "SHORT_U1" }], progress: [], pending: [],
+          }) };
+        } else {
+          yield { type: "text", delta: JSON.stringify({ goal: "总结前三轮", constraints: [], confirmed: [{ sourceId: "cu2", quote: "LONG_U2" }], progress: [], pending: [] }) };
+        }
+        yield { type: "done", finishReason: "stop" };
+        return;
+      }
+      yield { type: "text", delta: "已完成" };
+      yield { type: "done", finishReason: "stop" };
+    },
+  };
+  const emptyTools = { toolsFor: () => [], toolSpecs: () => [], deferredCatalog: () => "", findTool: () => undefined };
+  for await (const ev of runAgent({ session: s, provider: fallbackProvider, userId: "u", workspace: data, multiAgent: false, contextWindow: 4_000, maxSteps: 2, tools: emptyTools })) {
+    assert.notEqual(ev.type, "error", ev.message);
+  }
+  assert.deepEqual(keepSeen, ["rule1", "rule2"]);
+  const savedCompact = store.getSession(s.id, "u").messages.find((m) => m.feedback?.kind === "compact");
+  assert.equal(savedCompact?.compact?.keepFrom, "cu4");
+
+  // #10: planWorkingState 过滤 note 且按 toolResult 瘦身口径计算净省
+  const wsMsgs = [
+    { id: "wu1", role: "user", content: "开始任务", createdAt: 1 },
+    { id: "wa1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "wc1", name: "read_file", arguments: '{"path":"big.txt"}' }] },
+    { id: "wr1", role: "tool", toolCallId: "wc1", status: "ok", content: "x".repeat(12_000), toolResult: { name: "read_file", fields: { path: "big.txt", chars: 12_000 } }, createdAt: 3 },
+    { id: "wn1", role: "user", content: `${NOTE_TAG}${"保留补充".repeat(600)}`, feedback: { kind: "note", summary: "补充" }, createdAt: 4 },
+    { id: "wa2", role: "assistant", content: "第2步", createdAt: 5 },
+    { id: "wa3", role: "assistant", content: "第3步", createdAt: 6 },
+  ];
+  assert.equal(planWorkingState(wsMsgs, "wu1"), null);
+
+  // #11: transcript 渲染 recovery:* 不输出 sourceId=recovery:...
+  const recMsgs = withFileRecoveries([
+    { id: "ru1", role: "user", content: "改文件", createdAt: 1 },
+    { id: "ra1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "rc1", name: "write_file", arguments: '{"path":"a.txt"}' }] },
+  ], [{ assistantId: "ra1", callId: "rc1", inputId: "ru1", path: "a.txt", verification: "matches-expected", checkedAt: 3 }]);
+  let seenTranscript = "";
+  await summarize({
+    id: "check-rec",
+    async *stream({ messages }) {
+      seenTranscript = messages[1].content;
+      yield { type: "text", delta: JSON.stringify({ goal: "改文件", constraints: [], confirmed: [{ sourceId: "ru1", quote: "改文件" }], progress: [], pending: [] }) };
+      yield { type: "done", finishReason: "stop" };
+    },
+  }, { previous: "", part: recMsgs, sources: new Map([["ru1", recMsgs[0]]]), keepFrom: "none", tokens: 3_000 });
+  assert.ok(seenTranscript.includes("[恢复核验"));
+  assert.equal(seenTranscript.includes("sourceId=recovery:"), false);
+});
+
+test("[回归#14&#16] validateSummary 与工具字段提取容忍内嵌围栏，且独立 /任务要求 回复不覆盖上一轮检索摘要", () => {
+  // #14A: quote 内含 Markdown ``` 代码块时，extractJsonObject 不应截断提前闭合
+  const src = { id: "m-code", role: "user", content: "示例：\n```js\nconst a = 1;\n```\n结束", createdAt: 1 };
+  const replyWithInnerFence = "说明：\n```json\n" + JSON.stringify({
+    goal: "测试内嵌围栏",
+    constraints: [],
+    confirmed: [{ sourceId: "m-code", quote: "```js\nconst a = 1;\n```" }],
+    progress: [],
+    pending: [],
+  }) + "\n```";
+  const validated = JSON.parse(validateSummary(replyWithInnerFence, new Map([["m-code", src]])));
+  assert.equal(validated.goal, "测试内嵌围栏");
+
+  // #14B: recover_subagent_tasks 含内嵌 ``` 时仍提取 branchCount / branches 且 delegationPreview 正常
+  const bigRecover = "核验如下：\n```json\n" + JSON.stringify({
+    results: [{ taskId: "t1", name: "分支甲", status: "partial", summary: "片段：\n```\ncode()\n```\n" + "填充".repeat(1_800), facts: [], missingFactKeys: ["k1"] }],
+  }) + "\n```";
+  const described = describeToolResult("recover_subagent_tasks", bigRecover);
+  assert.equal(described.fields.branchCount, 1);
+  assert.equal(described.fields.branches.length, 1);
+  assert.match(described.preview, /分工/);
+
+  // #16: 独立 /任务要求 系统确认回复不覆盖上一轮 summary；运行中 note 携带 taskRequirements 后真实回答正常更新 summary
+  const s = store.createSession("u");
+  const t1 = { id: store.newId("m"), role: "user", content: "核对华东库存", createdAt: 1 };
+  store.addMessage(s, t1);
+  store.addMessage(s, { id: store.newId("m"), role: "assistant", content: "华东库存 100 件", createdAt: 2 });
+  store.addMessage(s, { id: store.newId("m"), role: "user", content: "/任务要求 只看华东", createdAt: 3 });
+  store.addMessage(s, { id: store.newId("m"), role: "assistant", content: "已更新本次任务要求。", createdAt: 4 });
+  const seg1 = db().prepare("SELECT summary FROM history_segments WHERE input_id = ?").get(t1.id);
+  assert.equal(seg1.summary, "华东库存 100 件");
+
+  store.addMessage(s, { id: store.newId("m"), role: "user", content: `${NOTE_TAG}/任务要求 只看上海`, feedback: { kind: "note", summary: "补充要求" }, taskRequirements: "只看上海", createdAt: 5 });
+  store.addMessage(s, { id: store.newId("m"), role: "assistant", content: "上海库存 50 件", createdAt: 6 });
+  const seg2 = db().prepare("SELECT summary FROM history_segments WHERE input_id = ?").get(t1.id);
+  assert.equal(seg2.summary, "上海库存 50 件");
 });

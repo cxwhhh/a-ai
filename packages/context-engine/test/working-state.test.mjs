@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { data, load, runAgent, store } from "../../../tests/fixtures/agent-runtime.mjs";
 
 const { buildContext } = load("packages/context-engine/src/context.ts");
-const { deriveWorkingState, formatWorkingState } = load("packages/context-engine/src/working-state.ts");
+const { deriveWorkingState, formatWorkingState, workingStatePrompt } = load("packages/context-engine/src/working-state.ts");
+const { NOTE_TAG } = load("packages/protocol/src/lib/message-tags.ts");
 const { createConversationTrace } = load("packages/conversation-trace/src/recorder.ts");
 const { listTraceEntries, readTraceEntry } = load("packages/conversation-trace/src/store.ts");
 const { searchSavedHistory, readSavedHistoryExecution } = load("packages/tools/src/history.ts");
@@ -167,4 +168,73 @@ test("同轮内历史召回卡片数量锁定保护前缀缓存，且对话轨�
   // 第 1 步上报了真实 usage，第 2 步记录了校准系数且系统提示词未变
   assert.ok(secondDetail.request.agent.inputScale >= 1);
   assert.equal(secondDetail.context.previous.systemChanged, false);
+});
+
+test("[回归#13] 只读命令不标 verified、同名 basename 不串文件，且轮内新约束后重跑可解除过时状态", () => {
+  // 1. cat/git diff/ls 不算验证；同名 src/utils.py 与 tests/utils.py 运行前者不误标后者；唯一 basename 不匹配 other/only.py
+  const history = [
+    { id: "u1", role: "user", content: "改三个脚本", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [
+      { id: "w1", name: "write_file", arguments: JSON.stringify({ path: "scripts/calc.py", content: "print(1)" }) },
+      { id: "w2", name: "write_file", arguments: JSON.stringify({ path: "src/utils.py", content: "x=1" }) },
+      { id: "w3", name: "write_file", arguments: JSON.stringify({ path: "tests/utils.py", content: "import src" }) },
+      { id: "w4", name: "write_file", arguments: JSON.stringify({ path: "src/only.py", content: "y=1" }) },
+      { id: "cmd1", name: "run_command", arguments: JSON.stringify({ command: "cat scripts/calc.py && git diff scripts/calc.py && ls scripts/calc.py" }) },
+      { id: "cmd2", name: "run_command", arguments: JSON.stringify({ command: "python src/utils.py" }) },
+      { id: "cmd3", name: "run_command", arguments: JSON.stringify({ command: "python other/only.py" }) },
+    ] },
+    { id: "r1", role: "tool", toolCallId: "w1", status: "ok", content: "ok", createdAt: 3 },
+    { id: "r2", role: "tool", toolCallId: "w2", status: "ok", content: "ok", createdAt: 4 },
+    { id: "r3", role: "tool", toolCallId: "w3", status: "ok", content: "ok", createdAt: 5 },
+    { id: "r4", role: "tool", toolCallId: "w4", status: "ok", content: "ok", createdAt: 6 },
+    { id: "r5", role: "tool", toolCallId: "cmd1", status: "ok", content: '{"exitCode":0}', createdAt: 7 },
+    { id: "r6", role: "tool", toolCallId: "cmd2", status: "ok", content: '{"exitCode":0}', createdAt: 8 },
+    { id: "r7", role: "tool", toolCallId: "cmd3", status: "ok", content: '{"exitCode":0}', createdAt: 9 },
+  ];
+  const st = deriveWorkingState(history);
+  assert.equal(st.files.find((f) => f.path === "scripts/calc.py").verified, false);
+  assert.equal(st.files.find((f) => f.path === "src/utils.py").verified, true);
+  assert.equal(st.files.find((f) => f.path === "tests/utils.py").verified, false);
+  assert.equal(st.files.find((f) => f.path === "src/only.py").verified, false);
+
+  // 2. constraintTail 内先收到 note 导致过时，随后模型在同一轮内重交 todo_write 与验证命令后解除过时；无约束变更时前缀保持字节一致
+  const prefix = [
+    { id: "pu1", role: "user", content: "写脚本并测试", createdAt: 1 },
+    { id: "pa1", role: "assistant", content: "", createdAt: 2, toolCalls: [
+      { id: "tp1", name: "todo_write", arguments: "{}" },
+      { id: "tw1", name: "write_file", arguments: JSON.stringify({ path: "scripts/calc.py", content: "print(2)" }) },
+      { id: "tr1", name: "run_command", arguments: JSON.stringify({ command: "python scripts/calc.py" }) },
+    ] },
+    { id: "pr1", role: "tool", toolCallId: "tp1", status: "ok", content: JSON.stringify({ todos: [{ content: "核对", status: "in_progress" }] }), createdAt: 3 },
+    { id: "pr2", role: "tool", toolCallId: "tw1", status: "ok", content: "ok", createdAt: 4 },
+    { id: "pr3", role: "tool", toolCallId: "tr1", status: "ok", content: '{"exitCode":0}', createdAt: 5 },
+  ];
+  const tailNoConstraint = [
+    { id: "pu2", role: "user", content: "继续", createdAt: 6 },
+    { id: "pa2", role: "assistant", content: "", createdAt: 7, toolCalls: [{ id: "tw2", name: "write_file", arguments: JSON.stringify({ path: "scripts/calc.py", content: "print(3)" }) }] },
+    { id: "pr4", role: "tool", toolCallId: "tw2", status: "ok", content: "ok", createdAt: 8 },
+  ];
+  assert.equal(
+    workingStatePrompt([...prefix, ...tailNoConstraint], prefix.length),
+    workingStatePrompt([...prefix, tailNoConstraint[0]], prefix.length),
+  );
+
+  const noteMsg = { id: "pn1", role: "user", content: `${NOTE_TAG}改成三位小数`, feedback: { kind: "note", summary: "改成三位小数" }, createdAt: 9 };
+  const stalePrompt = workingStatePrompt([...prefix, tailNoConstraint[0], noteMsg], prefix.length);
+  assert.match(stalePrompt, /已过时/);
+  assert.match(stalePrompt, /验证已过时/);
+
+  const refreshedPrompt = workingStatePrompt([
+    ...prefix,
+    tailNoConstraint[0],
+    noteMsg,
+    { id: "pa3", role: "assistant", content: "", createdAt: 10, toolCalls: [
+      { id: "tp2", name: "todo_write", arguments: "{}" },
+      { id: "tr2", name: "run_command", arguments: JSON.stringify({ command: "python scripts/calc.py" }) },
+    ] },
+    { id: "pr5", role: "tool", toolCallId: "tp2", status: "ok", content: JSON.stringify({ todos: [{ content: "按三位小数复验", status: "in_progress" }] }), createdAt: 11 },
+    { id: "pr6", role: "tool", toolCallId: "tr2", status: "ok", content: '{"exitCode":0}', createdAt: 12 },
+  ], prefix.length);
+  assert.doesNotMatch(refreshedPrompt, /已过时：生成于最新约束之前/);
+  assert.match(refreshedPrompt, /scripts\/calc\.py\(写·已验证\)/);
 });

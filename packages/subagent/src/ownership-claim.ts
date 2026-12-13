@@ -130,10 +130,12 @@ export function settleInterrupted(owner: TaskOwner) {
   }
 }
 
-/** 旧记录没有执行模式，存在写调用时仍按可能已写入处理。 */
+/** 旧记录没有执行模式或带有微调路径时按微调处理；首次运行的执行分支（implementation）不因调过 edit_file 而误判为单文件微调。 */
 export function isFileRevision(task: TaskRecord) {
-  return task.assignment?.mode === "revision" || (!task.assignment?.mode &&
-    !!task.messages?.some(({ toolCalls }) => toolCalls?.some(({ name }) => name === "edit_file")));
+  if (task.assignment?.mode) return task.assignment.mode === "revision";
+  if (task.assignment?.revisionPath) return true;
+  if (task.role === "implementation" || task.contract.writePaths?.length) return false;
+  return !!task.messages?.some(({ toolCalls }) => toolCalls?.some(({ name }) => name === "edit_file"));
 }
 
 /** 同一线程的后续聊天可改变目标，上游引用只跟随原契约的重试。 */
@@ -161,9 +163,12 @@ export function listRecoverableDelegations(owner: TaskOwner, inputId: string) {
   const candidates = [...previous, ...[...originalInputs].flatMap((id) => rows.all(owner.sessionId, owner.userId, id).map(read))];
   const originals = new Map(candidates.filter(({ assignment }) => !assignment?.recoveryInputId).map((task) => [task.id, task]));
   const chatState = db().prepare(`SELECT chat_active FROM subagent_tasks t WHERE ${owned} AND id=?`);
+  const branchedStmt = db().prepare(`SELECT 1 FROM subagent_tasks t WHERE ${owned} AND retry_of=? LIMIT 1`);
   return [...originals.values()].map((task) => {
     const latest = latestTaskRetry(owner, task);
-    return { task, latest, paused: chatState.get(owner.sessionId, owner.userId, latest.id)?.chat_active === 0 };
+    // 若 latest.id 已被后续 followup/revision 占用 retry_of，说明该分支已进入子线程续聊，不能再用 retry:<latest.id> 覆盖或触发批量 409。
+    const branched = Boolean(branchedStmt.get(owner.sessionId, owner.userId, latest.id));
+    return { task, latest, paused: chatState.get(owner.sessionId, owner.userId, latest.id)?.chat_active === 0, branched };
   });
 }
 
@@ -272,14 +277,14 @@ export function getSubagentTask(owner: TaskOwner, id: string) {
 }
 
 export function getInterruptedWrite(owner: TaskOwner, id: string) {
-  const row = db().prepare(`SELECT snapshot FROM subagent_tasks t WHERE ${owned} AND id=? AND status IN ('interrupted','cancelled','timed-out')`)
+  const row = db().prepare(`SELECT snapshot FROM subagent_tasks t WHERE ${owned} AND id=? AND status IN ('interrupted','cancelled','timed-out','failed','partial','blocked')`)
     .get(owner.sessionId, owner.userId, id);
   return row ? (JSON.parse(String(row.snapshot)) as Checkpoint).fileWrite : undefined;
 }
 
 /** 读取未正常完成子任务保存的全部写入检查点；旧记录仅有单文件 fileWrite 时自动兼容。 */
 export function getInterruptedWrites(owner: TaskOwner, id: string): TaskFileWrite[] {
-  const row = db().prepare(`SELECT snapshot FROM subagent_tasks t WHERE ${owned} AND id=? AND status IN ('interrupted','cancelled','timed-out','failed','partial')`)
+  const row = db().prepare(`SELECT snapshot FROM subagent_tasks t WHERE ${owned} AND id=? AND status IN ('interrupted','cancelled','timed-out','failed','partial','blocked')`)
     .get(owner.sessionId, owner.userId, id);
   if (!row) return [];
   const snapshot = JSON.parse(String(row.snapshot)) as Checkpoint;

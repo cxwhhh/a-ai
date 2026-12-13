@@ -1,5 +1,5 @@
 import path from "node:path";
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import type { ToolSpec } from "../../llm/src/types";
 import type { ToolRegistry } from "../../tool-runtime/src/types";
 import { findTool, toolSpecs } from "../../tool-runtime/src/index";
@@ -13,12 +13,22 @@ export const FILE_TOOLS = new Set(["read_file", "read_document", "grep", "glob",
 // 单 path 的工具可在执行入口预检。多输入和多操作工具需在实现里按读路径检查。
 const FILE_READ_TOOLS = new Set([...FILE_TOOLS, "query_data", "archive", "file_op"]);
 const WEB_TOOLS = new Set(["web_search", "web_fetch", "download_file", "http_request"]);
+const RESERVED_WRITE_NAMES = new Set(["..", ".git", ".runs", ".task-home", ".npmrc", ".pypirc", ".git-credentials"]);
 
-/** 微调只接收现有 UTF-8 文本，避免文本替换损坏二进制或把读取扩大到授权外部目录。 */
+/** 微调只接收现有 UTF-8 文本，避免文本替换损坏二进制、通过符号链接越权或误改系统保留目录/凭据文件。 */
 export function resolveRevisionFile(workspace: string, requested: string) {
-  const file = resolvePath(workspace, requested, "write");
-  if (!file.inWorkspace || isSensitivePath(file.full)) throw new Error("只能微调当前对话内的普通文本文件");
-  const stat = statSync(file.full);
+  const spelling = requested.replace(/\\/g, "/");
+  const normalized = spelling === "/workspace" || spelling.startsWith("/workspace/") ? "." + spelling.slice("/workspace".length) : spelling;
+  const file = resolvePath(workspace, spelling, "write");
+  const segments = [...spelling.split("/"), ...file.shown.split("/")];
+  if (!file.inWorkspace || file.shown === "."
+      || (!path.isAbsolute(normalized) && path.posix.normalize(normalized) !== file.shown)
+      || segments.some((name) => RESERVED_WRITE_NAMES.has(name.toLowerCase()))
+      || isSensitivePath(file.full)) {
+    throw new Error("只能微调当前对话内的普通文本文件");
+  }
+  const lexical = path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(workspace, normalized);
+  const stat = lstatSync(lexical);
   if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error("仅支持不超过 1 MB 的文本文件微调");
   const bytes = readFileSync(file.full);
   if (bytes.includes(0) || !Buffer.from(bytes.toString("utf8")).equals(bytes)) throw new Error("仅支持 UTF-8 文本文件微调");
@@ -31,7 +41,7 @@ function resolveWriteTarget(workspace: string, requested: string) {
   const parts = spelling.split("/");
   const file = resolvePath(workspace, spelling, "write");
   if (!file.inWorkspace || file.shown === "." || path.posix.normalize(spelling) !== file.shown ||
-      parts.some((name) => ["..", ".git", ".runs", ".task-home", ".npmrc", ".pypirc", ".git-credentials"].includes(name.toLowerCase())) ||
+      parts.some((name) => RESERVED_WRITE_NAMES.has(name.toLowerCase())) ||
       /[*?<>|:\x00-\x1f]/.test(spelling) || isSensitivePath(file.full)) {
     throw new Error("只能写入当前工作区内明确指定的普通文件");
   }

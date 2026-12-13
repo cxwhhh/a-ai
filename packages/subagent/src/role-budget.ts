@@ -50,10 +50,10 @@ export interface BudgetLimits {
 
 export function budgetLimits(role: SubagentRole, input: Partial<BudgetLimits>, contextWindow: number): BudgetLimits {
   const definition = ROLES[role];
-  // 执行角色可能经历多轮“读取 → 修改 → 跑测试 → 修复”，默认累计额度按双倍窗口给足余量，避免长任务提前卡死。
+  // 执行角色可能经历多轮“读取 → 修改 → 跑测试 → 修复”，默认累计额度按双倍窗口给足余量，但所有角色默认额度都受 MAX_TASK_TOKENS 封顶。
   const defaultTokens = role === "implementation"
     ? Math.min(MAX_TASK_TOKENS, Math.max(DEFAULT_TASK_TOKENS, contextWindow * 2))
-    : Math.max(DEFAULT_TASK_TOKENS, contextWindow);
+    : Math.min(MAX_TASK_TOKENS, Math.max(DEFAULT_TASK_TOKENS, contextWindow));
   return {
     steps: Math.min(input.steps ?? definition.steps, definition.steps),
     // 显式预算可以缩小额度，也允许在上限内按任务规模扩大，避免 128k 窗口省略能拿 128k、手写却被旧上限拒绝。

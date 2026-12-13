@@ -26,7 +26,7 @@ function requestFailure(error: unknown) {
 
 /** 详情查询按当前字节核验最近一次写入，不提交修改或改变中断终态。 */
 async function verifyRevision(owner: TaskOwner, task: TaskRecord, signal: AbortSignal): Promise<TaskRecord["revisionVerification"]> {
-  if (!["interrupted", "cancelled", "timed-out"].includes(task.status) || !isFileRevision(task)) return;
+  if (!["interrupted", "cancelled", "timed-out", "failed", "partial", "blocked"].includes(task.status) || !isFileRevision(task)) return;
   const write = getInterruptedWrite(owner, task.id);
   if (!write) return { path: task.assignment?.revisionPath, status: task.assignment?.mode === "revision" ? "not-started" : "unknown" };
   const path = write.path;
@@ -37,7 +37,10 @@ async function verifyRevision(owner: TaskOwner, task: TaskRecord, signal: AbortS
     if (!file.inWorkspace || file.shown !== path) return { path, status: "unreadable" };
     const hash = await readFileHash(file.full, signal);
     return { path, status: hash === write.expectedHash ? "matches-expected" : hash === write.beforeHash ? "matches-before" : "changed" };
-  } catch { return { path, status: "unreadable" }; }
+  } catch (error) {
+    if (signal.aborted || (error instanceof Error && error.name === "AbortError")) throw error;
+    return { path, status: "unreadable" };
+  }
 }
 
 /** 核验多文件执行分支记录的写入检查点，返回逐文件状态供详情展示与受控恢复使用。 */

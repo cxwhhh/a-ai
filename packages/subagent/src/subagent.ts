@@ -67,8 +67,8 @@ const CHILD_COMPACT_TIMEOUT_MS = 15_000;
 const LEGACY_FINGERPRINT_TIMEOUT_MS = 120_000;
 const RETRYABLE = new Set(["partial", "blocked", "failed", "timed-out", "cancelled", "interrupted"]);
 const mayHaveWritten = (task: TaskRecord) => isFileRevision(task) || !!task.writeAttempts?.length;
-const recoverable = (task: TaskRecord, paused: boolean, verifications?: readonly FileWriteVerification[]) =>
-  RETRYABLE.has(task.status) && !paused && (!mayHaveWritten(task) || (!isFileRevision(task) && !!verifications && canSafelyRecoverWrites(verifications)));
+const recoverable = (task: TaskRecord, paused: boolean, verifications?: readonly FileWriteVerification[], branched = false) =>
+  RETRYABLE.has(task.status) && !paused && !branched && (!mayHaveWritten(task) || (!isFileRevision(task) && !!verifications && canSafelyRecoverWrites(verifications)));
 const pathKey = (filePath: string) => {
   // 规范化冗余斜杠与 a/../b 相对段，防止主对话与子任务用不同拼写穿透并发写锁。
   const normalized = nodePath.posix.normalize(filePath.replace(/\\/g, "/")).replace(/^\.\//, "");
@@ -161,6 +161,8 @@ export class SubagentOrchestrator {
         verified.set(latest.id, await verifyTaskWrites(ctx.workspace, latest, getInterruptedWrites(ctx, latest.id), ctx.signal));
       }
     }
+    ctx.signal?.throwIfAborted();
+    parent.assertOpen();
     const plan = tx(() => {
       const entries = new Map<string, { record: TaskRecord; prepared?: ReturnType<SubagentOrchestrator["prepare"]>; upstream: string[] }>();
       const visit = (id: string) => {
@@ -173,7 +175,7 @@ export class SubagentOrchestrator {
           return;
         }
         const verifications = verified.get(latest.id);
-        if (!recoverable(latest, entry.paused, verifications)) {
+        if (!recoverable(latest, entry.paused, verifications, entry.branched)) {
           const unsafe = verifications?.filter(({ status }) => status === "changed" || status === "unreadable").map(({ path }) => path);
           const detail = unsafe?.length
             ? `子任务「${subagentName(latest.contract)}」的文件 ${unsafe.join("、")} 已被外部修改或不可读，请先核对实际内容`
@@ -297,10 +299,15 @@ export class SubagentOrchestrator {
       ? { ...saved, budget: { ...saved.budget, timeoutMs: MIN_TASK_TIMEOUT_MS } } : saved;
     const revisionFile = followup?.file && prior ? referencedRevisionFile(ctx.workspace, followup.file, prior) : undefined;
     const readOnlyFollowup = Boolean(followup && !revisionFile && retryContract?.role === "implementation");
+    // 仅指定 writePaths（未填 paths/contextFiles）的 implementation 任务续聊时，把原 writePaths 与已写路径带入只读 paths，避免能力范围为空而报 403。
+    const followupReadPaths = readOnlyFollowup
+      ? [...new Set([...(retryContract?.paths ?? []), ...(retryContract?.writePaths ?? []), ...(prior?.result?.writtenPaths ?? [])])].slice(0, 12)
+      : undefined;
     const contract = parseTaskContract(followup && retryContract ? {
       task: followup.message, name: subagentName(retryContract),
       role: retryContract.role, budget: retryContract.budget,
-      paths: revisionFile && retryContract.role === "implementation" ? [revisionFile.shown] : retryContract.paths,
+      paths: revisionFile && retryContract.role === "implementation" ? [revisionFile.shown]
+        : readOnlyFollowup && followupReadPaths?.length ? followupReadPaths : retryContract.paths,
       // 普通子线程续聊（非微调）必须收敛为只读工具：原契约显式列出 tools 时过滤执行工具；省略 tools 时由 capabilityScope(readOnlyFollowup) 过滤。
       tools: readOnlyFollowup
         ? retryContract.tools?.filter((name) => !EXECUTION_TOOLS.has(name))
@@ -553,6 +560,16 @@ export class SubagentOrchestrator {
     let answeredGuidance = 0;
     let candidate: string | undefined;
     const fileWrites = new Map<string, TaskFileWrite>();
+    if (!followup && prior && verifiedWrites?.length) {
+      // 多跳恢复继承前序已确认落盘（matches-expected）的写入检查点，确保后续再次中断时仍保有完整校验基线与已写路径。
+      const priorWrites = new Map(getInterruptedWrites(ctx, prior.id).map((item) => [item.path, item]));
+      for (const item of verifiedWrites) {
+        if (item.status === "matches-expected") {
+          const priorWrite = priorWrites.get(item.path);
+          if (priorWrite) fileWrites.set(item.path, priorWrite);
+        }
+      }
+    }
     const writtenPaths = new Set<string>(verifiedWrites?.filter(({ status }) => status === "matches-expected").map(({ path }) => path) ?? []);
     const verification: TaskVerification[] = [];
     let changes = 0;
@@ -697,7 +714,8 @@ export class SubagentOrchestrator {
         if (!last && step < limits.steps && compactedSteps < 3 && budget.inputRoom >= 2_048) {
           const compactCeiling = Math.floor(Math.min(window, budget.inputRoom) * 0.72);
           if (estimateRequest(messages, tools) > compactCeiling) {
-            const compacted = await compactChildHistory(step, tools);
+            const compacted = await compactChildHistory(step, tools, reserveForFinal);
+            signal.throwIfAborted();
             if (compacted) compactedSteps++;
           }
         }
@@ -725,10 +743,15 @@ export class SubagentOrchestrator {
         if (last || (reserveForFinal && !attempt?.reserved)) {
           last = true;
           tools = undefined;
-          ready.push({ role: "user", content: "现在交付已有结果。用简短 JSON 逐项引用已读到的证据原文，每条结论只写必要字段，无法证实的项如实说明。" });
+          ready.push({
+            role: "user",
+            content: structured
+              ? "现在交付已有结果。用简短 JSON 逐项引用已读到的证据原文，每条结论只写必要字段，无法证实的项如实说明。"
+              : "现在直接交付最终结果。简洁总结已完成的工作、实际改动、验证结果与未解决的问题，不要再调用工具。",
+          });
           attempt = prepare(0, structured ? 8_192 : isImplementation ? 4_096 : 2_048);
         }
-        if (!attempt?.reserved && !reserveForFinal) {
+        if (!attempt?.reserved && (last || !reserveForFinal)) {
           const prepared = fit(Math.min(window - 128, budget.inputRoom));
           attempt = { prepared, reserved: prepared.tokens <= window - 128 ? budget.reserve(prepared.tokens) : null };
         }
@@ -856,8 +879,11 @@ export class SubagentOrchestrator {
             blocker = { code: "budget", detail: "工具额度已用完，模型没有按要求收尾" };
             return evidence.length || summary ? "partial" : "blocked";
           }
+          if (!text.trim()) {
+            blocker = { code: "model", detail: "模型未返回有效文本内容" };
+            return evidence.length || summary || writtenPaths.size ? "partial" : "failed";
+          }
           summary = text;
-          if (!text.trim()) return "failed";
           const assessment = assess(text);
           const reply = receivedGuidance && structured ? readSubagentReply(text) : "";
           assistant.content = [reply, assessment.summary].filter(Boolean).join("\n\n");
@@ -912,7 +938,8 @@ export class SubagentOrchestrator {
             }
             if (decision?.action === "accept") return "completed";
             if (decision?.action === "revise" && progress.steps < limits.steps && !budget.exhausted()) {
-              firstCandidate = text;
+              closing = false;
+              firstCandidate ??= text;
               messages.push({ role: "assistant", content: text, raw }, {
                 role: "user", content: `收尾复核要求补证：${decision.reason}\n按原契约补充核对，继续使用已有证据。缺口无法解决时按原格式说明。`,
               });
@@ -1056,7 +1083,7 @@ export class SubagentOrchestrator {
     }
 
     /** 为较长的子任务独立生成阶段工作态，只替换模型请求工作序列，持久化聊天记录与证据原文保持完整。 */
-    async function compactChildHistory(step: number, currentTools: ToolSpec[] | undefined) {
+    async function compactChildHistory(step: number, currentTools: ToolSpec[] | undefined, keep = 0) {
       const plan = planChildCompaction(messages, prefixCount);
       if (!plan) return false;
       const before = estimateRequest(messages, currentTools);
@@ -1064,8 +1091,13 @@ export class SubagentOrchestrator {
         { role: "system", content: CHILD_COMPACTION_PROMPT },
         { role: "user", content: `任务目标：${contract.task}\n\n较早执行记录：\n${JSON.stringify(plan.part.map(({ role, content, toolCalls, toolCallId }) => ({ role, content: content.slice(0, 2_000), toolCalls: toolCalls?.map(({ name, arguments: args }) => ({ name, arguments: args.slice(0, 600) })), toolCallId })))}` },
       ];
-      const prepared = boundedContext(compactMessages, undefined, Math.min(window - 256, budget.inputRoom));
-      const reserved = prepared.tokens <= window - 256 ? budget.reserve(prepared.tokens, Math.min(1_024, window - prepared.tokens)) : null;
+      // 子任务压缩预留 keep（reserveForFinal），防止把结构化最终交付预算提前花光；同时流式期间同步喂狗，避免长压缩被空闲超时误杀。
+      const compactInputRoom = Math.min(window - 256, budget.inputRoom - keep);
+      if (compactInputRoom < 256) return false;
+      const prepared = boundedContext(compactMessages, undefined, compactInputRoom);
+      const reserved = prepared.tokens <= compactInputRoom
+        ? budget.reserve(prepared.tokens, Math.min(1_024, window - prepared.tokens), keep)
+        : null;
       if (!reserved) return false;
       const compactSignal = AbortSignal.any([signal, AbortSignal.timeout(CHILD_COMPACT_TIMEOUT_MS)]);
       const request = { messages: prepared.messages, maxOutputTokens: Math.min(reserved.output, 1_024), signal: compactSignal };
@@ -1086,8 +1118,14 @@ export class SubagentOrchestrator {
           const next = await abortable(stream.next(), compactSignal);
           if (next.done) { complete = true; break; }
           const chunk = next.value;
-          if (chunk.type === "text") text += chunk.delta;
-          if (chunk.type === "reasoning") reasoning += chunk.delta;
+          if (chunk.type === "text") {
+            text += chunk.delta;
+            if (chunk.delta.trim()) watchdog.progress();
+          }
+          if (chunk.type === "reasoning") {
+            reasoning += chunk.delta;
+            if (chunk.delta.trim()) watchdog.progress();
+          }
           if (chunk.type === "done") {
             usage = chunk.usage;
             valid = chunk.finishReason !== "length" && chunk.finishReason !== "refusal";
@@ -1203,14 +1241,14 @@ export async function runSubagentTool(call: ToolCall, ctx: DelegationContext) {
       }
       if (!taskIds?.length) {
         const entries = listRecoverableDelegations(ctx, ctx.interruptedInputId);
-        const results = await Promise.all(entries.map(async ({ task, latest, paused }) => {
+        const results = await Promise.all(entries.map(async ({ task, latest, paused, branched }) => {
           const writeVerifications = latest.writeAttempts?.length && !isFileRevision(latest) && RETRYABLE.has(latest.status)
             ? await verifyTaskWrites(ctx.workspace, latest, getInterruptedWrites(ctx, latest.id), ctx.signal)
             : undefined;
           return {
             ...delegationReceipt(latest), taskId: task.id, latestAttemptId: latest.id,
             ...(writeVerifications?.length ? { writeVerifications } : {}),
-            canRecover: recoverable(latest, paused, writeVerifications),
+            canRecover: recoverable(latest, paused, writeVerifications, branched),
           };
         }));
         return { status: "ok" as const, isError: false,
@@ -1442,6 +1480,8 @@ function resultSource(call: ToolCall, content: string) {
   } catch { /* 文本工具结果使用调用的指向。 */ }
   const parsed = parseToolArgs(call.arguments);
   const args = parsed.ok ? parsed.args : {};
+  // grep/glob/list_files 未传 path 时默认作用于工作区根目录 "."，避免把 args.pattern 存入 proof.source 导致重试时 scope.readPath 丢弃证据。
+  if (FILE_TOOLS.has(call.name)) return String(args.path ?? ".").slice(0, 500);
   return String(args.path ?? args.url ?? args.query ?? args.pattern ?? call.name).slice(0, 500);
 }
 

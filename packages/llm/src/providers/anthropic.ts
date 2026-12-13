@@ -132,12 +132,17 @@ export function toAnthropic(msgs: ChatMessage[]) {
     else out.push({ role: "user", content: blocks });
   };
   // Anthropic Messages API 要求 user 与 assistant 严格交替；中断或空消息清洗导致相邻 assistant 时合并其内容块。
+  // 被并入的后续 assistant 块若带 thinking/redacted_thinking，拼在 text/tool_use 之后会触发 400（thinking 只能位于消息开头），必须剔除。
   const pushAssistant = (blocks: Anthropic.Beta.BetaContentBlockParam[]) => {
     if (!blocks.length) return;
     if (!out.length) pushUser([{ type: "text", text: "（继续）" }]);
     const last = out[out.length - 1];
-    if (last?.role === "assistant" && Array.isArray(last.content)) last.content.push(...blocks);
-    else out.push({ role: "assistant", content: blocks });
+    if (last?.role === "assistant" && Array.isArray(last.content)) {
+      const merged = blocks.filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking");
+      if (merged.length) last.content.push(...merged);
+    } else {
+      out.push({ role: "assistant", content: blocks });
+    }
   };
 
   for (; i < msgs.length; i++) {
