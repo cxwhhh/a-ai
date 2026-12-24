@@ -19,7 +19,8 @@ export async function collectSettlements(assignments: readonly Assignment[], rec
   let sequence = 0;
   let wake: (() => void) | undefined;
   const publish = (record: TaskRecord, failed: boolean) => {
-    if (!pending.delete(record.id)) return;
+    if (!pending.delete(record.id))
+      return;
     queue.push({ sequence: ++sequence, record, failed });
     wake?.();
   };
@@ -28,7 +29,8 @@ export async function collectSettlements(assignments: readonly Assignment[], rec
     void finished.then((task) => publish(task, false), () => publish(record, true));
   }
   while (pending.size || queue.length) {
-    if (!queue.length) await new Promise<void>((resolve) => { wake = resolve; });
+    if (!queue.length)
+      await new Promise<void>((resolve) => { wake = resolve; });
     wake = undefined;
     for (const event of queue.splice(0)) {
       received.set(event.record.id, event);
