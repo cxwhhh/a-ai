@@ -1,6 +1,6 @@
 # 06 · 任务所有权、SQLite 与安全恢复
 
-> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
 ![状态与恢复](../diagrams/subagent/06-recovery.svg)
 
@@ -46,3 +46,14 @@
 ## 6.5 安全边界
 
 恢复 = 重建新尝试并复用仍获授权且可验收的证据，不是恢复 V8 调用栈、旧网络流或完整文件系统快照。进程外部修改、同会话外的并发和多进程部署需额外协调。源代码使用 worker UUID 不是 Node Worker 线程 ID。实际部署测试、崩溃注入、跨进程验证本次未执行。
+
+## 异步分工恢复边界
+
+assignment 与依赖写入原 contract JSON。updateQueuedPlan 只修改当前执行器名下仍在 queued 的行，标记 replanned 指纹，避免旧参数错误命中新任务。手动恢复不继承后台模式及频道。subagent_mail 独立保存消息、关联问题及收件时间。任务或会话删除触发级联清理。只回读历史，不重放旧游标、计时器或审批。
+
+## Host 重启与移交
+
+1. packages/runtime/src/bootstrap.ts 在接受请求前调用 restoreBackground。backgroundGroups 按会话和 workflowId 聚合前任执行器遗留且未过期的后台行。settleInterrupted 保留中断来源、证据和可核对结果。普通 async 不会在重启后自行运行。
+2. backgroundContext 根据真实归属重读归档状态、多 Agent 开关、模型选择、工作区、项目规则和不可用工具。按当前授权和旧工具交集重新准入。已新建尝试、主动暂停、模型标识变化、指纹不一致或有写入与命令执行风险的工作不自动接管。
+3. 依赖按深度优先访问。已验收来源直接复用，待恢复节点由 reclaimBackground 比较执行器、指纹、期限和中断状态。扣减已记录步数、工具数、输入输出 token，每个任务最多接管三次。组内领取和文件锁预检在同一 SQLite 事务，失败回滚。跨组独立处理。提交后创建新信号、Promise 和剩余时限计时器，按拓扑顺序重新排队或执行。
+4. 生产 Host 释放时 close(true) 对停机前仍未主动取消的后台任务执行 releaseBackground。已取消、已完成和前台工作不进入重新领取。硬退出由下一进程识别旧 executor。仅适用于单 Host 独占数据库，未实现多副本租约。任务原 ID 和下游引用保留，重启不会恢复 JS 调用栈或重放已发生的外部操作。

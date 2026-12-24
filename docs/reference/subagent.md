@@ -1,6 +1,6 @@
 # Subagent API 与数据字典
 
-> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
 `?` 对应“否”。继承字段在主要对象中展开。类型中的 `|` 为联合类型；方法参数的可选性见签名。接口字段以源码为事实源，运行语义依据消费位置整理。
 
@@ -52,6 +52,8 @@
 | `confirm` | `(task: TaskRecord, call: ToolCall, request: ApprovalRequest, signal: AbortSignal, onPending?: (notice: ApprovalNotice \| undefined) => void) => Promise<boolean>` | 否 | 父轮审批回调；子执行器暂停 idle watchdog，传递真实审批通知并清理。 |
 | `commandApproval` | `Settings["commandApproval"]` | 否 | 无 confirm 时的独立审批策略；两者都缺失时拒绝。 |
 | `onOutput` | `(text: string) => void` | 否 | 实时输出给调用方；不代替最终结果。 |
+| `acquireCommand` | `() => Promise<() => void>` | 否 | 领取命令并发额度并返回释放函数。 |
+| `collaboration` | `NonNullable<ResearchContext["collaboration"]>` | 否 | 异步分支的收发、阶段事实和文件回调，完整签名见文末。 |
 
 **运行边界：** provider、signal、registry、trace 和函数引用属于当前进程对象；恢复依靠 TaskRecord/checkpoint 重建而非反序列化它们。
 
@@ -69,7 +71,7 @@
 | `parent` | `ParentDelegation` | 是 | 父轮共享取消、事实归属、查询去重、deadline。 |
 | `onSettlement` | `(event: DelegationSettlement) => void` | 否 | 按结算顺序发布通知；工具最终返回仍按 assignments 顺序。 |
 
-**运行边界：** 继承的 14 个字段见 ResearchContext。
+**运行边界：** 继承的 16 个字段见 ResearchContext。
 
 ## TaskContract
 
@@ -517,3 +519,56 @@ launch 传给实际执行器的内部对象。
 ## 维护规则
 
 源码字段变化时同时检查消费者、持久化兼容性、测试和本表。不要从 Markdown 反向推断类型或修改源码。
+
+## 异步派发与协作数据字典（2026-12-24）
+
+以下源路径相对 `packages/subagent/`。对象均为普通结构，无新增类继承。除持久化列明确列出者以外，运行对象留在单个 Node 进程，不序列化给模型。模型只能读取显式工具结果、消息与所选引用。
+
+| 定义与字段 | TypeScript 类型、默认值 | 创建、消费与校验 | 生命周期和数据边界 |
+|---|---|---|---|
+| subagent-contract/src/task-contract.ts 的 DELEGATE_SPEC，顶层 dispatch | 可选 `"all" \| "async" \| "background"`，默认 all | parseDelegationPlan 将 all 归一为 undefined。后台 implementation 要求 backgroundWrites，异步管理禁用时不派发 | 原始参数随工具历史保存，非默认值写入 TaskAssignment.dispatch |
+| 分工项 dependsOnIds、channel | 可选 `string[]`、`string`，默认空数组、无频道 | async 可用，依赖与 dependsOn 合计不超过 8 项。频道为 1–64 位标识，必须提供非 parent 的 taskKey | 原始 ID 合并到 TaskRecord.dependencyIds，频道写入 assignment.channel，同频道内键唯一 |
+| subagent-recovery/src/ownership-claim.ts 的 TaskAssignment | `dispatch?: "async" \| "background"`，`channel?: string` | registerTask 比较旧行，生命周期或频道变化时拒绝。attachBackground 要求后台标记、有效后台写声明或只读角色和当前会话归属 | SQLite contract JSON，旧行兼容。只有协作分支获得自己的键和频道提示 |
+| subagent-recovery/src/runtime-types.ts 的 ResearchContext | `acquireCommand?: () => Promise<() => void>`，`collaboration?: { pending(): string, exchange(args: Record<string, unknown>, signal: AbortSignal): Promise<string>, fact(value: VerifiedFact): void, file(path: string, version: string): void }`，默认缺省 | launch 绑定，child-runner 消费。用完释放命令配额，取消可中断信箱等待 | 本次执行独占，回执可存入子线程，回调不保存 |
+| RunningTask.replan | `replan?(ids: string[], replacement?: string): void` | queueAfter 创建，replan 查验后调用。数据库更新成功再切换等待版本 | 领取时替换运行句柄，终态删除 |
+| subagent-orchestration/src/capacity.ts 的 CapacityLimits | 必填正整数 `global: number` 24、`user: number` 16、`session: number` 10、`provider: number` 12、`commands: number` 2 | 构造器接受 Partial 覆盖，零、负数、非安全整数报错。provider 按 provider.id 区分 | 同一编排器的子模型共享，命令单列，不控制主模型、其他进程或计费总量 |
+| ChildCapacity.used、queue、Ticket | `Map<string, number>`、`Set<Ticket>`，初始空。Ticket 的 `keys: string[]`、`priority: number`、`arrived: number`、`grant(): void` 必填 | acquire 注册取消并暂停 idle，pump 同步一次领取多维额度，abort 或 finally 幂等归还 | 内存可变，计数归零删除，关闭流后唤醒后续请求 |
+| subagent-orchestration/src/task-board.ts 的 Handle 和 Entry | Handle 必填 `record: TaskRecord`、`finished: Promise<TaskRecord>`。Entry 为 Handle 交叉类型，增加 `scope: string`、`sequence: number`、`settled: boolean`、`failed: boolean`、`read: boolean`、`inbox: Letter[]`、`reports: Letter[]`、`facts: Map<string, VerifiedFact>`、`files: Map<string, string>` | attach 按 ID 去重。scope 缺省空串，显式频道才计算。序号初始 0，标志初始 false，容器初始空。failed 标记句柄拒绝，业务失败查看 record.status | 父轮独占。inspect 和 drain 标记终态已读，结算清空临时事实与文件。独立后台组按 ID 再订阅 |
+| TaskBoard.entries、listeners、waitingFor、cursor、owner | `Map<string, Entry>`、`Set<() => void>`、`Map<string, string>`、`number`、`TaskOwner \| undefined` | 初始空、游标 0，bind 首次绑定归属，until 注册回调，notify 递增序号。等待消息时登记接收方到发送方的边 | finally 移除等待边，定时器、取消监听、订阅按竞争结果一起释放。游标仅在本父轮内有效 |
+| Letter | `replyTo?: string`，必填 `id: string`、`kind: LetterKind`、`from: string`、`text: string`、`sequence: number` | send 写入，receive 按来源取一条。每个队列最多 20 条，每条 1–1000 字，子分支等候最多 30000 毫秒 | 队列在内存，信件另存 SQLite，已记录的工具参数与回执服从原会话保留策略。消息无证据或授权效力 |
+| ParentDelegation.board、background | `TaskBoard`、`Set<ParentDelegation>`，新建空对象与空集 | ownBackground 跟踪分组，close(detach = false) 区分取消和正常移交 | 生产 Host 停机移交，下一进程重建合格任务的运行句柄 |
+
+### 管理回执
+
+`manage_agents` 需要 action。status 和 wait 缺省选本轮普通异步任务，后台必须显式传 taskIds。显式 ID 列表 1–40 个，互不重复。send 需要一个目标和 message，cancel 需要明确目标，add_dependency 需要单个排队目标与 upstreamId。wait 的 mode 默认 all，可选 any、first_success、quorum、fact、artifact、event。count 是 quorum 的成功数，key 是事实键或文件相对路径，after 为非负整数，timeoutMs 为 1–120000，默认 30000。
+
+查询与等待回执含 `cursor: number`、`matched: string[]`、`outcome`（satisfied、pending、timeout、impossible、question）、`results` 及可选 `questions: Letter[]`（所选任务新增报告之外的待答问题）。各结果在 delegationReceipt 基础上含 `sequence: number`、`reports: Letter[]`、`provisionalFacts: VerifiedFact[]`、`provisionalFiles: Record<string, string>`。例如先等 `{"action":"wait","mode":"event"}`，收到 cursor 3 后用 `{"action":"wait","mode":"event","after":3}` 等下一次变化。长结果通过 read_tool_result 回读。
+
+### 重规划、版本核对和恢复字段
+
+以下类型对应 adfd6e1 加 2026-12-24 工作区变更。TaskAssignment 由 registerAssignments 构造，经 registerTask 保存到 subagent_tasks.contract。旧记录缺省字段不会自行获得后台执行权。
+
+| 定义与字段 | 类型、缺省值 | 创建、修改、消费与边界 |
+|---|---|---|
+| DELEGATE_SPEC 顶层 | `backgroundWrites?: boolean` 默认未开启 | 仅 background 接受。开启后 implementation 仍须指定 writePaths 并遵守独立审批。只给执行分支保存该标志 |
+| TaskAssignment 调度 | `priority?: number` 默认 0，`fallbackKey?: string`、`fallbackId?: string` 缺省无备用 | 优先级 0 至 3 交给 bind。fallbackKey 解析成实际根任务 ID，切换时只更新 dependencyIds。去重时校验策略 |
+| TaskAssignment 阶段 | `stage?: { mode: "fact" \| "artifact", key: string }`，默认缺省 | 来自分工 startWhen，核对上游声明。queueAfter 交付阶段材料，禁止进一步临时传播。未配置时等完整验收 |
+| TaskAssignment 生命周期 | `workflowId?: string`、`deadline?: number`、`providerId?: string`、`backgroundWrites?: boolean`、`resumes?: number` | 异步批次 UUID，后台另存到期毫秒、模型 ID 及写入声明。接管次数默认 0，上限 3。只记录标识，不存密钥。接管不延长期限 |
+| ChildCapacity | `served: Map<string, number>`、`round: number`、`pressure: Map<string, {limit: number, successes: number}>` | 构造时空表和 0。服务轮次按模型领取递增。流结束反馈调整单模型上限，显式 provider 调整重置压力。进程内独占 |
+| TaskBoard | `decisions: Map<string, string>`，初始为空 | 以任务或信件 ID 保存未反馈的失败或消息。inspect 和 takeDecisions 消费，主模型通过工具结果或检查提示获知。游标不跨轮 |
+| RunSubagentTaskInput | `recompute?: {progress: TaskRecord["progress"], budget: TokenBudget}` | 同一只读任务重算时复用活对象。无新任务行。进度进入快照，预算对象不序列化 |
+
+ResearchContext.validateStage 可选，返回布尔值或用于重算的输入。由 queueAfter 创建，runSubagentTask 在模型流结束后调用，不保存闭包。inherited 的准确类型取自 selectContext。
+
+```ts
+validateStage?(signal: AbortSignal): Promise<boolean | {
+  inherited: ReturnType<typeof selectContext>
+  verifyFile?(signal: AbortSignal): Promise<boolean>
+}>
+```
+
+### 持久信件
+
+packages/storage/src/db.ts 定义 subagent_mail，subagent-recovery/src/mail.ts 写入及查询。每行 id 和 session_id 为必填 string，sender、recipient 为 string 或 null，null 表示父端，两者不可同时为空。kind 为 LetterKind，取值 message、question、reply。body 为必填 string，created_at 为创建毫秒时间 number。reply_to 为原问题 ID 或 null，必须由相反端点答复，唯一索引防止重复。received_at 为 number 或 null，仅真正领取时赋值。任务、会话或原问题删除时外键级联。history 按创建时间和 rowid 排序，映射 body 为 text，时间和 replyTo 使用驼峰字段名。历史仅作资料，不授予权限。
+
+manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 replacement，send 可传 replyTo，history 显式指定一个任务。分支 agent_signal 可 question、reply、receive，按 peer 与可选 replyTo 过滤。消息先写表再通知。示例中父模型对问题 Q 的答复为 `{"action":"send","taskIds":["T"],"replyTo":"Q","message":"按原文核对"}`。

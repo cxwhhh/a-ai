@@ -7,10 +7,13 @@ import { tx } from "../../../storage/src/db";
 import { capabilityScope } from "../../subagent-guardrails/src/capability-scope";
 import { runSubagentTask } from "../../subagent-child/src/child-runner";
 import { EXCERPT_CHARS, selectContext } from "../../subagent-guardrails/src/context-boundary";
-import { admitDelegation, parseDelegationPlan, type ParentDelegation } from "./delegation-policy";
+import { admitDelegation, parseDelegationPlan, ParentDelegation } from "./delegation-policy";
+import { ChildCapacity, type CapacityLimits } from "./capacity";
 import { dependencyIssue, withDependencyContext } from "./dependency-context";
 import {
+  backgroundGroups, reclaimBackground, releaseBackground, completedWriteHash,
   getInterruptedWrites,
+  updateQueuedPlan,
   getSubagentTask,
   getTaskThreadState,
   isFileRevision,
@@ -28,7 +31,8 @@ import {
 } from "../../subagent-recovery/src/ownership-claim";
 import { emptyProgress, RETRYABLE_TASK_STATUSES, stopReason, TaskWatchdog } from "../../subagent-contract/src/progress-blockers";
 import { assessResult } from "../../subagent-contract/src/result-contract";
-import { EXECUTION_TOOLS, MIN_TASK_TIMEOUT_MS } from "../../subagent-contract/src/role-budget";
+import { EXECUTION_TOOLS, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS } from "../../subagent-contract/src/role-budget";
+import { readFileHash } from "../../../workspace/src/file-fingerprint";
 import { abortable, mayHaveWritten, recoverable, type ChildChat, type ResearchContext, type RunningTask } from "../../subagent-recovery/src/runtime-types";
 import { referencedRevisionFile } from "../../subagent-child/src/scoped-tool-executor";
 import { parseTaskContract, SubagentRequestError } from "../../subagent-contract/src/task-contract";
@@ -49,6 +53,85 @@ export class SubagentOrchestrator {
   private readonly pendingApprovals = new Map<string, ApprovalNotice>();
   private readonly writeLocks = new WriteLockCoordinator();
   private accepting = true;
+  private readonly capacity: ChildCapacity;
+
+  constructor(limits?: Partial<CapacityLimits>) {
+    this.capacity = new ChildCapacity(limits);
+  }
+
+  resizeModelCapacity(changes: Partial<Omit<CapacityLimits, "commands">>) { this.capacity.resize(changes); }
+
+  /** 历史句柄不跨轮复用。后台任务用原始 ID 和当前会话归属重新订阅。 */
+  attachBackground(ctx: ResearchContext, parent: ParentDelegation, id: string) {
+    parent.board.bind(ctx);
+    settleInterrupted(ctx);
+    const record = getSubagentTask(ctx, id);
+    if (record?.assignment?.dispatch !== "background" || (record.role === "implementation" && !record.assignment.backgroundWrites)) {
+      throw new SubagentRequestError("找不到当前会话的后台任务", 404);
+    }
+    const live = this.running.get(id);
+    if (!live && (record.status === "running" || record.status === "queued")) {
+      throw new SubagentRequestError("后台执行器不可用，请核对中断记录", 409);
+    }
+    parent.board.attach({ record, finished: live?.finished ?? Promise.resolve(record) });
+  }
+
+  /** 后台不持有旧父轮的推流、控制器或审批回调，写入走独立子线程的审批路径。 */
+  private detached(ctx: ResearchContext): ResearchContext {
+    const { userId, sessionId, provider, session, workspace, disabled, registry, contextWindow, projectRules } = ctx;
+    return { userId, sessionId, provider, session, workspace, disabled, registry, contextWindow, projectRules, commandApproval: "ask" };
+  }
+
+  /** Host 启动先恢复依赖图和写锁，再开放请求。每组独立事务，过期、变权和有副作用的尝试留给人工核对。 */
+  async restoreBackground(resolve: (owner: TaskOwner) => Promise<ResearchContext | undefined>) {
+    const resumed: string[] = [], deferred: string[] = [];
+    for (const { owner, ids } of backgroundGroups()) {
+      try {
+        settleInterrupted(owner);
+        const context = await resolve(owner);
+        if (!context || context.sessionId !== owner.sessionId || context.userId !== owner.userId ||
+          context.disabled.delegate_tasks || context.disabled.manage_agents) throw new Error("当前会话不能恢复后台分工");
+        const ctx = this.detached(context);
+        const attempts = new Map<string, ReturnType<SubagentOrchestrator["launch"]>>();
+        const pending = tx(() => {
+          const ordered = new Map<string, ReturnType<SubagentOrchestrator["prepare"]>>();
+          const visiting = new Set<string>();
+          const visit = (id: string) => {
+            if (attempts.has(id) || ordered.has(id)) return;
+            if (visiting.has(id)) throw new Error("后台依赖循环");
+            visiting.add(id);
+            const old = getSubagentTask(ctx, id);
+            if (!old) throw new Error("后台分工已删除");
+            if (!ids.includes(id)) {
+              if (dependencyIssue(old)) throw new Error("上游尚未验收");
+              attempts.set(id, { record: old, finished: Promise.resolve(old) });
+              return;
+            }
+            const plan = old.assignment;
+            if (old.status !== "interrupted" || plan?.dispatch !== "background" || !plan.deadline ||
+              plan.providerId !== ctx.provider.id || (old.role === "implementation" && !plan.backgroundWrites) ||
+              old.writeAttempts?.length || old.messages?.some((m) => m.toolCalls?.some((c) => EXECUTION_TOOLS.has(c.name)))) {
+              throw new Error("后台任务需要先核对执行记录");
+            }
+            for (const source of old.dependencyIds ?? []) visit(source);
+            ordered.set(id, this.prepare({}, ctx, old, undefined, old.dependencyIds, plan, undefined, old));
+          };
+          ids.forEach(visit);
+          const keys = [...ordered.keys()];
+          const deps = [...ordered.values()].map(({ record }) => (record.dependencyIds ?? []).map((id) => keys.indexOf(id)).filter((i) => i >= 0));
+          return this.writeLocks.checkBatchWrites(this.running, ctx, [...ordered.values()], deps);
+        });
+        const group = new ParentDelegation(Math.max(1, Math.min(...pending.map((p) => p.record.assignment!.deadline!)) - Date.now()));
+        for (const task of pending) {
+          const dependencies = (task.record.dependencyIds ?? []).map((id) => attempts.get(id)!);
+          attempts.set(task.record.id, dependencies.length ? this.queueAfter(task, dependencies, ctx, group) : this.launch(task, ctx, group));
+          resumed.push(task.record.id);
+        }
+        void Promise.allSettled([...attempts.values()].map((a) => a.finished)).then(() => group.close());
+      } catch { deferred.push(...ids); }
+    }
+    return { resumed, deferred };
+  }
 
   start(input: unknown, ctx: ResearchContext, origin: TaskOrigin, parent?: ParentDelegation, verifiedWrites?: readonly FileWriteVerification[]) {
     if (!parent) {
@@ -78,17 +161,59 @@ export class SubagentOrchestrator {
   startPlan(input: Record<string, unknown>, ctx: ResearchContext, origin: TaskOrigin, parent: ParentDelegation) {
     if (ctx.disabled.delegate_tasks) throw new SubagentRequestError("当前运行已禁用任务分工", 403);
     const plan = parseDelegationPlan(input);
+    parent.board.bind(ctx);
+    if (plan.dispatch && ctx.disabled.manage_agents) throw new SubagentRequestError("异步任务管理已禁用", 403);
+    if (ctx.disabled.agent_signal && plan.channels.some(Boolean)) throw new SubagentRequestError("分支通信已禁用", 403);
+    const background = plan.dispatch === "background";
+    const group = background ? new ParentDelegation() : parent;
+    const execution = background ? this.detached(ctx) : ctx;
+    const external = plan.external.map((ids) => ids.map((id) => parent.board.upstream(id)));
     // 所有分工登记同成同败。契约、权限或幂等键冲突时，不会先跑起前几个任务。
     const prepared = this.registerAssignments(plan.tasks, ctx, origin, parent, plan);
     const assignments: ReturnType<SubagentOrchestrator["launch"]>[] = [];
     for (const index of plan.order) {
       const task = prepared[index];
-      const upstream = plan.dependencies[index].map((dependency) => assignments[dependency]);
+      const upstream = [...plan.dependencies[index].map((dependency) => assignments[dependency]), ...external[index]];
       assignments[index] = upstream.length && task.created
-        ? this.queueAfter(task, upstream, ctx, parent)
-        : this.launch(task, ctx, parent);
+        ? this.queueAfter(task, upstream, execution, group)
+        : this.launch(task, execution, group);
+      if (plan.dispatch) {
+        const scope = plan.channels[index] ? createHash("sha256").update(JSON.stringify([task.scope.identity, task.inherited.text,
+          [...task.inherited.excerpts], task.record.dependencyIds])).digest("hex") : "";
+        parent.board.attach(assignments[index], scope);
+      }
     }
+    if (background) parent.ownBackground(group, assignments.map((item) => item.finished));
     return { plan, assignments };
+  }
+
+  /** 原增边入口保留兼容。 */
+  addDependency(ctx: ResearchContext, parent: ParentDelegation, id: string, source: string) {
+    this.replan(ctx, parent, id, "add_dependency", source);
+  }
+
+  /** 替换排队工作说明不改变验收、角色、工具、文件权限和事实归属。 */
+  replan(ctx: ResearchContext, parent: ParentDelegation, id: string, action: "add_dependency" | "remove_dependency" | "replace_task", value: string) {
+    parent.assertOpen();
+    parent.board.bind(ctx);
+    const { record } = parent.board.upstream(id);
+    const task = this.running.get(id);
+    if (!task?.replan || task.userId !== ctx.userId || task.sessionId !== ctx.sessionId ||
+        record.assignment?.channel || record.assignment?.stage || record.assignment?.fallbackKey) {
+      throw new SubagentRequestError("排队任务不可修改", 409);
+    }
+    const ids = record.dependencyIds ?? [];
+    if (action === "replace_task") {
+      const replacement = parseTaskContract({ ...record.contract, task: value });
+      const topic = (text: string) => text.normalize("NFKC").replace(/\s+/g, "").toLowerCase();
+      if (parent.board.ids.some((other) => other !== id &&
+          topic(parent.board.upstream(other).record.contract.task) === topic(replacement.task))) {
+        throw new SubagentRequestError("替换后的工作说明与现有分工重复", 409);
+      }
+      task.replan(ids, replacement.task);
+    } else if (action === "remove_dependency") task.replan(parent.board.checkRemoval(id, value));
+    else task.replan([...ids, parent.board.checkEdge(id, value).record.id]);
+    parent.board.changed(id);
   }
 
   /** 在一个事务里重建所选分工的依赖顺序。已验收结果和本轮已启动的尝试作为现成输入；含写入记录的分支需先通过磁盘核验。 */
@@ -161,12 +286,22 @@ export class SubagentOrchestrator {
     const prepared = tx(() => {
       settleInterrupted(ctx);
       const assignments: ReturnType<SubagentOrchestrator["prepare"]>[] = [];
+      const workflowId = randomUUID(), deadline = Date.now() + MAX_TASK_TIMEOUT_MS;
       for (const index of schedule?.order ?? inputs.map((_, index) => index)) {
-        const ids = schedule?.dependencies[index].map((dependency) => assignments[dependency].record.id);
+        const fallbackKey = schedule?.scheduling[index].fallbackKey;
+        // 备用来源必须是根节点，拓扑顺序保证此处已取得真实 ID。即使跨批复用旧来源也不会误认同名任务。
+        const fallbackId = schedule && fallbackKey ? assignments[schedule.taskKeys.indexOf(fallbackKey)].record.id : undefined;
+        const ids = schedule && [...schedule.dependencies[index].map((dependency) => assignments[dependency].record.id),
+          ...schedule.external[index]];
         assignments[index] = this.prepare(inputs[index], ctx, origin, undefined, ids?.length ? ids : undefined,
-          schedule && { key: schedule.taskKeys[index], objective: schedule.objective });
+          schedule && { key: schedule.taskKeys[index], objective: schedule.objective, dispatch: schedule.dispatch, channel: schedule.channels[index],
+            ...schedule.scheduling[index], fallbackId,
+            ...(schedule.dispatch && { workflowId }),
+            ...(schedule.dispatch === "background" && { deadline, providerId: ctx.provider.id,
+              backgroundWrites: schedule.tasks[index].role === "implementation" }) });
       }
       parent.validate(assignments.map(({ record }) => record));
+      if (schedule?.dispatch) parent.board.validate(assignments.map(({ record }) => record));
       return this.writeLocks.checkBatchWrites(this.running, ctx, assignments, schedule?.dependencies);
     });
     parent.assign(prepared.map(({ record }) => record));
@@ -175,9 +310,9 @@ export class SubagentOrchestrator {
 
   private prepare(input: unknown, ctx: ResearchContext, origin: TaskOrigin,
     followup?: { message: string; file?: string }, queuedDependencyIds?: string[], assignment?: TaskRecord["assignment"],
-    verifiedWrites?: readonly FileWriteVerification[]) {
+    verifiedWrites?: readonly FileWriteVerification[], restart?: TaskRecord) {
     if (!this.accepting) throw new SubagentRequestError("子任务服务正在关闭", 503);
-    const prior = origin.retryOf ? getSubagentTask(ctx, origin.retryOf) : undefined;
+    const prior = restart ?? (origin.retryOf ? getSubagentTask(ctx, origin.retryOf) : undefined);
     if (origin.retryOf && !prior) throw new SubagentRequestError("找不到要重试的子任务", 404);
     if (prior) {
       // 旧标签页可能持有已结算的祖先。在线程级检查与登记同一事务内阻止并发尝试。
@@ -279,7 +414,8 @@ export class SubagentOrchestrator {
       ...assignment,
     };
     return {
-      ...registerTask(ctx, origin, contract, role, limits, key, fingerprint, dependencies, taskAssignment),
+      ...(restart ? reclaimBackground(ctx, restart, fingerprint) :
+        registerTask(ctx, origin, contract, role, limits, key, fingerprint, dependencies, taskAssignment)),
       scope, inherited: withDependencyContext(inherited, retryUpstream), prompt, prior, followup: Boolean(followup), verifiedWrites,
     };
   }
@@ -289,16 +425,75 @@ export class SubagentOrchestrator {
     const { record } = prepared;
     const stop = new AbortController();
     const signal = AbortSignal.any([stop.signal, parent.signal, ...(ctx.signal ? [ctx.signal] : [])]);
-    const ready = Promise.all(upstream.map((source) => source.finished.then((settled) => {
+    const ready = (sources: typeof upstream) => Promise.all(sources.map((source) => source.finished.then((settled) => {
       const issue = dependencyIssue(settled);
       if (issue) throw new Error(issue);
       return settled;
     }, () => { throw new Error(`上游「${source.record.contract.name ?? source.record.contract.task}」无法保存终态`); })));
 
+    let revision = new AbortController();
     const run = async (): Promise<TaskRecord> => {
-      let sources: TaskRecord[];
+      let sources: TaskRecord[] = [];
+      let input = prepared.inherited;
+      let execution = ctx;
       try {
-        sources = await abortable(ready, signal);
+        const stage = record.assignment?.stage;
+        const early = stage && await parent.board.stage(upstream[0].record.id, stage, signal);
+        if (stage && early && (early.fact || early.version)) {
+          const source = upstream[0];
+          const fact = early.fact;
+          const file = early.version ? prepared.scope.readPath(stage.key).full : undefined;
+          if (file && await readFileHash(file, signal) !== early.version) throw new Error("阶段文件已变更，请重新规划");
+          input = { evidence: [...input.evidence], excerpts: new Map(input.excerpts),
+            text: input.text + "\n上游阶段资料，最终版本待核对\n" + JSON.stringify({ ...stage, ...early, ref: fact ? "D1.1" : undefined }) };
+          if (fact) {
+            input.evidence.push({ id: "D1.1", kind: "message", source: `subagent:${source.record.id}:${stage.key}` });
+            input.excerpts.set("D1.1", fact.quote);
+          }
+          execution = { ...ctx, validateStage: async (current) => {
+            const final = await abortable(source.finished, current);
+            if (dependencyIssue(final)) return false;
+            const inherited = withDependencyContext(prepared.inherited, [final]);
+            if (file) {
+              const version = completedWriteHash(ctx, final.id, stage.key);
+              if (!version || !final.result?.writtenPaths?.includes(stage.key)) return false;
+              const verifyFile = async (check: AbortSignal) => await readFileHash(prepared.scope.readPath(stage.key).full, check) === version;
+              if (!await verifyFile(current)) return false;
+              return version === early.version || { inherited, verifyFile };
+            }
+            const latest = final.result?.facts.find((row) => row.key === fact?.key);
+            if (!latest || !fact) return false;
+            return (latest.value === fact.value && latest.quote === fact.quote) || { inherited };
+          } };
+        } else {
+          // 改边即撤销旧等待，旧 Promise 无权再领取任务。改动和领取均在同步段完成。
+          for (;;) {
+            const current = revision;
+            try {
+              sources = await abortable(ready(upstream), AbortSignal.any([signal, current.signal]));
+              if (current !== revision) continue;
+              if (stage?.mode === "artifact") {
+                const version = completedWriteHash(ctx, sources[0].id, stage.key);
+                if (!version || !sources[0].result?.writtenPaths?.includes(stage.key)) throw new Error("上游未交付指定文件");
+                const verify = async (check: AbortSignal) => await readFileHash(prepared.scope.readPath(stage.key).full, check) === version;
+                if (!await verify(signal)) throw new Error("上游文件已发生外部变化");
+                execution = { ...ctx, validateStage: verify };
+              }
+              break;
+            } catch (error) {
+              if (current !== revision) continue;
+              signal.throwIfAborted();
+              const backup = parent.board.alternative(record);
+              if (!backup || upstream[0]?.record.id === backup.record.id || !backup.record.id) throw error;
+              const failed = await upstream[0].finished;
+              if (failed.status === "cancelled") throw error;
+              signal.throwIfAborted();
+              updateQueuedPlan(ctx, record, [backup.record.id]);
+              upstream = [backup];
+              parent.board.changed(record.id);
+            }
+          }
+        }
         signal.throwIfAborted();
       } catch (error) {
         const { status, blocker } = signal.aborted ? stopReason(signal, false) : {
@@ -316,12 +511,25 @@ export class SubagentOrchestrator {
       // 这一步与启动模型同在一个同步段。只有领取成功的任务会开启执行计时。
       const active = startQueuedTask(ctx, record.id);
       if (!active) throw new Error("无法领取等待中的子任务");
-      return this.launch({ ...prepared, record: active, inherited: withDependencyContext(prepared.inherited, sources) }, ctx, parent).finished;
+      record.status = active.status;
+      record.updatedAt = active.updatedAt;
+      if (parent.board.has(record.id)) parent.board.changed(record.id);
+      return this.launch({ ...prepared, record: active, inherited: withDependencyContext(input, sources) }, execution, parent).finished;
     };
     const finished = run().finally(() => {
       if (this.running.get(record.id)?.finished === finished) this.running.delete(record.id);
     });
-    this.running.set(record.id, { sessionId: ctx.sessionId, userId: ctx.userId, name: subagentName(record.contract), stop, finished, writePaths: prepared.scope.writablePaths });
+    this.running.set(record.id, { sessionId: ctx.sessionId, userId: ctx.userId, name: subagentName(record.contract), stop, finished,
+      writePaths: prepared.scope.writablePaths,
+      replan: (ids, replacement) => {
+        signal.throwIfAborted();
+        const next = ids.map((id) => parent.board.upstream(id));
+        updateQueuedPlan(ctx, record, ids, replacement);
+        upstream = next;
+        revision.abort();
+        revision = new AbortController();
+      },
+    });
     parent.track(finished);
     return { record, finished };
   }
@@ -350,15 +558,19 @@ export class SubagentOrchestrator {
       messages: (prior?.messages ?? []).filter(({ id }) => !pending.has(id)),
       pending: [...unanswered, ...(prior?.pendingMessages ?? [])],
     };
-    if (!prior || followup) {
+    if (!prior || followup || (prior.id === record.id && !chat.messages.length)) {
       chat.messages.push({
         id: followup ? `${record.id}:followup` : record.id, role: "user",
         content: record.contract.task, createdAt: record.createdAt,
       });
     }
     const historyLength = chat.messages.length;
+    const limited = this.capacity.bind(ctx, signal, watchdog, record.assignment?.priority);
+    if (record.assignment?.dispatch === "async" && !record.assignment.stage && parent && !ctx.disabled.agent_signal) {
+      limited.collaboration = parent.board.endpoint(record);
+    }
     const finished = runSubagentTask({
-      record, ctx, scope, inherited, rolePrompt: prompt, signal, watchdog,
+      record, ctx: limited, scope, inherited, rolePrompt: prompt, signal, watchdog,
       lookups: parent?.lookups, chat, pendingApprovals: this.pendingApprovals, prior, followup, verifiedWrites,
     }).finally(() => {
       clearTimeout(timeout);
@@ -412,10 +624,12 @@ export class SubagentOrchestrator {
     await Promise.allSettled(items.map(({ finished }) => finished));
   }
 
-  async close() {
+  async close(preserveBackground = false) {
     this.accepting = false;
     const items = [...this.running.values()];
+    const stopped = preserveBackground ? [...this.running].filter(([, item]) => !item.stop.signal.aborted) : [];
     for (const item of items) item.stop.abort();
     await Promise.allSettled(items.map(({ finished }) => finished));
+    for (const [id] of stopped) releaseBackground(id);
   }
 }

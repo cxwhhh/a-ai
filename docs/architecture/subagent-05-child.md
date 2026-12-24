@@ -1,6 +1,6 @@
 # 05 · 单子 Agent 执行引擎
 
-> 当前版本为 `feat/subagent-recovery` 的 `2d0e5a0` 加 2026-12-13 工作区修改。历史行号和 GitHub 链接对应 `f1b2dd3`，新增行为见[恢复与交付验收图](../diagrams/subagent/08-recovery-checks.svg)及[测试索引](../reference/subagent-tests.md)。
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
 ![执行循环](../diagrams/subagent/05-child.svg)
 
@@ -37,3 +37,11 @@ scope.find → parseToolArgs → factKey 校验 → checkArgs（写入/脚本 st
 ## 5.6 线程和进程边界
 
 同一 Node 进程内 async functions/async iterators/Promise reactions；LLM HTTP streaming 及异步 I/O 允许交错等待。CPU 密集同步代码仍阻塞 JS；脚本工具经外部 sandbox 启动子进程或容器才形成独立进程边界。没有为每个子 Agent new Worker。取消依赖下游遵守 signal；清理宽限结束并不证明任意外部工作已停止。
+
+## 异步分支通信与阶段证据
+
+launch 通过 ChildCapacity.bind 包装 provider，主推理、压缩与复核都走同一组配额。未声明阶段消费的 async 分支且未禁用通信时传入 TaskBoard.endpoint。runCall 在作用域工具前识别 agent_signal，计工具次数，等待期间暂停 idle，异常或取消走 finally。通信回执使用工具消息保存，不创建证据编号，也不混入用户未答消息。pending 在下一次请求副本提示最多三条未读信件，receive 才登记收取。对等方必须同频道、同材料与权限指纹、同上游，显式等待链不能成环，最长 30 秒。
+
+fact 只交接通过 assessResult 的事实。文件提交从写入检查点取得 expectedHash。queueAfter 等待指定阶段输入，临时事实以 D1.1 进入独立证据表。文件通过当前读权限后核对哈希。消费者关闭协作出口，不能把未经验证的推导再发给其他分支。阶段候选不写入可恢复候选字段。
+
+模型流释放后暂停空闲计时，validateStage 等待上游终态。核对验收、事实值和原文，或核对最后确认写入的哈希、路径和当前磁盘。版本相同直接结算。可信新版本到达时，剩余预算足够才丢弃旧模型与工具消息、保留补充信息、重建证据及模型输入，沿用进度和 TokenBudget 重算一次。新文件还须再次检查。外部改动、未通过验收或预算不足时清空旧事实并阻塞，取消沿用停止原因。普通后继只等最终结算，避免递归扩散错误。

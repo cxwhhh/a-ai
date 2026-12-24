@@ -865,8 +865,8 @@ test("升级预算后旧提交保持幂等，旧短时限任务可按新下限�
 });
 
 for (const count of [4, 7, 40]) {
-  test(`父轮的 ${count} 项分工都在首批直接启动`, async () => {
-    const service = new SubagentOrchestrator();
+  test(`容量充足时父轮的 ${count} 项分工都在首批直接启动`, async () => {
+    const service = new SubagentOrchestrator({ global: count, user: count, session: count, provider: count });
     const release = gate();
     const started = [];
     const source = "原始材料：各分项已核对";

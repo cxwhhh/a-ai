@@ -6,7 +6,7 @@ import { resolveReadableSession } from "./history";
 const INLINE_TOKENS = 1_200;
 const DELEGATION_PREVIEW_TOKENS = 780;
 export const TOOL_RESULT_PAGE_CHARS = 2_000;
-export const delegationResultTools = new Set(["research", "delegate_tasks", "recover_subagent_tasks"]);
+export const delegationResultTools = new Set(["research", "delegate_tasks", "recover_subagent_tasks", "manage_agents"]);
 const fieldsByTool: Record<string, readonly string[]> = {
   calculator: ["expression", "result", "value", "unit"],
   query_data: ["columns", "rowCount", "truncated"],
@@ -30,7 +30,9 @@ function extractDelegationFields(name: string, content: string, fields: ResultFi
   if (!match) return;
   try {
     const data = JSON.parse(match[1]) as Record<string, unknown>;
-    if (name === "delegate_tasks") {
+    if (name === "delegate_tasks" || name === "manage_agents") {
+      if (typeof data.cursor === "number") fields.cursor = data.cursor;
+      if (typeof data.outcome === "string") fields.outcome = data.outcome;
       if (typeof data.objective === "string") fields.objective = data.objective.slice(0, 160);
       if (typeof data.batchStatus === "string") fields.batchStatus = data.batchStatus;
       if (Array.isArray(data.results)) {

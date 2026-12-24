@@ -26,6 +26,19 @@ export interface ResearchContext extends TaskOwner {
     onPending?: (notice: ApprovalNotice | undefined) => void): Promise<boolean>;
   commandApproval?: Settings["commandApproval"];
   onOutput?(text: string): void;
+  /** 由编排器在每次尝试内绑定，等待资源时暂停空闲计时。 */
+  acquireCommand?(): Promise<() => void>;
+  /** 只读阶段消费者的提交屏障。上游版本变化时禁止把旧输入派生的事实交给下游。 */
+  validateStage?(signal: AbortSignal): Promise<boolean | {
+    inherited: ReturnType<typeof import("../../subagent-guardrails/src/context-boundary").selectContext>;
+    verifyFile?(signal: AbortSignal): Promise<boolean>;
+  }>;
+  collaboration?: {
+    pending(): string;
+    exchange(args: Record<string, unknown>, signal: AbortSignal): Promise<string>;
+    fact(value: import("../../subagent-contract/src/result-contract").VerifiedFact): void;
+    file(path: string, version: string): void;
+  };
 }
 
 export interface RunningTask extends TaskOwner {
@@ -34,6 +47,8 @@ export interface RunningTask extends TaskOwner {
   finished: Promise<TaskRecord>;
   writePaths: readonly string[];
   send?(content: string): StoredMessage;
+  /** 仅排队尝试开放。领取后运行句柄替换，不能再改已交给模型的输入。 */
+  replan?(ids: string[], replacement?: string): void;
 }
 
 export type ChildChat = { messages: StoredMessage[]; pending: StoredMessage[]; save?: () => void };

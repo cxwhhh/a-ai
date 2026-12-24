@@ -3,7 +3,7 @@ import { toolStatus, STATUS_LABEL, type StoredMessage } from "../../protocol/src
 import { db } from "../../storage/src/db";
 import { getSession } from "../../storage/src/store";
 import { parseToolArgs } from "../../agent-loop/src/args";
-import { DELEGATE_SPEC, RECOVER_DELEGATION_SPEC, RESEARCH_SPEC } from "../../subagent/subagent-contract/src/task-contract";
+import { DELEGATE_SPEC, MANAGE_SPEC, SIGNAL_SPEC, RECOVER_DELEGATION_SPEC, RESEARCH_SPEC } from "../../subagent/subagent-contract/src/task-contract";
 import { toolSpecs } from "../../tool-runtime/src/index";
 import { foldConsumedWork } from "../../session-projection/src/consumed-work";
 import type { Agent } from "../../agent-core/agent/src/runtime-types";
@@ -200,7 +200,7 @@ export function readSessionTrace(sessionId: string, userId: string, includeStats
   const used = new Set(rows.map((row) => row.tool));
   // 当前工具定义只从本会话的运行实例取。历史请求里的工具定义仍以请求快照为准。
   const availableSpecs = agent?.runtime.tools.toolSpecs() ?? toolSpecs();
-  const schemas = Object.fromEntries([...availableSpecs, RESEARCH_SPEC, DELEGATE_SPEC, RECOVER_DELEGATION_SPEC].filter((spec) => used.has(spec.name)).map((spec) => [spec.name, spec]));
+  const schemas = Object.fromEntries([...availableSpecs, RESEARCH_SPEC, DELEGATE_SPEC, RECOVER_DELEGATION_SPEC, MANAGE_SPEC, SIGNAL_SPEC].filter((spec) => used.has(spec.name)).map((spec) => [spec.name, spec]));
   // 同一毫秒内按输入、请求、响应、工具、事件排列；同类记录保留原有顺序。
   const position = (row: TraceRow) => {
     if (row.kind === "input") return 0;

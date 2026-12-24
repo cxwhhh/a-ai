@@ -8,7 +8,7 @@
  * - `subagent-child/`：单子任务提示词、受限工具执行、压缩/复核协程与主执行引擎；
  * - `subagent-orchestration/`：委派准入、DAG 依赖、双向写锁、编排器与父工具协议适配。
  */
-export { DELEGATE_SPEC, RESEARCH_SPEC, RECOVER_DELEGATION_SPEC } from "../subagent-contract/src/task-contract";
+export { DELEGATE_SPEC, RESEARCH_SPEC, RECOVER_DELEGATION_SPEC, MANAGE_SPEC } from "../subagent-contract/src/task-contract";
 export { SubagentOrchestrator } from "../subagent-orchestration/src/orchestrator";
-export { runSubagentTool, type DelegationContext } from "../subagent-orchestration/src/tool-adapter";
+export { delegationService, runSubagentTool, type DelegationContext } from "../subagent-orchestration/src/tool-adapter";
 export type { ResearchContext } from "../subagent-recovery/src/runtime-types";

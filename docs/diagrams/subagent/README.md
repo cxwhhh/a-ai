@@ -15,5 +15,9 @@ SVG 可无损放大；PNG 为 3600 像素宽。图内字段与调用来自本版
 | 06-recovery | [SVG](06-recovery.svg) | [PNG](06-recovery.png) | 3600 × 3859 |
 | 07-data-model | [SVG](07-data-model.svg) | [PNG](07-data-model.png) | 3600 × 3928 |
 | 08-recovery-checks | [SVG](08-recovery-checks.svg) | [PNG](08-recovery-checks.png) | 3600 × 2520 |
+| 09-async-delegation | [SVG](09-async-delegation.svg) | [PNG](09-async-delegation.png) | 3600 × 2520 |
+| 10-workflow | [SVG](10-workflow.svg) | [PNG](10-workflow.png) | 3600 × 2520 |
 
 图 08 对应 `2d0e5a0` 加 2026-12-13 的本地实现。图 00 至 07 保留原有版本，恢复与验收细节以图 08 为准。
+
+图 09 与图 10 对应 `adfd6e1` 加 2026-12-24 工作区的异步协作实现。旧图中的整批收件箱适用于默认同步模式。图 10 详列恢复、阶段核对和动态调度。

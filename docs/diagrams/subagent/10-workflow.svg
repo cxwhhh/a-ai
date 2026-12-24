@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3600" height="2520" viewBox="0 0 1600 1120" role="img" aria-labelledby="title desc">
+<title id="title">重规划、版本核对与后台恢复</title>
+<desc id="desc">并发调度、动态改图、阶段校验、持久信件和恢复流程</desc>
+<defs>
+  <style>text{font-family:"PingFang SC","Heiti SC","Noto Sans CJK SC",sans-serif;fill:#172f40}.cap{font-size:18px;fill:#426b88;font-weight:700}.title{font-size:40px;font-weight:700}.heading{font-size:22px;font-weight:650}.body{font-size:19px;fill:#314e62}.stage{font-size:21px;font-weight:600;fill:white}</style>
+  <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0 0 L7 3 L0 6Z" fill="#668aa3"/></marker>
+</defs>
+<rect width="1600" height="1120" fill="#f1f6f8"/>
+<text x="40" y="42" class="cap">A.AI / SUBAGENT SOURCE BLUEPRINT   •   10</text>
+<text x="40" y="98" class="title">重规划、版本核对与后台恢复</text>
+<text x="1560" y="95" class="cap" text-anchor="end">已实现  ·  adfd6e1 + 工作区变更  ·  2026-12-24</text>
+<g transform="translate(40 137)">
+<rect width="125" height="157" rx="12" fill="#244760"/>
+<text x="62" y="66" text-anchor="middle" class="stage">01</text><text x="62" y="104" text-anchor="middle" class="stage">调度</text>
+<g transform="translate(150 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">ChildCapacity.pump</text>
+<text x="21" y="88" class="body">先筛选同时满足四项容量的请求</text>
+<text x="21" y="124" class="body">用户和会话按近期服务轮次排序</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(616 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">局部优先级</text>
+<text x="21" y="88" class="body">priority 取 0 至 3，同分按入队顺序</text>
+<text x="21" y="124" class="body">每等待四次分配提升一级</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(1082 0)">
+<rect width="438" height="157" rx="12" fill="#e0f1eb" stroke="#85b4a2" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">反馈与调额</text>
+<text x="21" y="88" class="body">429 或 503 将该模型上限减半</text>
+<text x="21" y="124" class="body">连续四次成功增加 1，最高回到原值</text>
+</g>
+</g>
+<g transform="translate(40 321)">
+<rect width="125" height="157" rx="12" fill="#244760"/>
+<text x="62" y="66" text-anchor="middle" class="stage">02</text><text x="62" y="104" text-anchor="middle" class="stage">改图</text>
+<g transform="translate(150 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">replan</text>
+<text x="21" y="88" class="body">仅对排队中的普通 async 分工开放</text>
+<text x="21" y="124" class="body">替换说明或增加、移除依赖</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(616 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">checkEdge / checkRemoval</text>
+<text x="21" y="88" class="body">拒绝环路和重复输入</text>
+<text x="21" y="124" class="body">同路径写入者必须仍有先后次序</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(1082 0)">
+<rect width="438" height="157" rx="12" fill="#e0f1eb" stroke="#85b4a2" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">updateQueuedPlan</text>
+<text x="21" y="88" class="body">条件写库后撤销旧等待，重新订阅</text>
+<text x="21" y="124" class="body">主来源失败可改用已准入备用 ID</text>
+</g>
+</g>
+<g transform="translate(40 505)">
+<rect width="125" height="157" rx="12" fill="#244760"/>
+<text x="62" y="66" text-anchor="middle" class="stage">03</text><text x="62" y="104" text-anchor="middle" class="stage">版本</text>
+<g transform="translate(150 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">startWhen → stage</text>
+<text x="21" y="88" class="body">事实须有原文，文件须通过权限核对</text>
+<text x="21" y="124" class="body">启动只读计算，暂不允许向外转交</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(616 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">validateStage</text>
+<text x="21" y="88" class="body">释放模型槽后等待上游验收</text>
+<text x="21" y="124" class="body">比对事实与引文或最终文件哈希</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(1082 0)">
+<rect width="438" height="157" rx="12" fill="#e0f1eb" stroke="#85b4a2" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">提交或重算</text>
+<text x="21" y="88" class="body">可信换版在剩余预算内重算一次</text>
+<text x="21" y="124" class="body">外部改动或验证失败阻断下游</text>
+</g>
+</g>
+<g transform="translate(40 689)">
+<rect width="125" height="157" rx="12" fill="#244760"/>
+<text x="62" y="66" text-anchor="middle" class="stage">04</text><text x="62" y="104" text-anchor="middle" class="stage">通信</text>
+<g transform="translate(150 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">postLetter</text>
+<text x="21" y="88" class="body">同会话检查身份，先写入后通知</text>
+<text x="21" y="124" class="body">答复必须匹配原问题及双方身份</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(616 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">inspect / takeDecisions</text>
+<text x="21" y="88" class="body">提问可唤醒正在等待下游的父轮</text>
+<text x="21" y="124" class="body">步骤边界合并通知，避免重复提醒</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(1082 0)">
+<rect width="438" height="157" rx="12" fill="#e0f1eb" stroke="#85b4a2" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">receiveLetter / mailHistory</text>
+<text x="21" y="88" class="body">领取记录时间，按原任务查询历史</text>
+<text x="21" y="124" class="body">跨轮回读不会重放消息或授予权限</text>
+</g>
+</g>
+<g transform="translate(40 873)">
+<rect width="125" height="157" rx="12" fill="#244760"/>
+<text x="62" y="66" text-anchor="middle" class="stage">05</text><text x="62" y="104" text-anchor="middle" class="stage">恢复</text>
+<g transform="translate(150 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">close(true) / 进程异常退出</text>
+<text x="21" y="88" class="body">释放运行资源，保留原 ID 和依赖</text>
+<text x="21" y="124" class="body">旧执行器的活跃行转为中断记录</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(616 0)">
+<rect width="438" height="157" rx="12" fill="#fdfefe" stroke="#a5bac8" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">bootstrap → restoreBackground</text>
+<text x="21" y="88" class="body">重读归属、工作区、规则及模型</text>
+<text x="21" y="124" class="body">组内事务核对指纹、预算和写锁</text>
+<path d="M440 79 H464" stroke="#668aa3" stroke-width="2.5" marker-end="url(#arrow)"/>
+</g>
+<g transform="translate(1082 0)">
+<rect width="438" height="157" rx="12" fill="#e0f1eb" stroke="#85b4a2" stroke-width="1.5"/>
+<text x="21" y="44" class="heading">reclaimBackground</text>
+<text x="21" y="88" class="body">合格节点按拓扑顺序重新领取</text>
+<text x="21" y="124" class="body">有副作用风险时保留记录供人工核验</text>
+</g>
+</g>
+<text x="40" y="1085" class="cap">适用范围  ·  单 Host 独占 SQLite。仅显式后台组可自动接管，保持原截止时间，最多接管三次。</text>
+</svg>

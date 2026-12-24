@@ -1,9 +1,11 @@
 # Subagent 架构总览
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
 
 ![模块总览](../diagrams/subagent/00-overview.svg)
+
+2026-12-24 起，旧图中的批量收齐路径对应默认 `dispatch=all`。`async` 先登记，父模型通过管理工具收取结果。只读 `background` 独立计时。具体执行与限制见[编排分章](subagent-02-orchestration.md)。
 
 ## 1. 模块分层与边界
 
@@ -40,13 +42,26 @@ flowchart TD
  E --> F{有未完成的上游?}
  F -->|无| G[launch]
  F -->|有| H[queueAfter]
- H -->|依赖验收通过| G
+ H -->|依赖验收通过或阶段输入可用| G
+ H -->|主来源失败且允许替代| V[切换备用来源]
+ V --> H
+ P -->|调整排队计划| H
+ T[Host 启动] --> R[restoreBackground]
+ R -->|重新准入及领取| F
  H -->|失败或取消| I[settleTask]
  G --> J[runSubagentTask / runSteps]
  J --> K[model stream / scoped tools]
  K --> J
- J --> I
- I --> L[collectSettlements]
+ J --> S{阶段版本核对}
+ S -->|有新版本且预算足够| J
+ S -->|常规结算或标记阻塞| I
+ I -->|默认 all 或同步恢复| L[collectSettlements]
+ C -->|async / background| N[返回初始任务 ID]
+ N --> O[父模型继续工作]
+ O --> P[manage_agents]
+ P --> Q[TaskBoard.inspect]
+ I -->|异步句柄| Q
+ Q -->|状态与条件结果| O
  L --> M[delegationReceipt / formatTaskResult]
 ```
 

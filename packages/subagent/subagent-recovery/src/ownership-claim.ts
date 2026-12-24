@@ -24,6 +24,19 @@ interface TaskAssignment {
   /** 批内标识与整体目标供线程回读。子 Agent 仍只接收自己的执行契约。 */
   key?: string;
   objective?: string;
+  /** 省略沿用同步批量回执。后台按同用户、同会话和原任务 ID 认领。 */
+  dispatch?: "async" | "background";
+  workflowId?: string;
+  resumes?: number;
+  channel?: string;
+  priority?: number;
+  stage?: { mode: "fact" | "artifact"; key: string };
+  fallbackKey?: string;
+  fallbackId?: string;
+  /** 后台组共用的绝对到期时间。重启后继续使用，不随重试延长。 */
+  deadline?: number;
+  providerId?: string;
+  backgroundWrites?: boolean;
   mode?: "retry" | "followup" | "revision";
   recoveryInputId?: string;
   tools?: string[];
@@ -354,6 +367,15 @@ export function getInterruptedWrite(owner: TaskOwner, id: string) {
   return (JSON.parse(String(row.snapshot)) as Checkpoint).fileWrite;
 }
 
+/** 文件阶段交付必须匹配上游最后确认写入的字节，不能把外部改动当作新版本。 */
+export function completedWriteHash(owner: TaskOwner, id: string, path: string) {
+  const row = db().prepare(`SELECT snapshot FROM subagent_tasks t WHERE ${owned} AND id=? AND status='completed'`)
+    .get(owner.sessionId, owner.userId, id);
+  if (!row) return;
+  const saved = JSON.parse(String(row.snapshot)) as Checkpoint;
+  return (saved.fileWrites ?? (saved.fileWrite ? [saved.fileWrite] : [])).find((item) => item.path === path)?.expectedHash;
+}
+
 /** 读取未正常完成子任务保存的全部写入检查点；旧记录仅有单文件 fileWrite 时自动兼容。 */
 export function getInterruptedWrites(owner: TaskOwner, id: string): TaskFileWrite[] {
   const row = db().prepare(`SELECT snapshot, status FROM subagent_tasks t WHERE ${owned} AND id=?`)
@@ -409,10 +431,73 @@ export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: Tas
   if (row.fingerprint !== fingerprint) throw new SubagentRequestError("该去重键已用于不同的子任务、上下文或权限范围", 409);
   // 保留旧的去重键，避免仅改分工编号就再次写文件。命中后还要核对实际传给模型的目标和回执编号。
   const record = read(row);
+  if (record.assignment?.dispatch !== assignment?.dispatch || record.assignment?.channel !== assignment?.channel ||
+      (record.assignment?.priority ?? 0) !== (assignment?.priority ?? 0) || record.assignment?.fallbackKey !== assignment?.fallbackKey ||
+      record.assignment?.fallbackId !== assignment?.fallbackId || JSON.stringify(record.assignment?.stage) !== JSON.stringify(assignment?.stage)) {
+    throw new SubagentRequestError("原任务的执行生命周期或协作频道已变化", 409);
+  }
   if (record.assignment?.objective !== assignment?.objective || record.assignment?.key !== assignment?.key) {
     throw new SubagentRequestError("该去重键对应的整体目标或 taskKey 已变化，请核对原分工后重新派发", 409);
   }
   return { record, created: false };
+}
+
+/** 只改尚未领取的任务。旧参数重放不能认领新工作。 */
+export function updateQueuedPlan(owner: TaskOwner, record: TaskRecord, ids: string[], task = record.contract.task) {
+  const updated = db().prepare(`UPDATE subagent_tasks AS t
+    SET contract=json_set(contract,'$.dependencyIds',json(?),'$.task',?), fingerprint='replanned:' || id, updated_at=?
+    WHERE ${owned} AND id=? AND executor=? AND status='queued'`)
+    .run(JSON.stringify(ids), task, Date.now(), owner.sessionId, owner.userId, record.id, worker);
+  if (!updated.changes) throw new SubagentRequestError("分支已退出排队，不能再改变依赖", 409);
+  record.contract = { ...record.contract, task };
+  record.dependencyIds = ids;
+}
+
+/** 单 Host 启动时只扫描显式交给后台的工作流。过期、已暂停或已有新尝试的任务不再领取。 */
+export function backgroundGroups() {
+  const rows = db().prepare(`SELECT t.id,t.session_id,s.user_id,json_extract(t.contract,'$.assignment.workflowId') AS workflow
+    FROM subagent_tasks t JOIN sessions s ON s.id=t.session_id
+    WHERE t.status IN ('queued','running','interrupted') AND t.executor<>? AND t.chat_active IS NOT 0
+      AND json_extract(t.contract,'$.assignment.dispatch')='background'
+      AND json_extract(t.contract,'$.assignment.deadline')>?
+      AND NOT EXISTS(SELECT 1 FROM subagent_tasks n WHERE n.retry_of=t.id)
+    ORDER BY t.created_at,t.rowid`).all(worker, Date.now());
+  const groups = new Map<string, { owner: TaskOwner; ids: string[] }>();
+  for (const row of rows) {
+    if (!row.workflow) continue;
+    const owner = { sessionId: String(row.session_id), userId: String(row.user_id) };
+    const key = JSON.stringify([owner.sessionId, row.workflow]);
+    const group = groups.get(key) ?? { owner, ids: [] as string[] };
+    group.ids.push(String(row.id));
+    groups.set(key, group);
+  }
+  return groups.values();
+}
+
+/** 停机只交还本次由 Host 中止的后台工作。用户主动取消、已结算的任务不会进入此路径。 */
+export function releaseBackground(id: string) {
+  db().prepare(`UPDATE subagent_tasks SET executor='shutdown:' || executor,status='interrupted',
+    result=json_set(result,'$.status','interrupted'),snapshot=json_set(snapshot,'$.interruptedFrom',
+      CASE WHEN json_extract(snapshot,'$.messages') IS NULL THEN 'queued' ELSE 'running' END),updated_at=?
+    WHERE id=? AND executor=? AND status='cancelled' AND json_extract(contract,'$.assignment.dispatch')='background'`)
+    .run(Date.now(), id, worker);
+}
+
+/** 原地认领保留任务 ID、幂等键及下游引用。剩余预算随每次接管递减，不能通过重启刷新。 */
+export function reclaimBackground(owner: TaskOwner, prior: TaskRecord, fingerprint: string) {
+  const { steps, toolCalls, inputTokens, outputTokens } = prior.progress;
+  const limits = { ...prior.limits, steps: prior.limits.steps - steps, toolCalls: prior.limits.toolCalls - toolCalls,
+    tokens: prior.limits.tokens - inputTokens - outputTokens };
+  const resumes = (prior.assignment?.resumes ?? 0) + 1;
+  if (resumes > 3 || limits.steps < 1 || limits.tokens < 1 || limits.toolCalls < 0) throw new SubagentRequestError("后台恢复预算已耗尽", 409);
+  const row = db().prepare(`UPDATE subagent_tasks AS t SET status=?, executor=?, result=NULL, limits=?,
+    contract=json_set(contract,'$.assignment.resumes',?),snapshot=json_set(snapshot,'$.progress',json(?)),updated_at=?
+    WHERE ${owned} AND id=? AND status='interrupted' AND executor<>? AND fingerprint=? AND chat_active IS NOT 0
+      AND json_extract(contract,'$.assignment.deadline')>? AND NOT EXISTS(SELECT 1 FROM subagent_tasks n WHERE n.retry_of=t.id)
+    RETURNING *`).get(prior.dependencyIds?.length ? "queued" : "running", worker, JSON.stringify(limits), resumes,
+      JSON.stringify(emptyProgress()), Date.now(), owner.sessionId, owner.userId, prior.id, worker, fingerprint, Date.now());
+  if (!row) throw new SubagentRequestError("后台任务已变化或不能重新认领", 409);
+  return { record: read(row), created: true };
 }
 
 /** 只有当前执行器可以领取仍在等待的任务。取消或结算后，迟到的上游无法重新启动它。 */

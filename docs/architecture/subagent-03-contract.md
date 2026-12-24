@@ -1,12 +1,14 @@
 # 03 · 任务契约、预算、进度与验收
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
 ![契约与验收](../diagrams/subagent/03-contract.svg)
 
 ## 输入契约
 
-`task-contract.ts` 的三个 ToolSpec 是模型看见的调用格式；`parseTaskContract` 是运行时严校验。未知字段直接拒绝，不能用拼错路径字段退回更宽权限。task 为 1–4000 字符；name 原始最多120，规范化后24；purpose 200；幂等键120。列表大小与长度参见数据字典。`normalizeFactKey` 使用 NFKC/trim/lowercase，检查允许字符和重复。
+`task-contract.ts` 的四个父工具和一个受限分支工具的 ToolSpec 是模型看见的调用格式；`parseTaskContract` 是运行时严校验。未知字段直接拒绝，不能用拼错路径字段退回更宽权限。task 为 1–4000 字符；name 原始最多120，规范化后24；purpose 200；幂等键120。列表大小与长度参见数据字典。`normalizeFactKey` 使用 NFKC/trim/lowercase，检查允许字符和重复。
+
+`parseDelegationPlan` 在解析单项契约前剥离 taskKey、channel、dependsOn、dependsOnIds、priority、fallbackKey、startWhen。默认 all 的单项只读走 research。async 允许跨批追加。频道需要有效 taskKey。阶段或备用消费方仅限无频道、唯一批内上游、无跨批依赖的 async 只读分工。阶段键必须由上游声明，禁止用临时产物再串接下一层临时消费。background 接收 implementation 前必须显式声明 backgroundWrites 为 true。该开关不授予文件权限。消息调用占用原工具次数。
 
 ## 角色与预算
 

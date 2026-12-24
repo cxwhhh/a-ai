@@ -1,28 +1,29 @@
 # 01 · 统一入口与工具协议
 
-> 源码基线：`feat/subagent-recovery` · `f1b2dd3851311171dab35f1ef6bb667ade3ba3c4` · 2026-12-02（JST）。静态源码阅读，未执行项目测试。
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
 ![入口与协议](../diagrams/subagent/01-entry.svg)
 
 ## 统一门面
 
-`src/subagent.ts` 的 4 条 export 语句重新导出三个 ToolSpec、一个编排器 Class、一个 async 函数以及两个仅编译期类型。导入类型不会创建运行对象。门面不是安全隔离边界，也不提供运行时任务。
+`src/subagent.ts` 导出四个父工具规格、编排器、delegationService、runSubagentTool 和类型。子分支的 agent_signal 在 child-runner.ts 受控注入。
 
 `runSubagentTool(call, ctx)` 位于 `tool-adapter.ts`。`DelegationContext extends ResearchContext`，其中 `origin` 与 `parent` 为必填，`orchestrator` 为可选。`parseToolArgs(call.arguments)` 是外部依赖（只需了解语法解析），契约校验另由本模块负责。
 
-实例选择：`ctx.orchestrator ?? (standalone ??= new SubagentOrchestrator())`。注入的服务优先；备用模块级对象惰性创建并复用。不为每个调用创建实例。`standalone` 的关闭边界与 Host 注入服务应区别检查。
+`delegationService` 优先使用 Host 注入对象，缺省惰性复用同一备用编排器，主轮的占位和子分支写锁在同一实例中比较。
 
-## 三条工具路径
+## 父模型工具路径
 
 | call.name | 执行入口 | 结果 |
 |---|---|---|
 | research | 拒绝 implementation；start → collectSettlements | 单项 formatTaskResult；resultToolStatus 决定状态 |
-| delegate_tasks | startPlan → collectSettlements | objective/synthesis/batchStatus/results + writtenPaths |
+| delegate_tasks | startPlan | 默认 collectSettlements 收齐，async/background 立即返回分配的 ID 和初始状态 |
+| manage_agents | manage → TaskBoard、编排器或 mailHistory | status、wait、send、cancel、add_dependency、remove_dependency、replace_task、history。只有 wait 挂起。history 按原归属查询单个任务，无需复活旧句柄 |
 | recover_subagent_tasks | 没有 taskIds 或 []：列记录、核验、递归 canRecover；有 ID：recoverTasks | 只查不运行，或恢复选定尝试及必要上游 |
 
 恢复入口还检查 interruptedInputId 和禁用状态；taskIds 最多 40 项，每项非空且不超过 120 字符，执行前 Set 去重。`canRecoverTransitive` 缓存各节点可恢复性并用 visiting Set 防循环。上游已验收则复用，否则须可恢复。
 
-异常映射：SubagentRequestError(403) → denied/blocked；其他请求错误 → error/args；未知异常 → 通用 error。工具名应由上游保证，非上述两个显式分支会走单项路径。
+`SubagentRequestError(403)` 映射到 denied，其他请求错误映射到 error，父轮取消或到期优先标记 cancelled。管理操作先验证范围和字段，整组检查后再取消。
 
 ## 异步收件箱
 
@@ -45,3 +46,7 @@
 - `receive` 回调抛异常没有在收件箱内单独捕获；应核对调用者是否保证回调无异常。
 - 实时结算事件以完成顺序发出，完整工具回执仍待全部结算；不应据此宣传流式传递给父模型。
 - JSON 语法修复不能替代后续严格字段校验。
+
+## 运行中父模型的决策入口
+
+父模型主动 wait 时，即使只选下游，其他分支提出需要答复的问题也能解除等待。所选分支的新增提问在 reports，其余在 questions，回复使用 taskIds 与 replyTo。提前尝试收尾时 collectOutstanding(false) 在首个结果或待处理消息到达时返回，步骤入口调用 takeDecisions 合并通知。单批序列化预算 12000 字符，超出的整条通知留待后续步骤。最后一步才等待剩余普通分支全部结算。后台组独立存活，历史消息不会自行发起新主模型轮次。

@@ -8,6 +8,7 @@ import { Scheduler } from "../../scheduler/src/index";
 import { SubagentOrchestrator } from "../../subagent/src/subagent";
 import { agentSessions } from "../../session/src/agent-session";
 import { builtinAgentPlugins } from "./agent-plugins";
+import { backgroundContext } from "./background";
 import path from "node:path";
 import { DATA_DIR } from "../../storage/src/db";
 import { StorageManager } from "../../storage-manager/src/index";
@@ -49,7 +50,7 @@ export async function bootstrap() {
   await root.plugin(function subagents(ctx) {
     const service = new SubagentOrchestrator();
     ctx.provide("subagents", service);
-    ctx.effect(() => () => service.close());
+    ctx.effect(() => () => service.close(true));
   });
   await root.inject(["models", "hostTools", "queueClock", "agentPlugins", "agentSessions"], function registry(owner) {
     // 共享依赖来自 Host，实例的 Scope 由 Registry 所在的 Cordis fiber 持有。
@@ -57,6 +58,8 @@ export async function bootstrap() {
     owner.provide("agents", agents);
     owner.effect(() => () => agents.disposeAll());
   });
+  const recovery = await root.subagents.restoreBackground(backgroundContext);
+  if (recovery.deferred.length) console.warn("[subagent] 需要手动核对的后台任务数", recovery.deferred.length);
   return { root, close: async () => {
     try { await root.fiber.dispose(); }
     finally { await closeEvaluationSandboxes(); }
