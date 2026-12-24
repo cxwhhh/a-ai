@@ -6,7 +6,7 @@ import * as React from "react";
 import * as jsx from "react/jsx-runtime";
 
 // 执行实际组件的点击及键盘处理。钩子只提供初始输入，DOM 焦点与布局由浏览器验收。
-const source = readFileSync(new URL("../packages/ui/src/components/MessageActions.tsx", import.meta.url), "utf8");
+const source = readFileSync(new URL("../packages/ui/src/components/chat/MessageActions.tsx", import.meta.url), "utf8");
 const compiled = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
 } }).outputText;
@@ -15,7 +15,7 @@ const requireFixture = name => {
   if (name === "react") return { ...React, useState: value => [value, () => {}],
     useEffect: () => {}, useRef: () => ({ current: null }) };
   if (name === "react/jsx-runtime") return jsx;
-  if (name === "./Icons") return {};
+  if (name === "../shared/Icons") return {};
   throw new Error(`Unexpected dependency: ${name}`);
 };
 new Function("require", "module", "exports", compiled)(requireFixture, module, module.exports);

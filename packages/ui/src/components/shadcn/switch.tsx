@@ -1,13 +1,37 @@
 "use client";
 
-import { Switch as SwitchPrimitive } from "@base-ui/react/switch";
+import type { ComponentProps } from "react";
 import { cx } from "../../utils/cx";
 
-/** shadcn Base Nova 的开关，用项目主题色表示开关状态。 */
-export function Switch({ className, ...props }: SwitchPrimitive.Root.Props & { className?: string }) {
+/** 原生无样式开关原语，用 data-checked / data-disabled 供各区域 CSS 驱动轨道与滑块。 */
+export function Switch({
+  checked = false,
+  disabled = false,
+  onCheckedChange,
+  onClick,
+  className,
+  ...props
+}: Omit<ComponentProps<"button">, "onChange"> & {
+  checked?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+}) {
   return (
-    <SwitchPrimitive.Root data-slot="switch" className={cx("shadcn-switch", className)} {...props}>
-      <SwitchPrimitive.Thumb data-slot="switch-thumb" />
-    </SwitchPrimitive.Root>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      data-slot="switch"
+      data-checked={checked ? "" : undefined}
+      data-disabled={disabled ? "" : undefined}
+      disabled={disabled}
+      className={cx("shadcn-switch", className)}
+      onClick={(e) => {
+        onClick?.(e);
+        if (!e.defaultPrevented && !disabled) onCheckedChange?.(!checked);
+      }}
+      {...props}
+    >
+      <span data-slot="switch-thumb" />
+    </button>
   );
 }

@@ -1,0 +1,52 @@
+# 01 · 统一入口与工具协议
+
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
+
+![入口与协议](../diagrams/subagent/01-entry.svg)
+
+## 统一门面
+
+`src/subagent.ts` 导出四个父工具规格、编排器、delegationService、runSubagentTool 和类型。子分支的 agent_signal 在 child-runner.ts 受控注入。
+
+`runSubagentTool(call, ctx)` 位于 `tool-adapter.ts`。`DelegationContext extends ResearchContext`，其中 `origin` 与 `parent` 为必填，`orchestrator` 为可选。`parseToolArgs(call.arguments)` 是外部依赖（只需了解语法解析），契约校验另由本模块负责。
+
+`delegationService` 优先使用 Host 注入对象，缺省惰性复用同一备用编排器，主轮的占位和子分支写锁在同一实例中比较。
+
+## 父模型工具路径
+
+| call.name | 执行入口 | 结果 |
+|---|---|---|
+| research | 拒绝 implementation；start → collectSettlements | 单项 formatTaskResult；resultToolStatus 决定状态 |
+| delegate_tasks | startPlan | 默认 collectSettlements 收齐，async/background 立即返回分配的 ID 和初始状态 |
+| manage_agents | manage → TaskBoard、编排器或 mailHistory | status、wait、send、cancel、add_dependency、remove_dependency、replace_task、history。只有 wait 挂起。history 按原归属查询单个任务，无需复活旧句柄 |
+| recover_subagent_tasks | 没有 taskIds 或 []：列记录、核验、递归 canRecover；有 ID：recoverTasks | 只查不运行，或恢复选定尝试及必要上游 |
+
+恢复入口还检查 interruptedInputId 和禁用状态；taskIds 最多 40 项，每项非空且不超过 120 字符，执行前 Set 去重。`canRecoverTransitive` 缓存各节点可恢复性并用 visiting Set 防循环。上游已验收则复用，否则须可恢复。
+
+`SubagentRequestError(403)` 映射到 denied，其他请求错误映射到 error，父轮取消或到期优先标记 cancelled。管理操作先验证范围和字段，整组检查后再取消。
+
+## 异步收件箱
+
+`collectSettlements(assignments, receive)`：
+
+1. pending = Set(taskId)，queue = []，received = Map，sequence = 0。
+2. 为每个 finished 注册一次 then(success, failure)，均调用 publish；Promise 拒绝仍以原记录发事件并标 failed。
+3. publish 用 pending.delete 去重，push 序号事件，wake?.()。
+4. 消费循环无事件时 await new Promise 保存 resolve；事件到达后恢复并消费 queue.splice(0)，调用 receive。
+5. 最终通过 assignments.map 从 received 取值，保持输入顺序。
+
+`failed` 标志是完成 Promise 的拒绝，不是业务状态 `failed` 的同义词。前端实时通知不等于父模型已接收完整工具结果。
+
+## 回执和业务完成程度
+
+批内全 completed → batchStatus=completed；任一 completed/有核验事实/有写入路径 → partial；其余 failed。工具状态在父信号已取消时为 cancelled，整批失败为 unknown，否则 ok。`delegationReceipt` 只传回被引用的证据元数据、事实、验收、缺失键、未解决项、writtenPaths、verification 等。`delegationJson` 将其包装为说明和 JSON 文本。
+
+## 设计审计点（未实测）
+
+- `receive` 回调抛异常没有在收件箱内单独捕获；应核对调用者是否保证回调无异常。
+- 实时结算事件以完成顺序发出，完整工具回执仍待全部结算；不应据此宣传流式传递给父模型。
+- JSON 语法修复不能替代后续严格字段校验。
+
+## 运行中父模型的决策入口
+
+父模型主动 wait 时，即使只选下游，其他分支提出需要答复的问题也能解除等待。所选分支的新增提问在 reports，其余在 questions，回复使用 taskIds 与 replyTo。提前尝试收尾时 collectOutstanding(false) 在首个结果或待处理消息到达时返回，步骤入口调用 takeDecisions 合并通知。单批序列化预算 12000 字符，超出的整条通知留待后续步骤。最后一步才等待剩余普通分支全部结算。后台组独立存活，历史消息不会自行发起新主模型轮次。

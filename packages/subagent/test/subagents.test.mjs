@@ -7,12 +7,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import { agents, createRegistry, data, db, fixtureSettings, load, overrides, readRun, routeFixture, routeState, runAgent, store, tool } from "../../../tests/fixtures/agent-runtime.mjs";
 
 const { runSubagentTool, SubagentOrchestrator } = load("packages/subagent/src/subagent.ts");
-const { ParentDelegation } = load("packages/subagent/src/delegation-policy.ts");
-const { collectSettlements } = load("packages/subagent/src/delegation-inbox.ts");
-const { budgetLimits, ROLES, TokenBudget } = load("packages/subagent/src/role-budget.ts");
-const { assessResult } = load("packages/subagent/src/result-contract.ts");
-const { capabilityScope } = load("packages/subagent/src/capability-scope.ts");
-const { getSubagentTask, listSubagentTasks, registerTask } = load("packages/subagent/src/ownership-claim.ts");
+const { ParentDelegation } = load("packages/subagent/subagent-orchestration/src/delegation-policy.ts");
+const { collectSettlements } = load("packages/subagent/subagent-orchestration/src/delegation-inbox.ts");
+const { budgetLimits, ROLES, TokenBudget } = load("packages/subagent/subagent-contract/src/role-budget.ts");
+const { assessResult } = load("packages/subagent/subagent-contract/src/result-contract.ts");
+const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
+const { getSubagentTask, listSubagentTasks, registerTask } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
 const { agentSessions } = load("packages/session/src/agent-session.ts");
 
 const toolCall = (name, args, id = name) => ({ type: "tool_call", call: { id, name, arguments: JSON.stringify(args) } });
@@ -865,8 +865,8 @@ test("升级预算后旧提交保持幂等，旧短时限任务可按新下限�
 });
 
 for (const count of [4, 7, 40]) {
-  test(`父轮的 ${count} 项分工都在首批直接启动`, async () => {
-    const service = new SubagentOrchestrator();
+  test(`容量充足时父轮的 ${count} 项分工都在首批直接启动`, async () => {
+    const service = new SubagentOrchestrator({ global: count, user: count, session: count, provider: count });
     const release = gate();
     const started = [];
     const source = "原始材料：各分项已核对";

@@ -1,0 +1,194 @@
+# Subagent 函数与文件索引
+
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
+
+下方保留 21 个历史文件的基线索引。新增 capacity.ts、task-board.ts 和 mail.ts，当前共 24 个实现文件。最新签名和宿主调用见文末。
+
+## 01. `src/subagent.ts`
+
+[src/subagent.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/src/subagent.ts) · **统一入口**
+
+- 主要符号：`DELEGATE_SPEC / RESEARCH_SPEC / RECOVER_DELEGATION_SPEC / MANAGE_SPEC`、`delegationService`、`SubagentOrchestrator`、`runSubagentTool`、`DelegationContext / ResearchContext（类型）`
+- 职责：将公共协议、编排器和上下文类型重新导出，无独立执行逻辑。
+
+## 02. `subagent-orchestration/src/tool-adapter.ts`
+
+[subagent-orchestration/src/tool-adapter.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/tool-adapter.ts) · **工具协议适配**
+
+- 主要符号：`runSubagentTool`、`delegationReceipt`、`delegationJson`
+- 职责：解析 JSON、选择注入服务或 standalone；三种工具分支（含预检阶段排除同父轮已尝试失败的 `ctx.origin.inputId` 项）；收集结果并序列化回执。
+
+## 03. `subagent-orchestration/src/orchestrator.ts`
+
+[subagent-orchestration/src/orchestrator.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/orchestrator.ts) · **任务编排**
+
+- 主要符号：`start`、`startPlan`、`recoverTasks`、`continueTask`、`registerAssignments`、`prepare`、`queueAfter`、`launch`、`activeWriteOwner`、`trackParentWrite`、`sendMessage`、`cancel`、`isBusy`、`pendingApproval`、`cancelSession`、`close`
+- 职责：原子登记（含同父轮已尝试失败任务拒绝 409、微调前原读范围 `readScope` 保留与还原、长引用指纹及正常中断未答消息回捞）、能力范围、指纹、DAG、运行项、取消和关闭。
+
+## 04. `subagent-orchestration/src/delegation-policy.ts`
+
+[subagent-orchestration/src/delegation-policy.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/delegation-policy.ts) · **准入与父轮**
+
+- 主要符号：`admitDelegation`、`parseDelegationPlan`、`validTaskKey`、`DelegatedLookups.claim`、`ParentDelegation.assertOpen/track/close/validate/assign`
+- 职责：仅顶层委派；角色范围；DAG 拓扑排序；事实与查询所有权；父轮 deadline。
+
+## 05. `subagent-orchestration/src/delegation-inbox.ts`
+
+[subagent-orchestration/src/delegation-inbox.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/delegation-inbox.ts) · **结算收件箱**
+
+- 主要符号：`collectSettlements`、`publish（局部）`
+- 职责：订阅 finished Promise；pending Set/queue/received Map；实时完成序与最终原始序。
+
+## 06. `subagent-orchestration/src/dependency-context.ts`
+
+[subagent-orchestration/src/dependency-context.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/dependency-context.ts) · **依赖交接**
+
+- 主要符号：`dependencyIssue`、`withDependencyContext`
+- 职责：严格验收上游；D 编号证据和写入路径提示；不扩张权限。
+
+## 07. `subagent-orchestration/src/write-lock.ts`
+
+[subagent-orchestration/src/write-lock.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/write-lock.ts) · **双向写锁**
+
+- 主要符号：`pathKey`、`ownerKey`、`activeWriteOwner`、`trackParentWrite`、`hasParentWriteConflict`、`checkBatchWrites`
+- 职责：路径归一化、同会话 exact/tree 占位、DAG 传递闭包、引用计数释放。
+
+## 08. `subagent-contract/src/task-contract.ts`
+
+[subagent-contract/src/task-contract.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-contract/src/task-contract.ts) · **契约**
+
+- 主要符号：`parseTaskContract`、`normalizeFactKey`、`SubagentRequestError`、`RESEARCH_SPEC/DELEGATE_SPEC/RECOVER_DELEGATION_SPEC`
+- 职责：输入严格校验；Schema 与实际约束；未知字段拒绝。
+
+## 09. `subagent-contract/src/role-budget.ts`
+
+[subagent-contract/src/role-budget.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-contract/src/role-budget.ts) · **角色与预算**
+
+- 主要符号：`ROLES`、`budgetLimits`、`TokenBudget.reserve/settle/exhausted/inputRoom`
+- 职责：角色工具范围；步数、调用数、累计 token、时限；预扣与结算。
+
+## 10. `subagent-contract/src/progress-blockers.ts`
+
+[subagent-contract/src/progress-blockers.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-contract/src/progress-blockers.ts) · **进度看门狗**
+
+- 主要符号：`emptyProgress`、`waitForCleanup`、`TaskWatchdog.progress/pause/close/stopLoop/arm`、`stopReason`
+- 职责：单调时钟；idle、取消宽限、重复输出中止；终态映射。
+
+## 11. `subagent-contract/src/result-contract.ts`
+
+[subagent-contract/src/result-contract.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-contract/src/result-contract.ts) · **验收**
+
+- 主要符号：`unwrapJsonOutput`、`readSubagentReply`、`savedToolExcerpts`、`readReviewConcern`、`readReviewDecision`、`assessResult`、`evidenceContains`、`matchesMeasurement`、`resultToolStatus`、`formatTaskResult`
+- 职责：解析结构化输出、查证据与事实键、校验引文、输出状态。
+
+## 12. `subagent-guardrails/src/capability-scope.ts`
+
+[subagent-guardrails/src/capability-scope.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-guardrails/src/capability-scope.ts) · **能力边界**
+
+- 主要符号：`resolveRevisionFile`、`resolveWriteTarget`、`capabilityScope`、`readPath/writePath/checkUrl/find（返回对象）`
+- 职责：父工具×角色×禁用×资源约束；微调/续聊（`readPath` 对尚未创建的 `readOnlyFiles` 放行至工具报错相对路径、不泄露宿主机绝对路径）；沙箱能力裁决。
+
+## 13. `subagent-guardrails/src/context-boundary.ts`
+
+[subagent-guardrails/src/context-boundary.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-guardrails/src/context-boundary.ts) · **上下文**
+
+- 主要符号：`selectContext`、`boundedContext`、`readEvidence`、`planChildCompaction`、`validateChildCompaction`、`READ_EVIDENCE_SPEC`
+- 职责：显式继承、请求副本压缩、证据回读、历史压缩验证。
+
+## 14. `subagent-guardrails/src/loop-guard.ts`
+
+[subagent-guardrails/src/loop-guard.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-guardrails/src/loop-guard.ts) · **循环检测**
+
+- 主要符号：`StreamRepetition.append/repeatedTail`、`beforeRepeatedTail`、`ToolRepetition.previous/record/endStep`
+- 职责：重复尾部检测、重复结果索引、连续两轮无新结果。
+
+## 15. `subagent-child/src/child-prompt.ts`
+
+[subagent-child/src/child-prompt.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-child/src/child-prompt.ts) · **提示词**
+
+- 主要符号：`makePrompt`、`buildInitialMessages`
+- 职责：构建角色/契约/范围/事实/证据与恢复历史，返回消息和 referenceIndex/prefixCount。
+
+## 16. `subagent-child/src/child-runner.ts`
+
+[subagent-child/src/child-runner.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-child/src/child-runner.ts) · **单任务引擎**
+
+- 主要符号：`runSubagentTask`、`runSteps`、`runCall`、`checkpoint`、`advance`、`confirm（局部）`
+- 职责：初始化、模型异步流、工具调用、预算、证据、审批、检查点、验证欠账跨代保留（`verificationPending`）与增量补证结算。
+
+## 17. `subagent-child/src/child-maintenance.ts`
+
+[subagent-child/src/child-maintenance.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-child/src/child-maintenance.ts) · **维护协程**
+
+- 主要符号：`compactChildHistory`、`reviewCandidate`
+- 职责：在同一子任务预算和追踪下进行压缩与候选复核。
+
+## 18. `subagent-child/src/scoped-tool-executor.ts`
+
+[subagent-child/src/scoped-tool-executor.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-child/src/scoped-tool-executor.ts) · **工具执行**
+
+- 主要符号：`scopedToolSpecs`、`executeScopedTool`、`codeOutcome`、`referencedRevisionFile`、`lookupSignature`、`documentExcerpt`、`resultSource`
+- 职责：二次参数/事实/路径校验；查询认领；审批；调用工具；回执提取。
+
+## 19. `subagent-recovery/src/runtime-types.ts`
+
+2026-12-25 主线整合（`27eebdb`、`5af2600`）。`recoverable(task, paused, verifications?, branched = false)` 是同步判断，供工具预览和编排器登记前共用。分叉且缺少原分工时返回 false。另由调用方核对活动线程和上游。子任务压缩入口 `compactChildHistory(..., keep = 0)` 从执行器接收最终交付预留 Token，压缩输入和输出都受该额度约束。
+
+[subagent-recovery/src/runtime-types.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-recovery/src/runtime-types.ts) · **运行类型**
+
+- 主要符号：`mayHaveWritten`、`recoverable`、`abortable`、`ResearchContext`、`RunningTask`、`ChildChat`、`PendingApprovalStore`、`DelegatedLookupClaimer`
+- 职责：共享运行期接口、恢复判定、取消 Promise.race。
+
+## 20. `subagent-recovery/src/ownership-claim.ts`
+
+[subagent-recovery/src/ownership-claim.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-recovery/src/ownership-claim.ts) · **任务存储**
+
+- 主要符号：`canAccessTasks`、`settleInterrupted`、`isFileRevision`、`latestTaskRetry`、`getTaskThreadState`、`listRecoverableDelegations`、`listRunningDelegations`、`listSubagentThreads`、`subagentName`、`getSubagentTask`、`getInterruptedWrite(s)`、`setSubagentChatActive`、`listSubagentTasks`、`registerTask`、`startQueuedTask`、`checkpointTask`、`settleTask`
+- 职责：SQLite 所有权、幂等登记（含同键 `objective`/`taskKey` 校对）、executor 条件、线程/尝试链、投影、`getInterruptedWrite(s)` 对齐 `RETRYABLE_TASK_STATUSES`、检查点及结算。
+
+## 21. `subagent-recovery/src/write-verification.ts`
+
+[subagent-recovery/src/write-verification.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-recovery/src/write-verification.ts) · **磁盘核验**
+
+- 主要符号：`verifyTaskWrites`、`canSafelyRecoverWrites`
+- 职责：只读文件哈希比较；禁止不安全恢复。
+
+## 22. 恢复与补证调用索引
+
+| 源文件及函数 | 调用与结果 | 副作用和失败路径 |
+|---|---|---|
+| [orchestrator.ts](../../packages/subagent/subagent-orchestration/src/orchestrator.ts) · prepare / launch | 同步准备契约和长引用指纹，按原 ID 重投未答消息，返回记录及完成 Promise | 登记冲突回滚，完成后释放运行项和计时器 |
+| [ownership-claim.ts](../../packages/subagent/subagent-recovery/src/ownership-claim.ts) · registerTask / read | 比较去重键指向的记录、契约指纹、目标与编号，读取快照 | 同步 SQLite 操作，冲突抛出 409 |
+| [child-runner.ts](../../packages/subagent/subagent-child/src/child-runner.ts) · needsVerification / snapshotReferences | 两个同步闭包分别返回待验证标记、预览和引文列表 | 由 checkpoint 写入快照，原文 Map 只留在任务中 |
+| [context-boundary.ts](../../packages/subagent/subagent-guardrails/src/context-boundary.ts) · selectContext / readEvidence | 显式引用生成预览、证据和原文 Map，按编号和偏移或关键字同步分页 | 缺失引用、越权、越界返回错误。受工具步数和令牌预算约束 |
+| [result-contract.ts](../../packages/subagent/subagent-contract/src/result-contract.ts) · assessResult | 执行器用首份验收结果作为 carried，返回重新核对的事实、验收项和缺口 | 不访问数据库，不从旧值覆盖显式无效引文 |
+
+对应回归见 [recovery-boundaries.test.mjs](../../packages/subagent/test/recovery-boundaries.test.mjs) 和 [brute-force-round5.test.mjs](../../packages/subagent/test/brute-force-round5.test.mjs)。
+
+## 2026-12-24 异步分工函数增量
+
+源路径相对 packages/subagent。关联测试为 test/async-delegation.test.mjs，兼容测试为 test/subagents.test.mjs。
+
+| 文件与入口 | 调用链、入参和结果 | 副作用及错误 |
+|---|---|---|
+| src/subagent.ts 与 subagent-contract/src/task-contract.ts | 门面新增 MANAGE_SPEC、delegationService。SIGNAL_SPEC 仅供子执行器。DELEGATE_SPEC 增加分工字段 | 工具说明由父轮及分支按权限注入 |
+| subagent-orchestration/src/delegation-policy.ts | parseDelegationPlan(raw) 同步返回 dispatch、external、channels、scheduling 与原计划。ParentDelegation.ownBackground(group, finished) 跟踪子组，close(detach?: boolean) 异步释放 | 非法类型、频道、依赖和未声明的后台写在启动前拒绝。正常移交才允许后台组继续 |
+| 同目录 orchestrator.ts | constructor(limits?: Partial<CapacityLimits>)。startPlan 返回 plan/assignments，attachBackground(ctx,parent,id) 和 addDependency(ctx,parent,id,source) 同步返回 void。queueAfter 等待追加边，launch 绑定容量和协作回调 | 复用原事务、权限和写锁，跨会话或已领取后不能改边 |
+| 同目录 capacity.ts | ChildCapacity.bind(ctx,signal,watchdog,priority=0): ResearchContext。acquire(keys,signal,watchdog,priority=0) 返回释放函数的 Promise，pump() 同步分配 | 取消从 Set 移除或归还 Map 计数。普通、压缩、复核模型流共用包装器 |
+| 同目录 task-board.ts | TaskBoard.bind、validate、attach、upstream、checkEdge 同步校验和索引。endpoint(record) 产生协作接口。post/send 入队，until(ready,ms,signal) 异步等待，notify 派发，inspect(ids,args,signal) 返回查询快照，drain() 返回未读终态摘要 | 单父轮游标，先查后订阅，条件无解立即返回。消息等待回溯查环，异常释放监听 |
+| 同目录 tool-adapter.ts | delegationService(injected?) 返回同一注入或备用服务。runSubagentTool 异步分派 manage(args,ctx,service) 生成单条回执 | 越权拒绝，等待超时不取消，取消请求与最终结算分开 |
+| subagent-recovery/src/ownership-claim.ts 与 runtime-types.ts | registerTask 对比调度元数据。updateQueuedPlan(owner,record,ids,task?) 条件写库。RunningTask.replan 同步更新等待集合 | 更新失败抛 409，拒绝旧契约重放 |
+| subagent-child/src/child-runner.ts | runSubagentTask 的 runCall 处理 agent_signal 和脚本配额。assessResult 核对阶段事实，fileCommitted 发布版本 | 受原预算、信号和超时约束，消息不能生成工具证据 |
+| ../agent-loop/src/run.ts | executeTurn 注册 manage_agents，collectOutstanding() 为异步生成器，runAgent 在 finally 判断是否移交 | 主脚本占用工作区，补收期间转发审批，未读终态经 check 反馈进入下一次决策 |
+
+### 运行中调整与跨轮调用（adfd6e1 加 2026-12-24 本地变更）
+
+| 源码 | 函数、输入、返回和调用者 | 约束、错误和释放 |
+|---|---|---|
+| subagent-orchestration/src/orchestrator.ts | manage → replan(ctx,parent,id,action,value) 同步改图。queueAfter → stage → validateStage，launch 调用 runSubagentTask | 新 revision 中止旧等待。提前计算与重算复用同一超时和写锁 |
+| 同目录 task-board.ts | checkRemoval(target,source) 返回剩余 ID，alternative(record) 查备选句柄，stage(id,spec,signal) 异步等版本。takeDecisions() 返回 string[]，drain(final=true,signal?) 异步返回摘要 | 不可破坏串行写入，信件按实际交付登记，等待清理定时器和信号 |
+| 同目录 capacity.ts | resizeModelCapacity → resize(changes) 同步调额。bind 包装流，feedback(key,error?) 收缩或恢复，ceiling(key) 返回上限 | 非正整数抛 RangeError，缩容不取消在途流，释放时清理闲置租户 |
+| subagent-recovery/src/mail.ts | TaskBoard 调用 postLetter(owner,sender,recipient,kind,text,replyTo?) 返回 ID，receiveLetter(owner,id,recipient) 登记收取。manage 调 mailHistory(owner,id) 返回有序行 | 同步 SQLite。身份不符或重复答复拒绝，历史查询不登记已读 |
+| subagent-recovery/src/ownership-claim.ts | completedWriteHash(owner,id,path) 返回最终版本或 undefined。backgroundGroups() 返回可恢复组迭代器，reclaimBackground(owner,prior,fingerprint) 返回原 ID 新句柄所用记录，releaseBackground(id) 标记停机 | 条件更新，重新领取失败回滚。主动取消、耗尽预算或不安全写入不重放 |
+| ../runtime/src/background.ts、bootstrap.ts | backgroundContext(owner) 异步装配上下文。启动调用 restoreBackground(resolve) 返回 resumed、deferred 两个 ID 数组。退出调用 close(true) 等待收尾 | 权限重查、过期过滤、按组隔离失败，服务启动不等待模型完成 |
+| subagent-child/src/child-runner.ts | runSubagentTask(input) 异步返回 TaskRecord。阶段换版时递归一次并携带 recompute | 不重置步骤、工具、token 或超时，丢弃陈旧推导 |

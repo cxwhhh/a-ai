@@ -123,6 +123,21 @@ CREATE TABLE IF NOT EXISTS subagent_tasks (
 CREATE INDEX IF NOT EXISTS subagent_tasks_session ON subagent_tasks(session_id, created_at);
 CREATE INDEX IF NOT EXISTS subagent_tasks_retry ON subagent_tasks(session_id, retry_of) WHERE retry_of IS NOT NULL;
 
+-- 父端使用 NULL，分支使用真实任务 ID。会话删除时按外键同步清理，消息不能充当用户授权。
+CREATE TABLE IF NOT EXISTS subagent_mail (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  sender TEXT REFERENCES subagent_tasks(id) ON DELETE CASCADE,
+  recipient TEXT REFERENCES subagent_tasks(id) ON DELETE CASCADE,
+  reply_to TEXT UNIQUE REFERENCES subagent_mail(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK(kind IN ('message','question','reply')),
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  received_at INTEGER,
+  CHECK(sender IS NOT NULL OR recipient IS NOT NULL)
+) STRICT;
+CREATE INDEX IF NOT EXISTS subagent_mail_session ON subagent_mail(session_id,created_at);
+
 -- 一个会话可以启用多个由 Host 注册的 Agent 插件。
 CREATE TABLE IF NOT EXISTS agent_plugin_selection (
   session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,

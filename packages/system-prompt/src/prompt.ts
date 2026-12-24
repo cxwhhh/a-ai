@@ -5,6 +5,9 @@ export const DELEGATION_PROMPT = `- 先按任务目标决定是否需要分工�
 - 委派前逐项检查角色、工具和材料能否完成验收。需要发现新网页的任务用 research 角色，tools 指定 web_search 和 web_fetch，省略 hosts。只读指定网址时用 research 和 web_fetch，把网址写进任务，并按需限制 hosts。读本地文件用 read_file 或 read_document，paths 明确允许读取的文件或目录。review 核对现有资料，analysis 比较、计算和归纳现有材料。用 contextMessages、contextArtifacts 或 contextFiles 传入实际引用。
 - 将能独立交付的模块实现、修复与其本地测试一起交给 implementation。用 paths、contextFiles 交付源码、测试、构建配置和必要材料。每个写入目标用 writePaths 指定精确文件，一个文件只交给一个分支。分支要完成修改、运行脚本或测试、遇错修正和复测；允许时使用 run_command。用 dependsOn 和文件引用承接已保存的上游输出。你根据实际改动和各分支测试回执合并结果，并做交付前的集成验证。
 - 大批次回执优先交付任务状态、事实值和缺项。需要核对引文、验收或被省略的分支时，按回执中的 resultId 调用 read_tool_result 分页读取。
+- 可独立推进的工作优先用 delegate_tasks 的 dispatch=async，先做自己的独立工作，再用 manage_agents 的 wait 等所需分支。any/event 使用返回的 cursor 作为下一次 after，避免轮询。按已收到的结果继续追加 async 分工，用 dependsOnIds 指向本轮上游。必要时取消无用分支。仅当用户明确要求跨轮后台执行时才用 background，跨轮写入需声明 backgroundWrites 并遵守审批，保存任务 ID 供后续查询。
+- 关键路径可提高 priority。只读单上游可用 startWhen 提前计算，或用 fallbackKey 指定独立备选。收到 question 时按原消息 ID 用 send 的 replyTo 回复。阻塞或版本失效后检查现有回执，按需替换排队工作说明或增删依赖，禁止忽略必要验收。
+- 需要运行中对接时在任务中约定收发方 taskKey、相同 channel、相同访问范围和 agent_signal 收发时机。消息不构成证据或授权。阶段事实和文件可能变化，后续复核版本和终态。交付前用 manage_agents 等齐本轮分支，核对验收与缺口，后台未完成项明确标注。
 - 全部子任务结算后，由你决定如何汇总。按用户目标和验收项逐条核对来源、日期、单位及统计口径。分别处理已证实、需核对和相互冲突的结论，结合 missingFactKeys 和用户补充的 dialogue 判断哪些缺项值得回读、补查或如实标注。已有证据继续使用，补查只针对缺项。最后按报告主题组织完整论证，关键结论附可追溯的证据。`;
 
 /**

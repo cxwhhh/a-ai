@@ -1,0 +1,84 @@
+# 02 · 任务编排、并发与双向写锁
+
+> 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
+
+![任务编排](../diagrams/subagent/02-orchestration.svg)
+
+## 2.1 编排器运行对象
+
+`orchestrator.ts` L47–51：`running: Map<string, RunningTask>`、`pendingApprovals`、`writeLocks`、`accepting`。`start`/`continueTask` 可独立执行；`startPlan` 负责批量分工；`recoverTasks` 重建旧 DAG。`activeWriteOwner` 和 `trackParentWrite` 把父轮写入操作交给双向锁。
+
+## 2.2 准入、DAG 与事务
+
+`admitDelegation` 拒绝 disabled.research、depth != 0 和超出角色的显式工具。`parseDelegationPlan` 校验 objective/reason/synthesis/assignments、分工角色与步骤/验收项、事实唯一归属、taskKey、dependsOn；默认 all 的非 implementation 单项使用 research。构造直接依赖索引、下游邻接表和入度，按 Kahn 风格拓扑排序；循环/未知依赖在登记前拒绝。
+
+`startPlan` → `registerAssignments`：parent.assertOpen → 同一同步 SQLite 事务中 settleInterrupted、依拓扑顺序 prepare、parent.validate、checkBatchWrites → 提交后 parent.assign → 依拓扑顺序 launch/queueAfter。
+
+事务失败时不启动已预检的前几个分支。SQLite 调用是同步的，JS 同步段中不经过 await；它不是通用分布式锁，也不保障不同会话或外部程序的文件并发。
+
+## 2.3 prepare逐阶段
+
+| 阶段 | 源码关键动作 | 不变量 |
+|---|---|---|
+| 接入 | accepting、getSubagentTask、getTaskThreadState | 关闭/不存在/活跃/暂停时拒绝 |
+| 恢复 | mayHaveWritten、canSafelyRecoverWrites | 非微调有写入须安全核验；微调不能自动重试 |
+| 契约 | parseTaskContract、历史 timeout 兼容、续聊/微调读权限 | 普通 implementation 续聊禁执行工具并继承 `readOnlyFiles`；微调仅开放单文件但将原 `paths`/`contextFiles` 保留在 `assignment.readScope` 供后续普通续聊还原 |
+| 准入 | admitDelegation、budgetLimits | 角色和有效预算 |
+| 能力 | capabilityScope、scope.find | 明确请求却不可用的工具拒绝 |
+| 上下文 | selectContext、retry upstream、dependencyIssue | 不跳过旧上游验收 |
+| 指令 | 项目规则、taskRequirementsPrompt | 形成 rolePrompt 与指纹输入 |
+| 指纹 | SHA256(...) | 契约排除 name；limits 排除 idleTimeoutMs；兼容缺省 timeout=120000、tokens=24000；包含 scope.identity、继承文本（超 `EXCERPT_CHARS` 长引用追加原文哈希）、provider.id、指令、排序依赖 ID |
+| 幂等键 | parent/inputId/显式键或指纹；background/显式键或 runId；retry/prior.id；followup 或 revision/prior.id/runId | 不同任务来源使用不同键空间 |
+| 登记 | registerTask(...); 返回 record, created, scope, inherited, prompt, prior, followup, verifiedWrites | 相同键不同指纹或 `objective`/`taskKey` 变化 → 409；命中旧记录不重新启动 |
+
+## 2.4 launch
+
+`created=false` 时直接返回已存在 finished 或 Promise.resolve(record)。否则创建 stop、总 timeout（unref）、TaskWatchdog；用 AbortSignal.any 组合任务/父轮/调用方；重建 ChildChat，将未回答消息重新入 pending；首次任务或续聊追加用户消息。调用 `runSubagentTask(...)` 得到 finished，再把运行对象放入 running。`finally` 清除总计时器、关闭 watchdog、删除运行项。parent.track(finished) 把完成承诺纳入父轮生命周期。
+
+进程中断优先用 `unansweredMessages`，并接上 `pendingMessages`。正常结算时 `chat.pending` 已写入 `messages`，`launch` 根据 `result.dialogue.unanswered` 选出最后 N 条用户消息，用原 ID 从历史中移出，再按顺序投递。只对已进历史的补充执行最近三条、每条 1,000 字符的预览限制。
+
+`send` 仅活跃且 chat.save 可用时接收补充，按本次尝试用户消息与 pending 计算最多20条；先 push 再 checkpoint，保存失败 pop 回滚。`sendMessage`/`cancel` 先比较 userId/sessionId。`close` 禁止新接入，abort 所有运行项并等待 allSettled；cancelSession 只取消指定归属。
+
+## 2.5 queueAfter
+
+排队项也进入 running 并预留 writePaths；upstream.map(finished.then(...dependencyIssue...)) → Promise.all。`abortable(ready, signal)` 与取消竞争。上游结果不合格或等待取消则直接结算 queued 记录，不开模型。通过后 `startQueuedTask` 以 executor 和 queued 状态条件领取，拼接 `withDependencyContext`，再 launch。队列 finally 仅当 Map 中 finished 仍是自己才删除，防止误删新运行项。排队时间不占子任务自身 launch timeout，但受父轮共享截止时间约束。
+
+示例：A、B 无依赖并发；C dependsOn A/B。若 A 成功、B partial，则 C blocked，即使 B 有部分事实，也不能视为完整上游验收。
+
+## 2.6 写锁（write-lock.ts）
+
+`pathKey` 将反斜杠转斜杠，posix.normalize，去尾斜杠，非 Linux 小写。`ownerKey` 为 userId+NUL+sessionId。parentWrites 的 exact/tree 引用计数分别表示精确文件/目录级联占位。父写前 `trackParentWrite` 查询子任务并占位；返回幂等 release。子任务在整批 checkBatchWrites 时对照父占位、现有 running、同批其他写者。只有 DAG 传递闭包证明严格先后，才允许同批 A→B 接力写同一文件。待依赖期间也保留写目标。
+
+注意：这是进程内、同会话级协调，不是操作系统文件锁；不同会话、外部进程和直接文件修改不一定被这把锁阻挡。实际写前哈希/审批后版本校验仍必要。
+
+## 2.7 底层调度与取消
+
+- `async` 函数同步执行至 await；LLM I/O 等待时其他任务能运行。
+- Promise.all/allSettled/.then 不是 worker_threads；普通 JS 片段在同一 Node JS 执行线程交错。
+- I/O 由 Node/libuv 与操作系统承载；具体网络、文件 API 的线程使用不能简单归结为每个 Agent 一个线程。
+- 真正子进程边界位于外部 sandbox 的 child_process.spawn（Python/命令/Docker），不是 Orchestrator 创建的 Agent 线程。
+- AbortSignal 为协作取消；Promise.race 不会自动杀掉输掉竞争的工作。底层工具仍需响应 signal，并由 waitForCleanup/finally 清理。
+- DatabaseSync 及较长同步工作可能阻塞其他 JS 任务。并发上限、模型限流和公平性仍需实际压测。
+
+## 2.8 分开登记、等待与交付
+
+![异步调度](../diagrams/subagent/09-async-delegation.svg)
+
+- `packages/agent-loop/src/run.ts` 通过 delegationService 与工具适配器取得同一服务。一次派发只对应一条工具回执。旧 all 路径继续收齐。async 由 startPlan 将每个句柄挂到父轮 TaskBoard，返回任务 ID 后模型可进行下一步。管理调用作为单独批次执行，父模型可以在慢任务未结束时等待指定结果、调整依赖、追加工作。
+- TaskBoard.attach 在 finished 落定时覆盖阶段快照并推进游标。inspect 先读快照，条件不足才通过 until 注册回调。notify 只唤醒条件已满足或已无解的订阅。超时、取消和成功均清理监听器和 Timer。等待期间无轮询模型请求。any 看终态，first_success 和 quorum 用 dependencyIssue 检查完整验收，event 看序号，fact 和 artifact 可提前返回阶段数据。主模型可据此准备独立分工，硬依赖依旧等待上游完整验收。
+- C 排队等 A 时，父轮可以增加 B、移除 A 或替换 C 的工作说明。replan 只接受排队中且未使用频道、阶段或备用策略的普通 async 分支。checkEdge 回溯查环。checkRemoval 检查同路径的活跃写入者仍保持祖先关系，包含经过中间节点的传递依赖。updateQueuedPlan 条件写库再更新内存，旧 revision 的 AbortController 撤销等待。微任务恢复时再次比较 revision，只有最新版本能领取。
+- 提前总结时先补收已结算的结果或响应协作事件，最后一步前收齐普通异步任务。等待仍转发审批，摘要最多 16000 个 UTF-16 码元。未收齐时 ask_user 提示先处理分工，后台组不参与屏障。
+
+## 2.9 请求资源与生命周期
+
+ChildCapacity 为每个编排器持有一个请求队列。模型流开始迭代时一次性检查服务、用户、会话和 provider.id 四项容量。只比较当前可领取的请求，先按用户、会话最近获服务轮次，再按优先级和每等待四次分配增加一级的分值，同分保持插入顺序。脚本调用单独计数。工具等待、审批及通信不持有模型额度，脚本额度覆盖其内部审批。等待容量时暂停空闲看门狗，任务总时限和父轮时限继续走。取消会归还逻辑额度，忽略取消的外部驱动仍可能在运行。数据库 running 包含等待模型额度的尝试，不能用行数推算实际连接数。
+
+普通委派共享父轮时限。background 由独立 ParentDelegation 持有总时限和信号，detached 仅复制必要运行字段，移除旧回调和轨迹。显式后台写入沿用独立审批与写锁。正常移交后由 Host 管理，用户取消或父轮异常关闭时收回未移交的组。同会话按 ID 订阅。重启见[恢复分章](subagent-06-recovery.md)。
+
+### 调额与故障处理
+
+resizeModelCapacity 同步更新全局、用户、会话和模型上限。调低不抢占，调高立即 pump。provider 抛出数值状态 429 或 503 时将该模型并发上限减半并向下取整，最低 1。连续四个流正常结束后增加 1，直至原上限。中途失败清零成功计数，显式改 provider 上限清除旧降额。统计限当前进程，不改变脚本工具。
+
+备用策略只接受两个不同的独立只读来源。登记时将 fallbackKey 解析为实际 fallbackId。主来源未通过验收时，queueAfter 将唯一依赖改为备用 ID，再次等待完整验收。主动取消不触发替代，备用失败不循环。startWhen 分支可提前计算，结果必须经过[版本核对](subagent-05-child.md)。两种策略互斥。
+
+![重规划、重算与重启](../diagrams/subagent/10-workflow.svg)

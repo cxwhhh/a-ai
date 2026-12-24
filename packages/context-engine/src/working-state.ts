@@ -66,7 +66,8 @@ const MAX_PROMPT_CHARS = 1_600;
 
 const READ_TOOLS = new Set(["read_file", "read_document"]);
 const WRITE_TOOLS = new Set(["write_file", "edit_file", "write_document"]);
-const CODE_RUN_TOOLS = new Set(["run_python", "run_command"]);
+/** 仅当 run_command 真正运行代码、测试或静态检查时才视为验证；ls/cat/git diff/pip install 等读看或装包命令不计为已验证。 */
+const VERIFICATION_CMD = /\b(python3?|pytest|node|tsx|ts-node|deno|bun|vitest|jest|mocha|ava|cargo|go|rustc|gcc|g\+\+|clang|javac|java|bash|sh|zsh|make|cmake|ctest|ruff|mypy|flake8|eslint|tsc)\b(?!\s+(-V|--version|-h|--help)\b)(?!\s+-m\s+(pip|venv)\b)|\b(?:npm|pnpm|yarn)\s+(?!(?:install|i|add|remove|rm|uninstall|ci|init|config|login|logout|whoami)\b)[a-z0-9:_-]+/i;
 const CODE_EXT = /\.(?:py|ts|tsx|js|jsx|mjs|cjs|sh)$/i;
 const FAILURE_STATUSES = new Set<ToolStatus>(["error", "timeout", "denied", "unknown"]);
 
@@ -92,6 +93,52 @@ function normalizePath(value: unknown): string {
 function baseName(filePath: string) {
   const parts = filePath.split("/");
   return parts[parts.length - 1] || filePath;
+}
+
+/**
+ * 按路径/词边界检查命令或脚本是否真正提及了目标文件：
+ * 避免 "python scripts/data.py" 因后缀子串匹配而把未运行的 "a.py" 误判为已验证；
+ * `forbidDirPrefix` 为 true 时（仅用于 basename 回退），若命令里已带目录斜杠（如 other/utils.py），则不匹配。
+ */
+function mentionsPath(text: string, candidate: string, forbidDirPrefix = false): boolean {
+  if (!text || !candidate) return false;
+  const normalized = text.replace(/\\/g, "/");
+  let from = 0;
+  while (from <= normalized.length - candidate.length) {
+    const idx = normalized.indexOf(candidate, from);
+    if (idx < 0) return false;
+    const prev = idx > 0 ? normalized[idx - 1] : "";
+    const next = idx + candidate.length < normalized.length ? normalized[idx + candidate.length] : "";
+    const leftOk = (!prev || !/[A-Za-z0-9_.-]/.test(prev)) && (!forbidDirPrefix || prev !== "/");
+    const rightOk = !next || !/[A-Za-z0-9_.-]/.test(next);
+    if (leftOk && rightOk) return true;
+    from = idx + 1;
+  }
+  return false;
+}
+
+function isVerificationCommand(toolName: string, args: Record<string, unknown>): boolean {
+  if (toolName === "run_python") return true;
+  if (toolName !== "run_command") return false;
+  return typeof args.command === "string" && VERIFICATION_CMD.test(args.command);
+}
+
+function extractTodoItems(rawResult: string): WorkingPlanItem[] | null {
+  try {
+    const parsed = JSON.parse(rawResult) as { todos?: unknown[] };
+    if (!Array.isArray(parsed.todos)) return null;
+    const items: WorkingPlanItem[] = [];
+    for (const item of parsed.todos) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const content = typeof rec.content === "string" ? cleanLine(rec.content, 120) : "";
+      const st = rec.status === "completed" || rec.status === "in_progress" ? rec.status : "pending";
+      if (content) items.push({ content, status: st });
+    }
+    return items;
+  } catch {
+    return null;
+  }
 }
 
 function failureTarget(tool: string, args: Record<string, unknown>): string | undefined {
@@ -155,6 +202,23 @@ export function deriveWorkingState(
   const outputsMap = new Map<string, WorkingOutput>();
   let toolInteractions = 0;
 
+  const markVerified = (codeOrCmd: string, seq: number) => {
+    const baseCounts = new Map<string, number>();
+    for (const track of filesMap.values()) {
+      const base = baseName(track.path);
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+    }
+    for (const track of filesMap.values()) {
+      if (track.modifiedSeq < 0) continue;
+      const base = baseName(track.path);
+      // 优先精确匹配完整相对路径；仅当工作态内该文件名唯一且命令里未指定其他目录前缀时，才回退匹配 basename。
+      if (mentionsPath(codeOrCmd, track.path) || (baseCounts.get(base) === 1 && mentionsPath(codeOrCmd, base, true))) {
+        track.verified = true;
+        track.verifiedSeq = seq;
+      }
+    }
+  };
+
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
     if (m.feedback?.kind === "compact") continue;
@@ -202,24 +266,16 @@ export function deriveWorkingState(
         failuresMap.delete(key);
 
         if (call.name === "todo_write") {
-          try {
-            const parsed = JSON.parse(result.content) as { todos?: unknown[] };
-            if (Array.isArray(parsed.todos)) {
-              const items: WorkingPlanItem[] = [];
-              for (const item of parsed.todos) {
-                if (!item || typeof item !== "object") continue;
-                const rec = item as Record<string, unknown>;
-                const content = typeof rec.content === "string" ? cleanLine(rec.content, 120) : "";
-                const st = rec.status === "completed" || rec.status === "in_progress" ? rec.status : "pending";
-                if (content) items.push({ content, status: st });
-              }
-              if (items.length) {
-                planItems = items.slice(0, MAX_PLAN_ITEMS);
-                planSeq = i;
-              }
+          const items = extractTodoItems(result.content);
+          if (items) {
+            if (items.length) {
+              planItems = items.slice(0, MAX_PLAN_ITEMS);
+              planSeq = i;
+            } else {
+              // todo_write 显式提交空数组表示清空当前待办列表，不能继续残留旧计划。
+              planItems = undefined;
+              planSeq = -1;
             }
-          } catch {
-            // 忽略非标准 todo_write 返回
           }
         } else if (READ_TOOLS.has(call.name)) {
           const p = normalizePath(args.path);
@@ -242,15 +298,9 @@ export function deriveWorkingState(
               outputsMap.set(`file:${p}`, { label: baseName(p), kind: "document", path: p });
             }
           }
-        } else if (CODE_RUN_TOOLS.has(call.name)) {
+        } else if (isVerificationCommand(call.name, args)) {
           const codeOrCmd = typeof args.code === "string" ? args.code : typeof args.command === "string" ? args.command : "";
-          for (const track of filesMap.values()) {
-            if (track.modifiedSeq < 0) continue;
-            if (codeOrCmd.includes(track.path) || codeOrCmd.includes(baseName(track.path))) {
-              track.verified = true;
-              track.verifiedSeq = i;
-            }
-          }
+          markVerified(codeOrCmd, i);
         }
       } else if (FAILURE_STATUSES.has(status)) {
         resolvedKeys.delete(key);
@@ -266,11 +316,57 @@ export function deriveWorkingState(
     i = j - 1;
   }
 
-  // 检查 cutoff 之后的本轮约束变动，及时把更早生成的计划与验证标为过时。
+  // 检查 cutoff 之后的本轮约束变动，及时把更早生成的计划与验证标为过时；
+  // 仅当本轮确实发生过约束变更后，才进一步承认本轮内位于新约束之后的 todo_write 与验证命令，解除“永远过时”的死锁，
+  // 同时保证无约束变动的常规工具步骤工作态提示词字节完全一致，不破坏 Prompt Cache。
+  let hasTailConstraint = false;
   for (let k = 0; k < constraintTail.length; k++) {
     const m = constraintTail[k];
     if (m.taskRequirements !== undefined || m.feedback?.kind === "note") {
       lastConstraintSeq = messages.length + k;
+      hasTailConstraint = true;
+    }
+  }
+  if (hasTailConstraint) {
+    for (let k = 0; k < constraintTail.length; k++) {
+      const m = constraintTail[k];
+      if (m.role !== "assistant" || !m.toolCalls?.length) continue;
+      const results = new Map<string, StoredMessage>();
+      let j = k + 1;
+      while (j < constraintTail.length && constraintTail[j].role === "tool") {
+        const tr = constraintTail[j];
+        if (tr.toolCallId) results.set(tr.toolCallId, tr);
+        j++;
+      }
+      const seq = messages.length + k;
+      if (seq > lastConstraintSeq) {
+        for (const call of m.toolCalls) {
+          const result = results.get(call.id);
+          if (!result || toolStatus(result) !== "ok") continue;
+          const args = parseArgs(call.arguments);
+          if (call.name === "todo_write") {
+            const items = extractTodoItems(result.content);
+            if (items) {
+              if (items.length) planSeq = seq;
+              else {
+                planItems = undefined;
+                planSeq = -1;
+              }
+            }
+          } else if (WRITE_TOOLS.has(call.name)) {
+            const p = normalizePath(args.path);
+            const track = p ? filesMap.get(p) : undefined;
+            if (track) {
+              track.modifiedSeq = seq;
+              track.verified = false;
+            }
+          } else if (isVerificationCommand(call.name, args)) {
+            const codeOrCmd = typeof args.code === "string" ? args.code : typeof args.command === "string" ? args.command : "";
+            markVerified(codeOrCmd, seq);
+          }
+        }
+      }
+      k = j - 1;
     }
   }
 

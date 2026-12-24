@@ -6,7 +6,7 @@ import { resolveReadableSession } from "./history";
 const INLINE_TOKENS = 1_200;
 const DELEGATION_PREVIEW_TOKENS = 780;
 export const TOOL_RESULT_PAGE_CHARS = 2_000;
-export const delegationResultTools = new Set(["research", "delegate_tasks", "recover_subagent_tasks"]);
+export const delegationResultTools = new Set(["research", "delegate_tasks", "recover_subagent_tasks", "manage_agents"]);
 const fieldsByTool: Record<string, readonly string[]> = {
   calculator: ["expression", "result", "value", "unit"],
   query_data: ["columns", "rowCount", "truncated"],
@@ -24,33 +24,54 @@ const fieldsByTool: Record<string, readonly string[]> = {
 
 type ResultFields = NonNullable<StoredMessage["toolResult"]>["fields"];
 
+/** 解析委派工具结果中的围栏 JSON：若内文包含代码块围栏，优先尝试截到最后一个闭合围栏。 */
+function parseDelegationFence(content: string): Record<string, unknown> | null {
+  const open = /```json[ \t]*\r?\n/i.exec(content);
+  if (!open) return null;
+  const start = open.index + open[0].length;
+  const lastClose = Math.max(content.lastIndexOf("\r\n```"), content.lastIndexOf("\n```"));
+  if (lastClose > start) {
+    try {
+      const parsed = JSON.parse(content.slice(start, lastClose)) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      // 回退到首个闭合围栏
+    }
+  }
+  const lazy = /```json[ \t]*\r?\n([\s\S]*?)\r?\n```/i.exec(content);
+  if (!lazy) return null;
+  try {
+    const parsed = JSON.parse(lazy[1]) as Record<string, unknown>;
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 /** 从委派工具的围栏 JSON 中提取高层摘要字段，避免多分支大 JSON 灌爆主上下文。 */
 function extractDelegationFields(name: string, content: string, fields: ResultFields) {
-  const match = /```json\s*\r?\n([\s\S]*?)\r?\n```/i.exec(content);
-  if (!match) return;
-  try {
-    const data = JSON.parse(match[1]) as Record<string, unknown>;
-    if (name === "delegate_tasks") {
-      if (typeof data.objective === "string") fields.objective = data.objective.slice(0, 160);
-      if (typeof data.batchStatus === "string") fields.batchStatus = data.batchStatus;
-      if (Array.isArray(data.results)) {
-        fields.branchCount = data.results.length;
-        fields.branches = data.results.slice(0, 12).map((item) => {
-          const r = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-          const facts = Array.isArray(r.facts) ? r.facts.length : 0;
-          const missing = Array.isArray(r.missingFactKeys) ? r.missingFactKeys.length : 0;
-          return `${String(r.name ?? r.taskId ?? "分支").slice(0, 32)}(${String(r.status ?? "unknown")},facts=${facts},missing=${missing})`;
-        });
-      }
-    } else if (name === "research") {
-      if (typeof data.taskId === "string") fields.taskId = data.taskId.slice(0, 80);
-      if (typeof data.status === "string") fields.status = data.status;
-      if (Array.isArray(data.facts)) fields.factCount = data.facts.length;
-      if (Array.isArray(data.evidence)) fields.evidenceCount = data.evidence.length;
-      if (Array.isArray(data.unresolved)) fields.unresolvedCount = data.unresolved.length;
+  const data = parseDelegationFence(content);
+  if (!data) return;
+  if (name === "delegate_tasks" || name === "recover_subagent_tasks" || name === "manage_agents") {
+    if (typeof data.cursor === "number") fields.cursor = data.cursor;
+    if (typeof data.outcome === "string") fields.outcome = data.outcome;
+    if (typeof data.objective === "string") fields.objective = data.objective.slice(0, 160);
+    if (typeof data.batchStatus === "string") fields.batchStatus = data.batchStatus;
+    if (Array.isArray(data.results)) {
+      fields.branchCount = data.results.length;
+      fields.branches = data.results.slice(0, 12).map((item) => {
+        const r = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+        const facts = Array.isArray(r.facts) ? r.facts.length : 0;
+        const missing = Array.isArray(r.missingFactKeys) ? r.missingFactKeys.length : 0;
+        return `${String(r.name ?? r.taskId ?? "分支").slice(0, 32)}(${String(r.status ?? "unknown")},facts=${facts},missing=${missing})`;
+      });
     }
-  } catch {
-    // 非预期格式保留基础字符数与预览，正文仍可完整回读。
+  } else if (name === "research") {
+    if (typeof data.taskId === "string") fields.taskId = data.taskId.slice(0, 80);
+    if (typeof data.status === "string") fields.status = data.status;
+    if (Array.isArray(data.facts)) fields.factCount = data.facts.length;
+    if (Array.isArray(data.evidence)) fields.evidenceCount = data.evidence.length;
+    if (Array.isArray(data.unresolved)) fields.unresolvedCount = data.unresolved.length;
   }
 }
 
@@ -93,10 +114,9 @@ type DelegationRow = { taskId?: string; name?: string; status?: string; canRecov
 
 /** 主模型需要状态、事实值和缺项来继续。原文、验收细节和证据元数据留给分页回读。 */
 function delegationPreview(content: string) {
-  const fence = /\n```json\n([\s\S]*?)\n```/.exec(content);
-  if (!fence) return content.slice(0, 400);
+  const batch = parseDelegationFence(content) as (DelegationRow & { batchStatus?: string; results?: DelegationRow[] }) | null;
+  if (!batch) return content.slice(0, 400);
   try {
-    const batch = JSON.parse(fence[1]) as DelegationRow & { batchStatus?: string; results?: DelegationRow[] };
     const rows = batch.results ?? [batch];
     const text = (value: string | undefined, max: number) => (value ?? "").replace(/\s+/g, " ").slice(0, max);
     const statuses = rows.map((row) => `${text(row.name, 24) || "子任务"} ${row.status ?? "unknown"} ${row.taskId ?? ""}${row.canRecover ? " 可恢复" : ""}`);
@@ -159,28 +179,32 @@ export function readToolResult(
   const trimmedQuery = query?.trim();
   if (trimmedQuery) {
     const needle = trimmedQuery.toLowerCase();
-    const lines = message.content.split(/\r?\n/);
+    // 保留实际换行符长度（\r\n 为 2 字符，\n 为 1 字符），并按 Unicode 码点切片，
+    // 确保返回的 offset 与无 query 分页完全一致，且截断 Emoji/4 字节字符时绝不劈裂代理对。
+    const parts = message.content.split(/(\r?\n)/);
     const hits: { line: number; offset: number; text: string }[] = [];
     let pos = 0;
     let totalMatches = 0;
     let budget = limit;
     let nextOffset: number | null = null;
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const lineLen = Array.from(line).length;
+    for (let i = 0, lineNo = 1; i < parts.length; i += 2, lineNo++) {
+      const line = parts[i];
+      const eol = parts[i + 1] ?? "";
+      const lineChars = Array.from(line);
+      const lineLen = lineChars.length;
       if (pos + lineLen > offset && line.toLowerCase().includes(needle)) {
         totalMatches++;
-        const snippet = line.length > 360 ? line.slice(0, 360) + "…" : line;
+        const snippetChars = lineLen > 360 ? [...lineChars.slice(0, 360), "…"] : lineChars;
         // 至少保证每页推进 1 条命中；若本页已有命中且剩余预算装不下整行，改由下一页从该行完整开始，
         // 避免把命中行拦腰截断（丢失行尾关键词）或让后续短行越序插队。
-        if (nextOffset === null && (hits.length === 0 || snippet.length <= budget)) {
-          hits.push({ line: i + 1, offset: pos, text: snippet.slice(0, Math.max(1, budget)) });
-          budget = Math.max(0, budget - snippet.length - 1);
+        if (nextOffset === null && (hits.length === 0 || snippetChars.length <= budget)) {
+          hits.push({ line: lineNo, offset: pos, text: snippetChars.slice(0, Math.max(1, budget)).join("") });
+          budget = Math.max(0, budget - snippetChars.length - 1);
         } else if (nextOffset === null) {
           nextOffset = pos;
         }
       }
-      pos += lineLen + 1;
+      pos += lineLen + eol.length;
     }
     return {
       resultId, status: toolStatus(message), tool: message.toolResult?.name,

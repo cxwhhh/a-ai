@@ -390,3 +390,28 @@ test("被重复失败保护拦下的工具不启动，也不产生执行中的�
     assert.equal(s.messages.find((message) => message.toolCallId === "guard-3").errorKind, "blocked");
   } finally { tool.run = original; }
 });
+
+test("[回归#18] 统计分析中的子 Agent compact 仅对应压缩阶段，不混入 phases.research 细分之和", () => {
+  const { insertTraceEntry, finishTraceEntry } = load("packages/conversation-trace/src/store.ts");
+  const { readSessionTrace } = load("packages/conversation-trace/src/projection.ts");
+  const s = store.createSession("u");
+  assert.equal(insertTraceEntry(s.id, {
+    id: "trace:reg18-compact", at: 10,
+    meta: { kind: "request", phase: "compact", subagentKind: "compact", runId: "r1", inputId: "i1", step: 1, childStep: 2, parentId: "call-1", taskId: "t1", model: "m", effort: "default" },
+  }, { messages: [], tools: [] }), true);
+  finishTraceEntry(s.id, "trace:reg18-compact", "completed", { blocks: [] });
+  assert.equal(insertTraceEntry(s.id, {
+    id: "trace:reg18-analysis", at: 21,
+    meta: { kind: "request", phase: "research", subagentKind: "analysis", runId: "r1", inputId: "i1", step: 1, childStep: 3, parentId: "call-1", taskId: "t1", model: "m", effort: "default" },
+  }, { messages: [], tools: [] }), true);
+  finishTraceEntry(s.id, "trace:reg18-analysis", "completed", { blocks: [] });
+  const { analysis } = readSessionTrace(s.id, "u", true);
+  assert.equal(analysis.requests.phases.compact, 1);
+  assert.equal(analysis.requests.phases.research, 1);
+  assert.equal(analysis.requests.subagentKinds.compact, 1);
+  assert.equal(analysis.requests.subagentKinds.analysis, 1);
+  const nonCompactSum = Object.entries(analysis.requests.subagentKinds)
+    .filter(([kind]) => kind !== "compact")
+    .reduce((sum, [, n]) => sum + (n ?? 0), 0);
+  assert.equal(nonCompactSum, analysis.requests.phases.research);
+});
