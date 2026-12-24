@@ -275,6 +275,7 @@ M2 与 M3 在共享契约稳定后可以分开推进。优先交付小规模 PPT
 - [ ] 长任务分阶段设超时与资源预算，失败保留已完成文件和可用日志。
   - [x] 2026-12-24，终端 T1～T3 首批实现。按工作区缓存工具探测，支持 `get_environment`、单次 `cwd`、Bash 管道退出码、长日志按账号和会话检索、非零退出重试保护及多种构建和测试命令的验证反馈。已用本机真实 Bash、SQLite 和受控调用验证。
   - [x] 2026-12-24，T4～T5 的本轮后台状态、输入审批、网络变更取消、独立名额与终端卡片已接通。Docker 进程夹具和 Chrome 组件检查通过。终端运行状态只在当前服务进程、当前轮次有效，历史只读日志不能恢复进程。
+  - [x] 2026-12-25，T1～T5 追加回归。Bash、Python、环境探测共享目录解析，区分 PATH 发现与版本观测，PTY 回执控制输入就绪，后台验证按终端 ID 与真实终态结算。macOS Seatbelt 与 Docker 进程夹具联合验证 31 项通过，详见[终端运行时](architecture/terminal-runtime.md)。
   - [ ] T0 / T6 真实 Linux 环境基线、Docker PTY、容器回收及多用户压力仍需实机验收。独立入口为 `node --experimental-strip-types --test packages/terminal-runtime/test/docker.integration.mjs`。真实模型自主选工具和修复成功率尚未测量。
   - [ ] 跨轮保活、服务重启后的活动进程核验与恢复、独立 Runner 权限收敛仍未实施。
 

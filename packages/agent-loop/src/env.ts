@@ -82,8 +82,8 @@ async function probeSandbox(workspace: string): Promise<string> {
       .filter((p) => p && !/^(pip|setuptools|wheel)$/i.test(p));
     const cmds = cmdPart.split("\n").map((s) => s.trim()).filter(Boolean);
     const text = [
-      `- 运行代码的沙箱：${head.trim() || "Python"}。已安装的 Python 包：${pkgs.length ? pkgs.slice(0, MAX_PKGS).join("、") + (pkgs.length > MAX_PKGS ? ` 等 ${pkgs.length} 个` : "") : "（未探测到）"}。这是有限的探测快照，未列出的包按需核实。`,
-      cmds.length ? `- 终端里可用的命令：${cmds.join("、")}。` : "",
+      `- Python 解释器探测结果为 ${/^Python \d+\.\d+(?:\.\d+)?$/.test(head.trim()) ? head.trim() : "版本未确认"}。隔离探测发现的包：${pkgs.length ? pkgs.slice(0, MAX_PKGS).join("、") + (pkgs.length > MAX_PKGS ? ` 等 ${pkgs.length} 个` : "") : "（未探测到）"}。实际可用性以导入结果为准。`,
+      cmds.length ? `- 只读 PATH 中发现的程序入口（未验证运行依赖）：${cmds.join("、")}。需要时先查 get_environment，再用单条版本命令核实。` : "",
     ]
       .filter(Boolean)
       .join("\n");

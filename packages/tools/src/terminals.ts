@@ -31,7 +31,7 @@ export const listTerminals: Tool = {
 };
 
 export const writeStdin: Tool<{ terminal_id: string; chars: string; wait_ms?: number }> = {
-  spec: { name: "write_stdin", description: "向本轮 tty 终端输入普通文本。提交一行需带换行。不得输入密码、密钥或被拒绝的命令。输入会进入对话记录。",
+  spec: { name: "write_stdin", description: "仅在本轮 tty 的 input_ready 为 true 且程序等待输入时使用。提交一行需带换行。不得输入密码、密钥或被拒绝的命令。输入会进入对话记录。",
     parameters: { type: "object", properties: { terminal_id, chars: { type: "string" }, wait_ms }, required: ["terminal_id", "chars"] } },
   async run({ terminal_id, chars, wait_ms }, ctx) { return write(ctx, terminal_id, chars, wait_ms); },
 };

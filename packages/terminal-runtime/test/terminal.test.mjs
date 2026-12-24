@@ -1,14 +1,17 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, rmdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { data, db, load } from "../../../tests/fixtures/agent-runtime.mjs";
 
 process.env.A_SANDBOX = process.platform === "darwin" ? "seatbelt" : "local";
 process.env.A_SANDBOX_DIRS = "";
+process.env.A_SANDBOX_NETWORK = "0";
 const { prepare } = load("packages/tool-runtime/src/validate.ts");
 const command = prepare(load("packages/tools/src/run-command.ts").runCommand);
 const { getEnvironment } = load("packages/tools/src/get-environment.ts");
+const { runPython } = load("packages/tools/src/run-python.ts");
+const sandbox = load("packages/sandbox/src/sandbox.ts");
 const { readTerminal } = load("packages/tools/src/terminals.ts");
 const { TerminalOutput, diagnose } = load("packages/terminal-runtime/src/output.ts");
 const { inferStatus } = load("packages/protocol/src/lib/shared.ts");
@@ -133,4 +136,116 @@ test("后台启动不算验证成功，回读终态后才结算", () => {
   assert.match(v.check().content, /read_terminal/);
   v.observe({ name: "read_terminal", arguments: '{"terminal_id":"job"}' }, { content: '{"terminal_id":"job","status":"completed","exitCode":0}' });
   assert.equal(v.check(), null);
+});
+
+test("终端观测或输入失败不结算进程，允许同一 ID 继续报告真实终态", () => {
+  for (const name of ["read_terminal", "write_stdin", "stop_terminal"]) {
+    const v = new Verifier(4);
+    const read = { name: "read_terminal", arguments: '{"terminal_id":"job"}' };
+    v.observe(call("npm test"), { content: '{"terminal_id":"job","status":"running","exitCode":null}' });
+    v.observe({ ...read, name }, { isError: true, content: "参数错误" });
+    v.observe(read, { content: "无效响应" });
+    v.observe(read, { content: '{"terminal_id":"other","status":"completed","exitCode":0}' });
+    assert.match(v.check().content, /read_terminal/);
+    v.observe(read, { content: '{"terminal_id":"job","status":"completed","exitCode":0}' });
+    assert.equal(v.check(), null);
+  }
+});
+
+test("后台进程失败与超时仍由验证器报告，停止和取消不冒充测试通过", () => {
+  for (const status of ["failed", "timeout", "cancelled"]) {
+    const v = new Verifier(3);
+    v.observe(call("npm test"), { content: '{"terminal_id":"job","status":"running","exitCode":null}' });
+    v.observe({ name: "read_terminal", arguments: '{"terminal_id":"job"}' }, {
+      content: JSON.stringify({ terminal_id: "job", status, exitCode: null, timedOut: status === "timeout" }),
+    });
+    if (status === "cancelled") assert.equal(v.check(), null);
+    else assert.match(v.check().content, /超时|退出码/);
+  }
+});
+
+test("晚到的停止回执根据原进程退出码结算", () => {
+  const v = new Verifier(3);
+  v.observe(call("npm test"), { content: '{"terminal_id":"job","status":"running","exitCode":null}' });
+  v.observe({ name: "stop_terminal", arguments: '{"terminal_id":"job"}' }, {
+    content: '{"terminal_id":"job","stopped":true,"status":"failed","final_status":"failed","exitCode":2}',
+  });
+  assert.match(v.check().content, /退出码 2/);
+});
+
+test("跨工具共享工作区内的会话目录，显式目录与其他会话互不污染", unix, async () => {
+  const dir = "a b";
+  writeFileSync(path.join(workspace, dir, "probe_sample.py"), "value = 42\n");
+  await run("cd 'a b'");
+  const env = JSON.parse((await getEnvironment.run({ tools: ["bash"] }, ctx)).content);
+  assert.equal(path.basename(env.cwd), dir);
+  assert.equal(JSON.parse((await getEnvironment.run({ cwd: "." }, ctx)).content).ranIn, ".");
+  const python = async (args) => JSON.parse((await runPython.run(args, ctx)).content);
+  const result = await python({ code: "import probe_sample; print(probe_sample.value)" });
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "42");
+  assert.equal(result.ranIn, dir);
+  assert.equal((await python({ cwd: ".", code: "print(1)" })).ranIn, ".");
+  await assert.rejects(python({ cwd: "..", code: "print(1)" }), /授权|工作区/);
+  assert.equal((await run("pwd")).ranIn, dir);
+  const other = JSON.parse((await getEnvironment.run({}, { ...ctx, sessionId: "other" })).content);
+  assert.equal(path.basename(other.cwd), path.basename(workspace));
+  await run("cd ..");
+});
+
+test("失效目录不会让待写入文件静默落入根目录", unix, async () => {
+  mkdirSync(path.join(workspace, "vanished"));
+  await run("cd vanished");
+  rmdirSync(path.join(workspace, "vanished"));
+  await assert.rejects(run("touch wrong-place"), /已失效/);
+  assert.equal(existsSync(path.join(workspace, "wrong-place")), false);
+  assert.equal((await run("pwd")).ranIn, ".");
+});
+
+test("目录回执跨块传输时不截断目录名或泄露标记", unix, async (t) => {
+  t.mock.method(sandbox, "runInSandbox", async (opts) => {
+    opts.onData("out", "ok\n\x1eA_");
+    opts.onData("out", "AI_CWD:" + workspace + "/a");
+    opts.onData("out", " b\n");
+    return { code: 0, timedOut: false };
+  });
+  const result = JSON.parse((await command.run({ command: "pwd" }, { ...ctx, sessionId: "split" })).content);
+  assert.equal(result.output, "ok");
+  assert.equal(result.cwd, "a b");
+});
+
+test("程序发现只检查路径，受控版本命令的真实结果决定可用性", unix, async () => {
+  const bin = path.join(workspace, ".local/bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, "aai_probe"), "#!/bin/bash\ntouch executed\necho ENOTFOUND >&2\nexit 1\n", { mode: 0o755 });
+  const probe = async () => JSON.parse((await getEnvironment.run({ tools: ["aai_probe", "nothing_here", "git"] }, ctx)).content);
+  const first = await probe();
+  assert.equal(first.tools.aai_probe, true);
+  assert.equal(first.capabilities.aai_probe.status, "unknown");
+  assert.equal(first.capabilities.aai_probe.readonlyPath, false);
+  assert.equal(first.capabilities.nothing_here.status, "missing");
+  assert.equal((await run("test ! -f executed")).exitCode, 0);
+  await run("git --version");
+  assert.equal((await probe()).capabilities.git.status, "available");
+  const failed = await run("aai_probe --version");
+  assert.equal(failed.exitCode, 1);
+  assert.doesNotMatch(failed.note ?? "", /Docker/);
+  assert.equal((await probe()).capabilities.aai_probe.status, process.platform === "darwin" ? "restricted" : "broken");
+  const other = JSON.parse((await getEnvironment.run({ tools: ["git"] }, { ...ctx, sessionId: "other" })).content);
+  assert.equal(other.capabilities.git.status, "unknown");
+});
+
+test("Seatbelt 启动异常保留故障层级和退出码，网络诊断区分后端", async (t) => {
+  t.mock.method(sandbox, "runInSandbox", async (opts) => {
+    opts.onData("err", "sandbox-exec: sandbox_apply: Operation not permitted");
+    return { code: 71, timedOut: false };
+  });
+  await assert.rejects(getEnvironment.run({}, ctx), /Seatbelt.*71/);
+  assert.equal(diagnose("pwd", 71, false, "sandbox-exec: sandbox_apply: Operation not permitted", false), "sandbox_error");
+  for (const mode of ["docker", "seatbelt", "local"]) {
+    const note = sandbox.networkHint("ENOTFOUND", { ...sandbox.sandboxInfo(), mode, network: false });
+    if (mode === "docker") assert.match(note, /Docker/);
+    if (mode === "seatbelt") assert.match(note, /Seatbelt/);
+    if (mode === "local") assert.equal(note, undefined);
+  }
 });

@@ -497,8 +497,10 @@ export function dockerProblem(): Promise<string | null> {
  * 不然它会以为是网站挂了、换个网址或加重试再来一遍。
  */
 const NET_ERROR = /Network is unreachable|Temporary failure in name resolution|Name or service not known|nodename nor servname|Could not resolve host|getaddrinfo|EAI_AGAIN|ENOTFOUND|ENETUNREACH|NewConnectionError|Max retries exceeded|URLError|Failed to establish a new connection|Could not fetch URL|No matching distribution found/i;
-export function networkHint(output: string): string | undefined {
-  if (sandboxInfo().network || !NET_ERROR.test(output)) return undefined;
+export function networkHint(output: string, info = sandboxInfo()): string | undefined {
+  // 本机模式不实施网络隔离。Seatbelt 由启动配置控制，Docker 设置无法更改其策略。
+  if (info.mode === "local" || info.network || !NET_ERROR.test(output)) return undefined;
+  if (info.mode === "seatbelt") return "macOS Seatbelt 当前禁止联网。请使用已缓存的依赖，或由部署者核对 A_SANDBOX_NETWORK 启动配置。";
   return "沙箱联网已关闭，请在设置的沙箱区域开启 Docker 沙箱联网。当前请求中重试无效；也可以用 web_search / web_fetch 查网页、download_file 下载文件。";
 }
 

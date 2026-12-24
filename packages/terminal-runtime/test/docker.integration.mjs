@@ -48,9 +48,16 @@ test("Linux 真容器：只读工作区、可写临时目录、交互、前后�
     assert.equal(interactive.status, "running");
     const terminal_id = interactive.terminal_id;
     assert.equal((await run("test -f check.txt")).exitCode, 0);
+    let state = interactive;
+    for (let round = 0; !state.input_ready && state.status === "running" && round < 20; round++) {
+      state = JSON.parse((await readTerminal.run({ terminal_id, wait_ms: 200 }, ctx)).content);
+    }
+    assert.equal(state.input_ready, true);
     await writeStdin.run({ terminal_id, chars: "example\n" }, ctx);
     const done = JSON.parse((await readTerminal.run({ terminal_id, wait_ms: 5000 }, ctx)).content);
     assert.equal(done.exitCode, 0);
+    assert.equal(done.input_ready, false);
+    assert.doesNotMatch(done.output, /AAI_PTY_READY_/);
     assert.match(done.output, /received-example/);
     const job = await run("sleep 30", { mode: "background" });
     assert.equal(job.status, "running");

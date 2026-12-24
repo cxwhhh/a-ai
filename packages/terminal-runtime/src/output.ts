@@ -88,6 +88,7 @@ export function readLog(owner: Owner, id: string, options: Page) {
 export function diagnose(command: string, code: number | null, timeout: boolean, text: string, network: boolean) {
   if (timeout) return "timeout";
   if (code === 0) return undefined;
+  if (/sandbox-exec:.*sandbox_apply/i.test(text)) return "sandbox_error";
   if (/read-only file system|EROFS/i.test(text)) return "readonly_filesystem";
   if (/no space left|ENOSPC|disk quota exceeded/i.test(text)) return "disk_full";
   if (/out of memory|heap limit|MemoryError/i.test(text)) return "out_of_memory";

@@ -1,9 +1,9 @@
-import { existsSync, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import { audit } from "../../telemetry/src/audit";
-import { checkCommand, networkHint, runInSandbox, sandboxEnv, sandboxInfo, sandboxRoot, within } from "../../sandbox/src/sandbox";
+import { checkCommand, networkHint, runInSandbox, sandboxEnv, sandboxInfo, sandboxRoot } from "../../sandbox/src/sandbox";
 import type { Tool, ToolContext } from "../../tool-runtime/src/types";
-import { commandDirectory } from "../../terminal-runtime/src/directory";
+import { executionDirectory, saveDir } from "../../terminal-runtime/src/directory";
+import { recordVersion } from "../../terminal-runtime/src/capabilities";
 import { TerminalOutput, diagnose } from "../../terminal-runtime/src/output";
 import { classify } from "../../terminal-runtime/src/policy";
 import { startTerminal } from "../../terminal-runtime/src/manager";
@@ -14,7 +14,6 @@ const DEFAULT_TIMEOUT = 60_000;
 const MAX_TIMEOUT = 600_000;
 /** 实时输出每隔多久推一次给前端（合并成一段，避免一行一个事件） */
 const FLUSH_MS = 100;
-const TEMP_CWD = "临时目录";
 
 /**
  * 终端工具：在工作区里执行一条 bash 命令（和 Claude Code 的 Bash 工具同一类）。
@@ -85,15 +84,10 @@ export const runCommand: Tool<{
     }
     const info = sandboxInfo();
     const temporary = useTemporaryStorage(requested);
-    if (temporary && info.mode !== "docker") throw new Error("临时执行模式需要 Docker 沙箱");
-    await fs.mkdir(ctx.workspace, { recursive: true });
-    const root = sandboxRoot(ctx.workspace);
     const background = mode === "background";
     if (background && (!temporary || !currentRunScope() || outputs?.length || !ctx.confirm))
       throw new Error("后台终端需要 Docker 临时轮次及审批，交付请在完成后用前台命令 outputs");
-    const explicit = requestedDir == null ? undefined : await commandDirectory(root, requestedDir, temporary);
-    const cwd = explicit?.dir ?? (temporary ? root : await currentDir(ctx, root));
-    const ranIn = temporary && !explicit ? (currentRunScope() ? "/tmp/aai-scratch" : TEMP_CWD) : showDir(root, cwd);
+    const { root, cwd, ranIn, remember, setup, spawnCwd, forgetInvalid } = await executionDirectory(ctx, requestedDir, temporary);
     const log = {
       userId: ctx.userId ?? "",
       sessionId: ctx.sessionId,
@@ -142,11 +136,10 @@ export const runCommand: Tool<{
     // （以前用第 4 个管道 fd 3 传目录，但 docker exec 只转发 stdout/stderr，所以改成标记行，收到后从输出里去掉）
     // Windows 的 Git Bash 里 pwd 是 /c/Users/… 这种写法，用 cygpath -w 换回 C:\Users\…，才能和工作区路径对上
     const pwd = process.platform === "win32" && info.mode !== "docker" ? `$(cygpath -w "$(pwd -P)")` : "$(pwd -P)";
-    const remember = !temporary && !explicit;
     const trap = remember ? `trap 'printf "\\n${MARK}%s\\n" "${pwd}"' EXIT\n` : "";
-    const script = `${explicit?.setup ?? ""}set -o pipefail\n${trap}${cmd}`;
+    const script = `${setup}set -o pipefail\n${trap}${cmd}`;
     const options = {
-      sessionId: ctx.sessionId, workspace: ctx.workspace, cwd: info.mode === "docker" && explicit ? root : cwd,
+      sessionId: ctx.sessionId, workspace: ctx.workspace, cwd: spawnCwd,
       script, temporary, outputs, env: sandboxEnv(root, level.readonly && !background), timeoutMs: timeout, signal: ctx.signal,
     };
     if (background) return startTerminal(ctx, options, log, !!tty, yield_time_ms);
@@ -164,12 +157,21 @@ export const runCommand: Tool<{
       }
     };
     let finalDir = "";
+    let partial = "";
     const t0 = Date.now();
     const r = await runInSandbox({
       ...options,
       onData(s, d) {
-        if (remember && s === "out" && d.includes(MARK)) {
-          const m = new RegExp(`\\n?${MARK}(.*)\\n?`).exec(d);
+        if (remember && s === "out") {
+          // EXIT 回执可能跨多个数据块。只暂存不完整的标记行，普通输出仍实时推送。
+          d = partial + d;
+          partial = "";
+          const start = d.lastIndexOf(MARK[0]);
+          if (start >= 0 && !d.includes("\n", start) && d.length - start <= 8192) {
+            partial = d.slice(start);
+            d = d.slice(0, start);
+          }
+          const m = new RegExp(`\\n?${MARK}([^\\r\\n]*)\\r?\\n`).exec(d);
           if (m) {
             finalDir = m[1];
             d = d.replace(m[0], "");
@@ -184,15 +186,20 @@ export const runCommand: Tool<{
       audit({ ...log, decision: "allowed", reason: "启动或交付失败", durationMs: Date.now() - t0 });
       throw error;
     }).finally(() => {
+      if (partial) { out.push(partial); live.out += partial; }
       if (flushTimer) clearTimeout(flushTimer);
       flush();
     });
 
     // ---- 4. 记住目录，记审计，整理结果 ----
-    const dir = !remember ? { shown: ranIn, reset: false } : saveDir(ctx, root, finalDir.trim());
     const output = clean(out.text());
+    forgetInvalid(r.code, output);
+    const dir = !remember ? { shown: ranIn, reset: false } : saveDir(ctx, root, finalDir);
     const evidence = r.code !== 0 ? out.evidence() : undefined;
-    const notes = [dir.reset && "命令结束时的目录不在允许范围内，已回到工作区根目录", r.code !== 0 && networkHint(output), !temporary && cdHint(output, ranIn)].filter(Boolean);
+    const errorKind = diagnose(cmd, r.code, r.timedOut, evidence ? evidence + "\n" + output : output, info.mode === "local" || info.network);
+    if (!ctx.signal?.aborted && info.network === sandboxInfo().network && !output.includes("AAI_CWD_INVALID"))
+      recordVersion(ctx, { ranIn, temporary }, cmd, errorKind);
+    const notes = [dir.reset && "命令结束时的目录不在允许范围内，已回到工作区根目录", r.code !== 0 && networkHint(output, info), !temporary && cdHint(output, ranIn)].filter(Boolean);
     audit({
       ...log,
       decision: "allowed",
@@ -210,7 +217,7 @@ export const runCommand: Tool<{
         truncated: out.dropped > 0,
         ...out.save(ctx),
         duration_ms: Date.now() - t0,
-        error_kind: diagnose(cmd, r.code, r.timedOut, evidence ? evidence + "\n" + output : output, info.network),
+        error_kind: errorKind,
         error_excerpt: evidence,
         ranIn,
         cwd: dir.shown,
@@ -267,52 +274,6 @@ async function runScopedCommand(command: string, purpose: string, timeoutMs: num
 
 /** 目录标记：\x1e（记录分隔符）开头，正常输出里几乎不会出现 */
 const MARK = "\x1eA_AI_CWD:";
-
-/* ---------------- 当前目录 ---------------- */
-
-/**
- * 每个会话当前所在的目录（沙箱里看到的路径）。存在内存里：服务重启后回到工作区根目录。
- * 允许停在工作区或授权目录里（cd 到授权目录查文件，下一条命令还在那里）。
- */
-const dirs = new Map<string, string>();
-
-const allowedRoots = (root: string) => [root, ...sandboxInfo().dirs.map((d) => d.path)];
-const inside = within;
-
-async function currentDir(ctx: ToolContext, root: string) {
-  const d = dirs.get(ctx.sessionId);
-  if (!d || !inside(d, allowedRoots(root))) return root;
-  if (sandboxInfo().mode === "docker") return d; // 目录在容器里，这里看不到；不存在的话 docker exec 会报错，下次自动回根目录
-  try {
-    if ((await fs.stat(d)).isDirectory()) return d;
-  } catch {
-    /* 目录被删了：回到根目录 */
-  }
-  return root;
-}
-
-function saveDir(ctx: ToolContext, root: string, finalDir: string) {
-  // pwd -P 给的是真实路径，工作区路径可能经过软链接（macOS 的 /var → /private/var），比较前把两边都换成真实路径
-  const realRoot = sandboxInfo().mode === "docker" || !existsSync(root) ? root : realpathSync(root);
-  // 没拿到目录标记（命令被超时 / 停止杀掉了）：留在原来的目录
-  let dir = !finalDir ? (dirs.get(ctx.sessionId) ?? root) : finalDir.startsWith(realRoot) ? root + finalDir.slice(realRoot.length) : finalDir;
-  let reset = false;
-  if (!inside(dir, allowedRoots(root))) {
-    reset = true;
-    dir = root;
-  }
-  dirs.set(ctx.sessionId, dir);
-  return {
-    shown: showDir(root, dir),
-    reset
-  };
-}
-
-/** 显示给模型的目录：工作区里用相对路径（. = 根目录），授权目录用绝对路径 */
-function showDir(root: string, dir: string) {
-  const rel = path.relative(root, dir);
-  return rel.startsWith("..") || path.isAbsolute(rel) ? dir : rel || ".";
-}
 
 /**
  * cd 失败最常见的原因：已经在那个目录里了，又 cd 一次相对路径（cd proj → proj/proj 不存在）。

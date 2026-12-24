@@ -162,7 +162,7 @@ test("Docker 临时验证与账号工作区分开，Python 源码通过标准输
   const python = runPython.run({ code, temporary: true }, context);
   await Promise.race([pythonSpawned, python.then(() => assert.fail("Python 应启动 Docker 子进程"))]);
   const pythonArgs = execs.at(-1);
-  assert.ok(pythonArgs.at(-1).includes('exec python3 "$TMPDIR/run.py"'));
+  assert.match(pythonArgs.at(-1), /exec python3 -c .*runpy\.run_path.*"\$TMPDIR\/run\.py"/);
   const pythonChild = children.at(-1);
   let received = "";
   for await (const chunk of pythonChild.stdin) received += chunk.toString();
@@ -224,6 +224,7 @@ test("子任务 Python 只接收所选文件，不挂载工作区，断网且退
   assert.match(JSON.parse((await running).content).stdout, /核验内容/);
   assert.ok(commands.slice(start).some(([action, flag, target]) => action === "rm" && flag === "-f" && target === name));
   await assert.rejects(runPython.run({ code, temporary: false }, context), /隔离计算/);
+  await assert.rejects(runPython.run({ code, cwd: "." }, context), /隔离目录/);
   await assert.rejects(runPython.run({ code, outputs: ["new.txt"] }, context), /隔离计算/);
 });
 
@@ -357,6 +358,7 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
       const job = JSON.parse((await runCommand.run(args, ctx)).content);
       terminal_id = job.terminal_id;
       assert.equal(job.status, "running");
+      assert.equal(job.input_ready, false);
       await launched;
       // 假子进程在 spawn 返回前就发出通知，让执行器先绑定 stdin 和 close。
       await new Promise(setImmediate);
@@ -370,6 +372,16 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
         const full = JSON.parse((await runCommand.run({ ...args, yield_time_ms: 100 }, ctx)).content);
         assert.match(full.error, /并发上限/);
         const input = { terminal_id, chars: "echo ok\n", wait_ms: 0 };
+        // 即使 CLI 已绑定 stdin，容器中真实 PTY 的回执仍可能分两次到达。
+        const marker = "AAI_PTY_READY_" + terminal_id;
+        assert.ok(execs.some(args => args.at(-1).includes(marker)));
+        child.stdout.write(marker.slice(0, 9));
+        await assert.rejects(writeStdin.run(input, ctx), /input_ready/);
+        assert.equal(child.stdin.read(), null);
+        child.stdout.write(marker.slice(9));
+        assert.equal(JSON.parse((await readTerminal.run({ terminal_id }, ctx)).content).input_ready, true);
+        await assert.rejects(writeStdin.run({ ...input, wait_ms: -1 }, ctx), /wait_ms/);
+        await assert.rejects(readTerminal.run({ terminal_id, wait_ms: 0.1 }, ctx), /wait_ms/);
         await assert.rejects(writeStdin.run({ ...input, chars: "sudo ls\n" }, ctx), /不允许输入/);
         assert.equal(JSON.parse((await writeStdin.run(input, { ...ctx, confirm: async () => false })).content).denied, true);
         assert.equal(child.stdin.read(), null);
@@ -402,7 +414,9 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
         await new Promise(setImmediate);
         const stopped = stopTerminal.run({ terminal_id }, ctx);
         child.emit("close", 137, null);
-        assert.equal(JSON.parse((await stopped).content).final_status, "cancelled");
+        const receipt = JSON.parse((await stopped).content);
+        assert.equal(receipt.final_status, "cancelled");
+        assert.equal(receipt.input_ready, false);
         assert.equal((await stopping).status, 204);
       }
     });
@@ -432,6 +446,8 @@ test("管理员修改网络策略后后台任务停止，旧交互输入不能�
     await new Promise(setImmediate);
     const child = children.at(-1);
     try {
+      child.stdout.write("AAI_PTY_READY_" + terminal_id);
+      assert.equal(JSON.parse((await readTerminal.run({ terminal_id }, ctx)).content).input_ready, true);
       const start = commands.length;
       policy.saveNetworkPolicy("owner", false);
       assert.ok(commands.slice(start).some(args => args.at(-1).includes(".cancelled")));
@@ -439,5 +455,26 @@ test("管理员修改网络策略后后台任务停止，旧交互输入不能�
     } finally { child.emit("close", 137, null); }
     const r = await readTerminal.run({ terminal_id, wait_ms: 500 }, ctx);
     assert.equal(JSON.parse(r.content).status, "cancelled");
+  });
+});
+
+test("终端先自然退出再停止，回执保留失败证据", async () => {
+  const { runCommand } = load("packages/tools/src/run-command.ts");
+  const { stopTerminal, readTerminal } = load("packages/tools/src/terminals.ts");
+  const manager = new storage.StorageManager(path.join(data, "late-stop-manager"));
+  const ctx = { userId: "owner", sessionId: "late-stop", workspace: path.join(data, "late-stop-ws"), confirm: async () => true };
+  await manager.withRun("owner", async () => {
+    const spawned = once(spawns, "spawn");
+    const started = await runCommand.run({ command: "npm test", mode: "background", yield_time_ms: 0 }, ctx);
+    const { terminal_id } = JSON.parse(started.content);
+    await spawned;
+    await new Promise(setImmediate);
+    children.at(-1).emit("close", 2, null);
+    await readTerminal.run({ terminal_id, wait_ms: 500 }, ctx);
+    const result = JSON.parse((await stopTerminal.run({ terminal_id }, ctx)).content);
+    assert.equal(result.final_status, "failed");
+    assert.equal(result.status, "failed");
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.error_kind, "test_failed");
   });
 });

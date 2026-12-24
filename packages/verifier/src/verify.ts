@@ -68,15 +68,22 @@ export class Verifier {
       }
     } else if (["run_command", "read_terminal", "write_stdin", "stop_terminal"].includes(call.name)) {
       const r = result.isError ? null : parseArgs(result.content);
-      const id = String(r?.terminal_id ?? args.terminal_id ?? "");
-      if (call.name === "stop_terminal" && r?.stopped) { this.pending.delete(id); return; }
+      const id = String(r?.terminal_id ?? "");
+      // 分页失败、输入被拒或停止请求失败都不能证明底层进程已经退出。
+      // 只消费本次请求对应的终态，保留 pending 供后续 read_terminal 继续核验。
+      if (call.name !== "run_command") {
+        if (!r || !id || id !== args.terminal_id || !this.pending.has(id)) return;
+        if (call.name === "stop_terminal" && (!r.stopped || r.final_status !== r.status)) return;
+        if (!["completed", "failed", "timeout", "cancelled"].includes(String(r.status))) return;
+        if (r.status === "completed" && typeof r.exitCode !== "number") return;
+      }
       if (r?.denied || result.status === "denied") return;
       const cmd = call.name === "run_command" ? String(args.command ?? "") : this.pending.get(id);
       if (!cmd || !RUNS_CODE.test(cmd)) return;
-      if (r?.status === "running") { this.pending.set(id, cmd); return; }
+      if (r?.status === "running" && id) { this.pending.set(id, cmd); return; }
       if (id) this.pending.delete(id);
       if (r?.status === "cancelled") return;
-      const ok = !!r && r.exitCode === 0 && !r.timedOut;
+      const ok = !!r && r.exitCode === 0 && !r.timedOut && (!id || r.status === "completed");
       const key = JSON.stringify([r?.ranIn ?? args.cwd ?? ".", cmd]);
       if (ok) {
         this.checks.delete(key);

@@ -137,7 +137,7 @@ flowchart LR
 `packages/tool-runtime/src/index.ts` 中 `RAW` 列出 35 个工具，再加上 `makeLoadTools` 创建的 `load_tools`。其中 13 个工具列在 `DEFERRED`。每次请求还需结合授权与加载状态，主循环也可能额外提供 `research`、`delegate_tasks`、`manage_agents` 或 `recover_subagent_tasks`。
 - **统一校验**。`prepare()`（`validate.ts`）为工具添加用途说明和参数检查。只读工具可以有限纠正输入，涉及副作用的工具采用更严格的校验。
 - **按需加载**。`packages/tool-runtime/src/load-tools.ts` 提供加载入口。例如制作 PPT 时，模型先从目录选择 `write_document`，后续请求才带上完整参数说明。终端管理中的 `list_terminals`、`stop_terminal`、`write_stdin` 也按需加载。
-- **执行环境**。文档读写和图表生成可独立于 Docker 使用，SQL 查询使用独立 Node 进程。在 Docker 临时执行模式下，后台终端受本轮 `RunScope` 约束。轮次结束后可保留终端日志，原进程能否继续接收输入取决于它是否仍然存活。
+- **执行环境**。文档读写和图表生成可独立于 Docker 使用，SQL 查询使用独立 Node 进程。持久模式的 Bash、Python 和环境探测共享入口目录。Docker 临时后台终端仅属于本轮 `RunScope`，输入需确认 `input_ready` 和审批。轮次结束会取消活动进程，保留的日志只能回读。参见[终端运行时架构](architecture/terminal-runtime.md)和[接口与测试索引](reference/terminal-runtime.md)。
 
 ### 5. 上下文工程、长期记忆与自学习技能
 - **上下文引擎**。重点阅读 `packages/context-engine/src/` 中的 `context.ts`、`summary.ts` 与 `working-state.ts`。原始历史保存在数据库，发给模型的内容按本步预算生成。

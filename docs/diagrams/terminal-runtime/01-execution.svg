@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="2160" viewBox="0 0 1600 900" role="img" aria-labelledby="title desc">
+  <title id="title">终端执行上下文与后台状态</title>
+  <desc id="desc">共享目录解析，按权限检查程序入口，用真实执行回执判断能力与后台终态。</desc>
+  <defs>
+    <style>
+      text { font-family: "PingFang SC", "Noto Sans CJK SC", sans-serif; fill: #172f40 }
+      .section { font-size: 26px; font-weight: 700; fill: #244a64 }
+      .box { fill: #fff; stroke: #a5bac8; stroke-width: 1.6 }
+      .heading { font-size: 24px; font-weight: 650 }
+      .code { font-family: Menlo, monospace; font-size: 19px; fill: #345e7e }
+      .body { font-size: 20px; fill: #415f72 }
+      .link { stroke: #668aa3; stroke-width: 2.5; fill: none }
+    </style>
+  </defs>
+  <rect width="1600" height="900" fill="#f1f6f8"/>
+  <text x="40" y="42" style="font-size:17px;font-weight:700;fill:#426b88">A.AI  /  TERMINAL RUNTIME    •    01</text>
+  <text x="40" y="98" style="font-size:40px;font-weight:700">终端执行上下文与后台状态</text>
+  <text x="1558" y="95" text-anchor="end" class="body">main · 429cc15 + 本轮变更　 /　 2026-12-25</text>
+  <text x="40" y="154" class="section">01　执行上下文　持久模式与临时模式</text>
+  <g transform="translate(40 166)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">主任务工具入口</text>
+    <text x="20" y="73" class="code">ToolContext</text>
+    <text x="20" y="111" class="body">账号、会话、工作区</text>
+    <text x="20" y="142" class="body">隔离子任务走专用入口</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(430 166)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">解析执行目录</text>
+    <text x="20" y="73" class="code">executionDirectory()</text>
+    <text x="20" y="111" class="body">显式 cwd 从工作区根解析</text>
+    <text x="20" y="142" class="body">持久模式可复用上次目录</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(820 166)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">启动沙箱进程</text>
+    <text x="20" y="73" class="code">runInSandbox()</text>
+    <text x="20" y="111" class="body">本机校验真实路径</text>
+    <text x="20" y="142" class="body">容器先准备临时卷再定位</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(1210 166)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">回收目录回执</text>
+    <text x="20" y="73" class="code">saveDir()</text>
+    <text x="20" y="111" class="body">仅持久前台 Bash 省略 cwd</text>
+    <text x="20" y="142" class="body">Python 不回写目录</text>
+  </g>
+  <text x="40" y="396" class="section">02　程序能力　区分发现入口和运行成功</text>
+  <g transform="translate(40 408)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">环境探测</text>
+    <text x="20" y="73" class="code">get_environment</text>
+    <text x="20" y="111" class="body">只读与普通 PATH 分开查找</text>
+    <text x="20" y="142" class="body">不执行候选程序</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(430 408)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">决定是否验证</text>
+    <text x="20" y="73" class="code">capability()</text>
+    <text x="20" y="111" class="body">找不到入口返回 missing</text>
+    <text x="20" y="142" class="body">缺少有效观测返回 unknown</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(820 408)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">执行单条版本查询</text>
+    <text x="20" y="73" class="code">run_command</text>
+    <text x="20" y="111" class="body">沿用命令分级与审批</text>
+    <text x="20" y="142" class="body">核实真实退出码与错误</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(1210 408)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">记录近期观测</text>
+    <text x="20" y="73" class="code">recordVersion()</text>
+    <text x="20" y="111" class="body">同一执行环境内复用 60 秒</text>
+    <text x="20" y="142" class="body">只反映版本查询的结果</text>
+  </g>
+  <text x="40" y="638" class="section">03　后台终端　受本轮 RunScope 约束</text>
+  <g transform="translate(40 650)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">启动受管进程</text>
+    <text x="20" y="73" class="code">startTerminal()</text>
+    <text x="20" y="111" class="body">running 包含初始化阶段</text>
+    <text x="20" y="142" class="body">此时输入通道可能未就绪</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(430 650)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">确认 PTY 与输入流</text>
+    <text x="20" y="73" class="code">input_ready</text>
+    <text x="20" y="111" class="body">等待 PTY 回执和可写流</text>
+    <text x="20" y="142" class="body">写入前审批并复查策略</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(820 650)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">读取或停止</text>
+    <text x="20" y="73" class="code">read() / stop()</text>
+    <text x="20" y="111" class="body">观察失败保留待核验状态</text>
+    <text x="20" y="142" class="body">停止时保留真实终态</text>
+    <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
+  </g>
+  <g transform="translate(1210 650)">
+    <rect width="350" height="166" rx="12" class="box"/>
+    <text x="20" y="38" class="heading">结算后台验证</text>
+    <text x="20" y="73" class="code">Verifier.observe()</text>
+    <text x="20" y="111" class="body">按终端 ID 匹配结果</text>
+    <text x="20" y="142" class="body">失败反馈，取消不计成功</text>
+  </g>
+  <text x="40" y="866" class="body">验证范围　macOS Seatbelt 真实前台进程 · Docker 后台进程夹具　　待验收　Linux 真容器 PTY 与跨用户压力测试</text>
+</svg>
