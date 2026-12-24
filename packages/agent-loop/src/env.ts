@@ -1,5 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { commands } from "../../tools/src/get-environment";
+import { useTemporaryStorage } from "../../storage-manager/src/index";
 import { runInSandbox, sandboxEnv, sandboxInfo, sandboxRoot } from "../../sandbox/src/sandbox";
 
 /**
@@ -20,11 +22,8 @@ const MAX_PKGS = 60;
 /** 工作区概览里跳过的目录：运行时的临时文件、依赖、版本库 */
 const SKIP = new Set([".runs", "node_modules", "__pycache__", ".git", ".venv", "venv"]);
 
-let probe: {
-  at: number;
-  text: string
-} | null = null;
-let probing: Promise<string> | null = null;
+// 不同会话可能有不同用户级依赖，禁止共用探测结果。限制缓存项数避免长驻服务无限累计。
+const probes = new Map<string, { at: number; value: Promise<string> }>();
 
 /** 系统提示词后面的“环境”一节。探测失败也不影响对话，只是少一段说明 */
 export async function envPrompt(workspace: string): Promise<string> {
@@ -54,8 +53,11 @@ export async function turnEnv(workspace: string): Promise<string> {
  * 几个请求同时进来时只跑一次。
  */
 async function probeSandbox(workspace: string): Promise<string> {
-  if (probe && Date.now() - probe.at < PROBE_TTL) return probe.text;
-  probing ??= (async () => {
+  const temporary = useTemporaryStorage();
+  const key = JSON.stringify([workspace, temporary, sandboxInfo().network]);
+  const cached = probes.get(key);
+  if (cached && Date.now() - cached.at < PROBE_TTL) return cached.value;
+  const value = (async () => {
     const root = sandboxRoot(workspace);
     // 加引号：A_PYTHON 可能是 Windows 的 C:\Users\…\python.exe（bash 会把没加引号的 \ 吃掉），路径里也可能有空格
     const bin = sandboxInfo().mode === "docker" ? "python3" : `'${(process.env.A_PYTHON || "python3").replace(/'/g, `'\\''`)}'`;
@@ -63,13 +65,13 @@ async function probeSandbox(workspace: string): Promise<string> {
     const r = await runInSandbox({
       sessionId: "env-probe",
       workspace,
-      cwd: root,
+      cwd: root, temporary,
       script:
-        `${bin} --version 2>&1; echo '--pkgs'; ${bin} -m pip list --format=freeze 2>/dev/null; echo '--cmds'; ` +
-        "for c in git rg fd jq curl unzip zip pdftotext tree node; do command -v $c >/dev/null 2>&1 && echo $c; done",
-      env: sandboxEnv(root),
-      timeoutMs: 15_000,
-      onData: (s, d) => s === "out" && (out += d),
+        `${bin} -I --version 2>&1; echo '--pkgs'; ${bin} -I -c 'from importlib.metadata import distributions; print("\\n".join(d.metadata["Name"] or "" for d in distributions()))' 2>/dev/null; echo '--cmds'; ` +
+        `for c in ${commands.join(" ")}; do type -P "$c" >/dev/null && echo "$c"; done; exit 0`,
+      env: sandboxEnv(root, true),
+      timeoutMs: 3000,
+      onData: (s, d) => s === "out" && out.length < 64_000 && (out += d),
     });
     if (r.code !== 0 && !out.includes("--pkgs")) throw new Error("探测失败");
     const [head, rest = ""] = out.split("--pkgs");
@@ -80,18 +82,17 @@ async function probeSandbox(workspace: string): Promise<string> {
       .filter((p) => p && !/^(pip|setuptools|wheel)$/i.test(p));
     const cmds = cmdPart.split("\n").map((s) => s.trim()).filter(Boolean);
     const text = [
-      `- 运行代码的沙箱：${head.trim() || "Python"}。已安装的 Python 包：${pkgs.length ? pkgs.slice(0, MAX_PKGS).join("、") + (pkgs.length > MAX_PKGS ? ` 等 ${pkgs.length} 个` : "") : "（只有标准库）"}。没列出的包就是没有，先想办法用已有的包完成，不要先 import 试错。`,
+      `- 运行代码的沙箱：${head.trim() || "Python"}。已安装的 Python 包：${pkgs.length ? pkgs.slice(0, MAX_PKGS).join("、") + (pkgs.length > MAX_PKGS ? ` 等 ${pkgs.length} 个` : "") : "（未探测到）"}。这是有限的探测快照，未列出的包按需核实。`,
       cmds.length ? `- 终端里可用的命令：${cmds.join("、")}。` : "",
     ]
       .filter(Boolean)
       .join("\n");
-    probe = {
-      at: Date.now(),
-      text
-    };
     return text;
-  })().finally(() => (probing = null));
-  return probing;
+  })();
+  if (probes.size >= 64) probes.delete(probes.keys().next().value!);
+  probes.set(key, { at: Date.now(), value });
+  try { return await value; }
+  catch (error) { if (probes.get(key)?.value === value) probes.delete(key); throw error; }
 }
 
 /** 工作区里的文件，最近改过的在前（最近的文件最可能和当前任务有关） */

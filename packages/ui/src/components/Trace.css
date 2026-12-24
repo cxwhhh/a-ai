@@ -16,3 +16,7 @@
 
 /* 文件预览入口是真正的按钮，也保持操作行的整行尺寸。 */
 .trace button.tr-row { width: 100%; text-align: left; }
+
+/* 复用设置页输入框、过程文字链接和终端主题，窄屏下操作可以换行。 */
+.trace .term-search { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.trace .term-search .set-input { flex: 1 1 140px; min-width: 0; height: 28px; font-size: 12px; }

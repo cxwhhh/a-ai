@@ -68,6 +68,8 @@ export class Progress {
     const seen = this.results.has(body);
     this.calls.add(sig);
     this.results.add(body);
+    // 在等待已有进程时避免把正常轮询误记成连续失败，轮次总预算仍然有效。
+    if (toolStatus(result) === "running") { this.progressed = true; return; }
     const failed = toolStatus(result) !== "ok";
     if (!failed && !repeated && !seen) this.progressed = true;
     else this.why.push(`${call.name}${failed ? " 没有成功" : repeated ? " 重复调用" : " 结果和之前一样"}`);

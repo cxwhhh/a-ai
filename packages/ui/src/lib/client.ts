@@ -24,7 +24,22 @@ const subagentUrl = (id: string) => `/api/sessions/${encodeURIComponent(id)}/age
 export const filesUrl = (sessionId: string, params: Record<string, string> = {}) => `/api/files?${new URLSearchParams({ ...params, sessionId })}`;
 const uploadUrl = (sessionId: string) => `/api/upload?${new URLSearchParams({ sessionId })}`;
 
+export type TerminalPage = {
+  cursor: number; next_cursor: number; has_more: boolean; output: string; found?: boolean;
+  log_dropped_chars: number; final_status: string | null;
+};
+
 export const api = {
+  async terminalPage(session: string, id: string, cursor: number, search: string, signal: AbortSignal): Promise<TerminalPage> {
+    const query = new URLSearchParams({ id, cursor: String(cursor), search });
+    const r = await call(`/api/sessions/${encodeURIComponent(session)}/agent/terminal?${query}`, { signal });
+    if (!r.ok) throw new Error(r.status === 404 ? "日志已过期或终端不可用" : "无法读取终端日志");
+    return r.json();
+  },
+  async stopTerminal(session: string, id: string) {
+    const r = await call(`/api/sessions/${encodeURIComponent(session)}/agent/terminal?${new URLSearchParams({ id })}`, { method: "DELETE" });
+    if (!r.ok && r.status !== 404) throw new Error("无法停止终端");
+  },
   /** 仅在打开产出源码时读取已保存的对比版本。 */
   async artifactSource(sessionId: string, artifactId: string, signal: AbortSignal): Promise<{ before: string | null; after: string }> {
     const r = await call(`/api/artifacts?${new URLSearchParams({ sessionId, artifactId })}`, { signal });

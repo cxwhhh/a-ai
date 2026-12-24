@@ -77,6 +77,19 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id, updated_at DESC);
 
+-- 存放长命令日志和后台终态，删除会话时同步清理。回读必须再核对会话所有者。
+CREATE TABLE IF NOT EXISTS terminal_logs (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  bytes INTEGER NOT NULL,
+  dropped INTEGER NOT NULL,
+  final_status TEXT,
+  body TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS terminal_logs_session ON terminal_logs(session_id, created_at);
+CREATE INDEX IF NOT EXISTS terminal_logs_time ON terminal_logs(created_at);
+
 -- 文件 ID 绑定对话。旧账号级索引保留供旧版本读取，新的文件接口只查此表。
 CREATE TABLE IF NOT EXISTS session_workspace_files (
   id TEXT PRIMARY KEY,

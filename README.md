@@ -81,6 +81,16 @@ docker compose ps a-ai
 
 「设置 → 存储管理」可查看账号占用及清理空闲缓存。首个注册账号还可清理已结束的测试现场，并调整服务器新轮次的 Docker 临时空间配额。普通服务器对话的终端与 Python 默认使用隔离临时目录，通过工具 `outputs` 参数交付成品。绑定项目的会话在需要直接修改持久工作区时可显式选择工作区模式。
 
+#### Linux 终端
+
+更新时同时重建 `sandbox-image` 和主服务。普通命令默认 60 秒，最长 600 秒。显式 `cwd` 只影响本次命令，相对路径从 `/workspace` 开始。默认临时命令从 `/tmp/aai-scratch` 启动，工作区只读。临时成品需放在该临时根目录，再用前台命令的 `outputs` 指定文件名交付。
+
+Docker 临时轮次可用 `mode: "background"` 运行服务，需要文本交互时加 `tty: true`。用 `read_terminal` 等待结果，`write_stdin` 输入普通文本，`stop_terminal` 停止。前台并发和后台名额分别配置，`A_TERMINAL_MAX_BACKGROUND` 默认 2，设为 0 禁用。轮次结束会回收进程，后台终端不能代替长期应用部署。不要在命令、输出和输入中传递密码或令牌。
+
+展开终端卡片可查看后台或长输出日志、检索和分页，也可以单独停止活动终端。独立日志按账号和对话授权，保存前 2 MiB，单账号约 32 MiB，最久可回读 7 天。额度耗尽会提前淘汰。对话中的工具结果摘要和审计记录各自独立保留。
+
+Linux 测试机安装开发依赖、构建沙箱镜像后，在仓库根目录运行 `node --experimental-strip-types --test packages/terminal-runtime/test/docker.integration.mjs`。它使用本机 Docker、随机容器标签和独立测试目录，不在常规 `pnpm test` 中启动真实容器。
+
 ### 桌面端
 
 在 Windows 或 macOS 上，使用 `pnpm electron:dev` 启动 Electron 开发版。Windows 用 `pnpm dist:win` 构建安装包，macOS 用 `pnpm dist:mac`。未设置 `A_UPDATE_URL` 时，产物写入 `release/local/`，客户端默认使用本机服务。
@@ -95,7 +105,7 @@ docker compose ps a-ai
 | `apps/desktop`、`apps/cli` | Electron 客户端和命令行入口 |
 | `packages/ui`、`packages/protocol` | 对话工作区组件及共享协议 |
 | `packages/agent-loop`、`packages/subagent`、`packages/context-engine` | Agent 执行循环、任务分派和上下文管理 |
-| `packages/tool-runtime`、`packages/tools`、`packages/sandbox` | 工具调用、内置工具和脚本执行环境 |
+| `packages/tool-runtime`、`packages/tools`、`packages/terminal-runtime`、`packages/sandbox` | 工具调用、内置工具、终端进程管理和脚本执行环境 |
 | `packages/storage`、`packages/conversation-trace` | SQLite 存储、对话轨迹与调用统计 |
 | `packages/runtime`、`vendor/cordis` | 运行时服务装配和 Cordis 插件核心 |
 

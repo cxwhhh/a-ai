@@ -5,6 +5,8 @@ import { createArtifact } from "../../tools/src/create-artifact";
 import { deployApp, inspectApp } from "../../tools/src/deploy-app";
 import { currentTime } from "../../tools/src/current-time";
 import { editFile, listFiles, readFile, writeFile } from "../../tools/src/files";
+import { getEnvironment } from "../../tools/src/get-environment";
+import { readTerminal, listTerminals, stopTerminal, writeStdin } from "../../tools/src/terminals";
 import { runCommand } from "../../tools/src/run-command";
 import { runPython } from "../../tools/src/run-python";
 import { glob, grep } from "../../tools/src/search";
@@ -58,7 +60,7 @@ const RAW: Tool<any>[] = [
   queryData, makeChart, readSavedToolResult,
   searchSavedHistory, readSavedHistoryExecution,
   // 执行
-  runCommand, runPython, calculator, currentTime,
+  runCommand, readTerminal, getEnvironment, listTerminals, stopTerminal, writeStdin, runPython, calculator, currentTime,
   // 联网
   webSearch, webFetch, downloadFile, httpRequest,
   // 交付
@@ -76,6 +78,9 @@ const RAW: Tool<any>[] = [
  * 读写文件、终端、搜索、提问这些几乎每个任务都用，放在常用里，免得每次都多走一步加载。
  */
 const DEFERRED: Record<string, string> = {
+  list_terminals: "列出本轮后台终端",
+  stop_terminal: "停止本轮后台终端",
+  write_stdin: "向交互终端输入文本",
   write_document: "生成 Word / Excel / PPT 文件（docx、xlsx、pptx）",
   query_data: "用 SQL 查询 CSV / Excel 表格：汇总、筛选、排序、关联",
   make_chart: "把算好的数据画成柱状图、折线图、饼图（SVG）",

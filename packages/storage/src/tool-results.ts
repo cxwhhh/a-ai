@@ -11,7 +11,7 @@ const fieldsByTool: Record<string, readonly string[]> = {
   calculator: ["expression", "result", "value", "unit"],
   query_data: ["columns", "rowCount", "truncated"],
   run_python: ["exitCode", "timedOut"],
-  run_command: ["exitCode", "timedOut", "truncated"],
+  run_command: ["exitCode", "timedOut", "truncated", "log_id", "log_dropped_chars", "log_unavailable", "error_kind", "error_excerpt", "terminal_id", "status", "ranIn", "cwd", "next_cursor"],
   web_fetch: ["title", "url", "status", "truncated"],
   web_search: ["query", "engine", "count"],
   http_request: ["status", "url", "contentType", "truncated"],

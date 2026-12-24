@@ -55,7 +55,7 @@ const STEPS_PER_FIX = 2;
 const MAX_PARALLEL = 6;
 const isDelegation = (name: string) => name === RESEARCH_SPEC.name || name === DELEGATE_SPEC.name || name === RECOVER_DELEGATION_SPEC.name;
 // 这些工具的正文用于当前步骤的指令、交付或有界回读，沿用原协议。
-const inlineToolResults = new Set(["load_skill", "load_tools", "ask_user", "todo_write", ...historyReaders]);
+const inlineToolResults = new Set(["read_terminal", "write_stdin", "load_skill", "load_tools", "ask_user", "todo_write", ...historyReaders]);
 
 /**
  * Agent 主循环（也叫 ReAct 循环：Reason → Act → Observe）
@@ -564,7 +564,7 @@ async function* executeTurn(opts: {
           for (const { call, result } of completed.splice(0)) {
             running--;
             if (signal?.aborted) markStopped(call, result, registry);
-            if (result.status !== "ok" && !isReadOnly(call, registry)) failed ??= call;
+            if (result.status !== "ok" && result.status !== "running" && !isReadOnly(call, registry)) failed ??= call;
             verifier.observe(call, result);
             progress.observe(call, result);
             toolRuns++;

@@ -11,7 +11,7 @@ import { FEEDBACK_TAG } from "../../verifier/src/verify";
  *   2. 同一工具的“同一类错误”（报错第一行去掉数字、路径、引号里的内容后相同）
  *        第 2 次：在结果后面提醒“别再用同样的方式重试”
  *        第 3 次起：要求停止这种做法；缺条件（权限、网络、文件）时用 ask_user 告诉用户
- * 失败指 isError 的结果（工具抛错、参数不对、被拦截）；命令跑了但退出码非 0 归反馈闭环（verify.ts）管。
+ * 工具异常和终端非零退出都计数。结构化结果不能追加散文，否则验证器和前端会失去退出码。
  * 它和 Verifier 一样只看调用和结果，不碰数据库，方便单独测试。
  */
 export class CallGuard {
@@ -19,10 +19,12 @@ export class CallGuard {
     n: number;
     error: string
   }>();
+  private denied = new Set<string>();
   private kinds = new Map<string, number>();
 
   /** 执行前：返回拦截原因（null = 放行） */
   before(call: ToolCall): string | null {
+    if (this.denied.has(signature(call))) return FEEDBACK_TAG + "用户已拒绝该终端操作，不能重试。";
     const f = this.failedCalls.get(signature(call));
     if (!f || f.n < 2) return null;
     return (
@@ -33,7 +35,24 @@ export class CallGuard {
 
   /** 执行后：记下失败，必要时在结果后面追加提醒。返回（可能改过的）结果 */
   after(call: ToolCall, result: StoredMessage): StoredMessage {
-    if (!result.isError) return result;
+    if (call.name === "run_command" && result.status === "denied") {
+      this.denied.add(signature(call));
+      return result;
+    }
+    if (result.status === "ok" && (["edit_file", "write_file", "file_op", "download_file", "archive"].includes(call.name)
+      || (call.name === "run_command" && /\b(?:install|add|ci|mkdir|patch|restore)\b/.test(call.arguments)))) {
+      for (const key of this.failedCalls.keys()) if (key.startsWith("run_command|")) this.failedCalls.delete(key);
+    }
+    if (call.name === "run_command" && !result.isError) {
+      const key = signature(call);
+      if (result.status === "ok") this.failedCalls.delete(key);
+      if (result.status === "error" || result.status === "timeout") {
+        const n = (this.failedCalls.get(key)?.n ?? 0) + 1;
+        this.failedCalls.set(key, { n, error: result.content.slice(0, 200) });
+      }
+      return result;
+    }
+    if (!result.isError || call.name === "read_terminal") return result;
     const sig = signature(call);
     const prev = this.failedCalls.get(sig);
     this.failedCalls.set(sig, {
@@ -58,7 +77,14 @@ export class CallGuard {
 function signature(call: ToolCall) {
   let args: unknown = call.arguments;
   try {
-    args = sortKeys(JSON.parse(call.arguments || "{}"));
+    const parsed = JSON.parse(call.arguments || "{}");
+    if (call.name === "run_command") {
+      // 重写用途和调整等待窗口不会修好相同错误。
+      delete parsed.purpose;
+      delete parsed.description;
+      delete parsed.yield_time_ms;
+    }
+    args = sortKeys(parsed);
   } catch {
     /* 解析不了就按原文比 */
   }

@@ -32,6 +32,7 @@ import * as route29 from "./routes/api/usage/route";
 import * as route33 from "./routes/updates/[file]/route";
 import * as workspaceApps from "./routes/api/workspace-apps/route";
 import * as agentPlugins from "./routes/api/sessions/[id]/agent/plugins/route";
+import * as terminal from "./routes/api/sessions/[id]/agent/terminal/route";
 import * as subagents from "./routes/api/sessions/[id]/agent/subagents/route";
 import * as storageManager from "./routes/api/storage/route";
 
@@ -63,6 +64,7 @@ routes.register("/api/sessions/:id", route21);
 routes.register("/api/sessions/:id/agent", route22);
 routes.register("/api/sessions/:id/agent/plugins", agentPlugins);
 routes.register("/api/sessions/:id/agent/subagents", subagents);
+routes.register("/api/sessions/:id/agent/terminal", terminal);
 routes.register("/api/sessions/:id/agent/trace", route23);
 routes.register("/api/sessions/:id/agent/trace/:recordId", route24);
 routes.register("/api/settings", route25);

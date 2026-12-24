@@ -109,7 +109,7 @@ export const glob: Tool<{
       "按文件名模式在目录树里递归找文件，返回 {files: [{path, size}], total, truncated}，最近修改的排在前面，最多 200 个。" +
       "适合：找某一类文件（*.csv）、知道文件名但不知道在哪个目录。" +
       "模式不含 / 时匹配任意目录下的文件名（*.py = 所有 Python 文件）；含 / 时匹配相对路径（src/**/*.ts）。支持 * ** ? {a,b}。自动跳过隐藏目录、node_modules、虚拟环境。" +
-      "不要用于：按内容找（用 grep）；只看一个目录有什么（用 list_files）。不要用 run_command 的 find 代替它。",
+      "不要用于：按内容找（用 grep）；只看一个目录有什么（用 list_files）。需要组合外部程序批处理时可用终端。",
     parameters: {
       type: "object",
       properties: {
@@ -163,7 +163,7 @@ export const grep: Tool<{
     description:
       "按正则表达式搜索文本文件的内容，返回匹配的行（“路径:行号: 内容”）、包含匹配的文件列表（output_mode=files）或每个文件的匹配数（count）。" +
       "适合：找函数定义、变量在哪里用到、报错信息出自哪里、某个配置项。找到后用 read_file 的 offset 只读附近几十行，再用 edit_file 修改。" +
-      "不要用于：按文件名找（用 glob）；搜 PDF、Word、Excel 里的文字（先用 read_document 读出来）。不要用 run_command 的 grep / rg 代替它。" +
+      "不要用于：按文件名找（用 glob）；搜 PDF、Word、Excel 里的文字（先用 read_document 读出来）。复杂管道分析可用终端。" +
       "正则是 JavaScript 语法。跳过二进制文件、超过 2MB 的文件和隐藏目录。",
     parameters: {
       type: "object",

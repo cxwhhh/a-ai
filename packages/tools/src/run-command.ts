@@ -3,14 +3,15 @@ import path from "node:path";
 import { audit } from "../../telemetry/src/audit";
 import { checkCommand, networkHint, runInSandbox, sandboxEnv, sandboxInfo, sandboxRoot, within } from "../../sandbox/src/sandbox";
 import type { Tool, ToolContext } from "../../tool-runtime/src/types";
-import { useTemporaryStorage } from "../../storage-manager/src/index";
+import { commandDirectory } from "../../terminal-runtime/src/directory";
+import { TerminalOutput, diagnose } from "../../terminal-runtime/src/output";
+import { classify } from "../../terminal-runtime/src/policy";
+import { startTerminal } from "../../terminal-runtime/src/manager";
+import { currentRunScope, useTemporaryStorage } from "../../storage-manager/src/index";
 import { commandOutputs, publishCommandOutputs, scopedCommandWorkspace } from "./isolated-command-workspace";
 
-const DEFAULT_TIMEOUT = 30_000;
-const MAX_TIMEOUT = 120_000;
-/** 输出只保留开头和结尾：报错原因常在开头，结论和退出信息在结尾 */
-const HEAD = 2000;
-const TAIL = 6000;
+const DEFAULT_TIMEOUT = 60_000;
+const MAX_TIMEOUT = 600_000;
 /** 实时输出每隔多久推一次给前端（合并成一段，避免一行一个事件） */
 const FLUSH_MS = 100;
 const TEMP_CWD = "临时目录";
@@ -20,13 +21,8 @@ const TEMP_CWD = "临时目录";
  *
  * 一次调用的流程：
  *   1. 分级：危险命令直接拒绝；只读命令按设置直接跑；其余先请用户确认（ctx.confirm）
- *   2. 启动：bash -c，独立进程组，stdin 关闭，干净的环境变量（不带 API Key）
- *   3. 收集输出：stdout/stderr 按到达顺序合并，内存里只留头尾；同时每 100ms 推一次给前端
- *   4. 超时 / 停止：杀掉整个进程组（命令里起的子进程也一起结束）
- *   5. 记住命令结束时所在的目录，下一条命令从这里开始（像真的终端一样 cd 会保留）
- *
- * 第 7.25 步起命令都在沙箱里执行（src/lib/server/sandbox.ts）：只能碰到工作区和部署者授权的本机目录，
- * 每一条（包括被拦下、被拒绝的）都写进审计日志（src/lib/server/audit.ts）。
+ *   2. 普通命令同步等待退出，受管后台进程由当前轮次持有，不能逃离容器生命周期。
+ *   3. 展示头尾，长日志另存限额正文。仅未指定 cwd 的持久模式沿用历史目录。
  * 这里的分级和路径检查只是“体验层”，字符串匹配一定能被绕过；真正的边界是沙箱（seatbelt / docker）。
  */
 /** description 是旧的参数名（以前的对话历史里还有），和 purpose 同义 */
@@ -35,24 +31,28 @@ export const runCommand: Tool<{
   purpose?: string;
   description?: string;
   timeout_ms?: number;
+  cwd?: string;
+  mode?: "foreground" | "background";
+  tty?: boolean;
+  yield_time_ms?: number;
   temporary?: boolean;
   outputs?: string[];
 }> = {
   spec: {
     name: "run_command",
     description:
-      "在沙箱终端里执行一条 bash 命令，返回 {exitCode, timedOut, output, truncated, ranIn, cwd}。output 是 stdout 和 stderr 合并后的输出，太长时只保留开头和结尾。" +
-      "当前目录会保留：每条命令都从上一条命令结束时的目录开始执行（不是每次回到工作区根目录）。ranIn 是这条命令开始时的目录，cwd 是结束后的目录（相对工作区，. = 工作区根目录），下一条命令就从 cwd 开始。" +
-      "cd 之前先看上一次结果的 cwd：已经在目标目录就不要再 cd；命令里的相对路径是相对当前目录的。" +
-      "适合：git、运行脚本和测试（python -m unittest、pytest、npm test）、解压、批量处理文件。" +
-      "服务器默认从本轮临时目录执行，按 /workspace/… 读取原文件。只有绑定项目的会话可显式传 temporary: false 在持久工作区执行。" +
-      "不要用于：读写文件（用 read_file、read_document、edit_file、write_file、file_op，不要用 cat、sed、echo >、mkdir、mv、rm）；找文件（用 glob、grep，不要用 find、rg）；纯 Python 计算（用 run_python）。联网以当前沙箱设置为准，关闭时使用 web_fetch、download_file。" +
-      "只能访问工作区和授权目录（系统提示里有列表），其他路径和密钥文件会被拒绝。默认限时 30 秒，最长 120 秒。" +
-      "不能交互：没有输入，不要运行 vim、top、python（不带脚本）这类等待输入的程序；不要用 & 启动后台常驻进程，命令结束时会被一起结束。" +
-      "会修改东西的命令会先请用户确认；被拒绝时不要换个写法再试，换一种做法或询问用户。",
+      "在沙箱执行 Bash（启用 pipefail）。主动复现问题、分析日志、批处理、运行构建和测试，简单文件操作优先专用工具。" +
+      "结果含 exitCode、timedOut、output、ranIn、cwd，长输出凭 log_id 用 read_terminal 回读。默认 60 秒，最长 600 秒。" +
+      "Docker 默认临时运行，每次从本轮临时根开始，/workspace 只读。绑定项目后可用 temporary:false 写持久工作区。" +
+      "持久模式省略 cwd 才沿用上次 cd。普通调用不会保留环境变量。后台与交互能力以运行环境为准，不用 & 留后台进程。" +
+      "拒绝后不得改写重试。不要输入密码或令牌。",
     parameters: {
       type: "object",
       properties: {
+        cwd: { type: "string", description: "仅本次生效。相对路径从工作区根解析，Docker 临时可写目录为 /tmp/aai-scratch。目录须已存在。" },
+        mode: { type: "string", enum: ["foreground", "background"], description: "默认前台。Docker 轮次的临时后台任务会在本轮结束时停止，返回 terminal_id 后用 read_terminal 检查。" },
+        tty: { type: "boolean", description: "仅 Docker 临时后台模式，允许交互输入并合并两路输出。持久 Shell 可启动 bash -i。" },
+        yield_time_ms: { type: "number", description: "后台首次等待 0～10000 毫秒，默认 1000，不改变进程超时。" },
         temporary: { type: "boolean", description: "服务器默认临时执行。项目需要写入工作区时才显式传 false。" },
         outputs: { type: "array", items: { type: "string" }, description: "temporary 模式要交付的成品文件名，使用临时工作目录下的文件名。" },
         command: {
@@ -65,17 +65,21 @@ export const runCommand: Tool<{
         },
         timeout_ms: {
           type: "number",
-          description: "预计会比较慢（安装依赖、跑测试）时才填，单位毫秒，最大 120000",
+          description: "预计会比较慢（安装依赖、跑测试）时才填，单位毫秒，最大 600000",
         },
       },
       required: ["command"],
     },
   },
 
-  async run({ command, purpose, description, timeout_ms, temporary: requested, outputs }, ctx) {
+  async run({ command, purpose, description, timeout_ms, temporary: requested, outputs, cwd: requestedDir, mode = "foreground", tty, yield_time_ms }, ctx) {
     const cmd = String(command ?? "").trim();
     if (!cmd) throw new Error("command 不能为空：写要执行的 bash 命令，例：python -m unittest discover -s tests");
+    if (yield_time_ms != null && (!Number.isInteger(yield_time_ms) || yield_time_ms < 0 || yield_time_ms > 10000))
+      throw new Error("yield_time_ms 须为 0～10000 的整数");
+    if (mode !== "background" && (tty || yield_time_ms != null)) throw new Error("tty 和 yield_time_ms 仅用于后台任务");
     if (ctx.isolatedCommand) {
+      if (requestedDir != null || mode !== "foreground") throw new Error("子任务仅允许在隔离副本根目录前台执行");
       if (requested === false) throw new Error("子任务的命令使用隔离项目副本");
       return runScopedCommand(cmd, String(purpose ?? description ?? ""), timeout_ms, outputs ?? [], ctx);
     }
@@ -84,14 +88,18 @@ export const runCommand: Tool<{
     if (temporary && info.mode !== "docker") throw new Error("临时执行模式需要 Docker 沙箱");
     await fs.mkdir(ctx.workspace, { recursive: true });
     const root = sandboxRoot(ctx.workspace);
-    const cwd = temporary ? root : await currentDir(ctx, root);
-    const ranIn = temporary ? TEMP_CWD : showDir(root, cwd);
+    const background = mode === "background";
+    if (background && (!temporary || !currentRunScope() || outputs?.length || !ctx.confirm))
+      throw new Error("后台终端需要 Docker 临时轮次及审批，交付请在完成后用前台命令 outputs");
+    const explicit = requestedDir == null ? undefined : await commandDirectory(root, requestedDir, temporary);
+    const cwd = explicit?.dir ?? (temporary ? root : await currentDir(ctx, root));
+    const ranIn = temporary && !explicit ? (currentRunScope() ? "/tmp/aai-scratch" : TEMP_CWD) : showDir(root, cwd);
     const log = {
       userId: ctx.userId ?? "",
       sessionId: ctx.sessionId,
       tool: "run_command",
       command: cmd,
-      cwd: temporary ? TEMP_CWD : cwd,
+      cwd: ranIn,
       sandbox: info.mode
     };
 
@@ -112,8 +120,8 @@ export const runCommand: Tool<{
       const reason = String(purpose ?? description ?? "").trim() || (level.readonly ? "查看信息" : "这条命令可能修改文件、安装软件或联网");
       if (!(await ctx.confirm({
         command: cmd,
-        reason,
-        readonly: level.readonly
+        reason: [reason, `目录：${ranIn}`, background && (tty ? "本轮交互终端，允许持续执行程序" : "本轮后台执行")].filter(Boolean).join(" · "),
+        readonly: level.readonly && !background
       }))) {
         audit({
           ...log,
@@ -134,8 +142,15 @@ export const runCommand: Tool<{
     // （以前用第 4 个管道 fd 3 传目录，但 docker exec 只转发 stdout/stderr，所以改成标记行，收到后从输出里去掉）
     // Windows 的 Git Bash 里 pwd 是 /c/Users/… 这种写法，用 cygpath -w 换回 C:\Users\…，才能和工作区路径对上
     const pwd = process.platform === "win32" && info.mode !== "docker" ? `$(cygpath -w "$(pwd -P)")` : "$(pwd -P)";
-    const script = temporary ? cmd : `trap 'printf "\\n${MARK}%s\\n" "${pwd}"' EXIT\n${cmd}`;
-    const out = new HeadTail(HEAD, TAIL);
+    const remember = !temporary && !explicit;
+    const trap = remember ? `trap 'printf "\\n${MARK}%s\\n" "${pwd}"' EXIT\n` : "";
+    const script = `${explicit?.setup ?? ""}set -o pipefail\n${trap}${cmd}`;
+    const options = {
+      sessionId: ctx.sessionId, workspace: ctx.workspace, cwd: info.mode === "docker" && explicit ? root : cwd,
+      script, temporary, outputs, env: sandboxEnv(root, level.readonly && !background), timeoutMs: timeout, signal: ctx.signal,
+    };
+    if (background) return startTerminal(ctx, options, log, !!tty, yield_time_ms);
+    const out = new TerminalOutput();
     const live = {
       out: "",
       err: ""
@@ -151,17 +166,9 @@ export const runCommand: Tool<{
     let finalDir = "";
     const t0 = Date.now();
     const r = await runInSandbox({
-      sessionId: ctx.sessionId,
-      workspace: ctx.workspace,
-      cwd,
-      script,
-      temporary,
-      outputs,
-      env: sandboxEnv(root, level.readonly),
-      timeoutMs: timeout,
-      signal: ctx.signal,
+      ...options,
       onData(s, d) {
-        if (!temporary && s === "out" && d.includes(MARK)) {
+        if (remember && s === "out" && d.includes(MARK)) {
           const m = new RegExp(`\\n?${MARK}(.*)\\n?`).exec(d);
           if (m) {
             finalDir = m[1];
@@ -169,16 +176,22 @@ export const runCommand: Tool<{
           }
         }
         out.push(d);
-        live[s] += d;
+        // 高频输出只推送当前窗口的末尾，日志正文走独立配额。
+        live[s] = (live[s] + d).slice(-32_768);
         flushTimer ??= setTimeout(flush, FLUSH_MS);
       },
+    }).catch(error => {
+      audit({ ...log, decision: "allowed", reason: "启动或交付失败", durationMs: Date.now() - t0 });
+      throw error;
+    }).finally(() => {
+      if (flushTimer) clearTimeout(flushTimer);
+      flush();
     });
-    if (flushTimer) clearTimeout(flushTimer);
-    flush();
 
     // ---- 4. 记住目录，记审计，整理结果 ----
-    const dir = temporary ? { shown: TEMP_CWD, reset: false } : saveDir(ctx, root, finalDir.trim());
+    const dir = !remember ? { shown: ranIn, reset: false } : saveDir(ctx, root, finalDir.trim());
     const output = clean(out.text());
+    const evidence = r.code !== 0 ? out.evidence() : undefined;
     const notes = [dir.reset && "命令结束时的目录不在允许范围内，已回到工作区根目录", r.code !== 0 && networkHint(output), !temporary && cdHint(output, ranIn)].filter(Boolean);
     audit({
       ...log,
@@ -195,6 +208,10 @@ export const runCommand: Tool<{
         timedOut: r.timedOut,
         output,
         truncated: out.dropped > 0,
+        ...out.save(ctx),
+        duration_ms: Date.now() - t0,
+        error_kind: diagnose(cmd, r.code, r.timedOut, evidence ? evidence + "\n" + output : output, info.network),
+        error_excerpt: evidence,
         ranIn,
         cwd: dir.shown,
         sandbox: info.mode,
@@ -230,10 +247,10 @@ async function runScopedCommand(command: string, purpose: string, timeoutMs: num
   return scopedCommandWorkspace(ctx, async (workspace) => {
     const cwd = sandboxRoot(workspace);
     const localHome = path.join(workspace, ".task-home");
-    const output = new HeadTail(HEAD, TAIL);
+    const output = new TerminalOutput();
     const started = Date.now();
     const modeEnv = sandboxEnv(cwd, true);
-    const result = await runInSandbox({ sessionId: ctx.sessionId, workspace, cwd, isolatedWorkspace: true, script: command,
+    const result = await runInSandbox({ sessionId: ctx.sessionId, workspace, cwd, isolatedWorkspace: true, script: "set -o pipefail\n" + command,
       env: { ...modeEnv, HOME: localHome, TMPDIR: localHome, TMP: localHome, TEMP: localHome }, signal: ctx.signal,
       timeoutMs: Math.min(Math.max(Number(timeoutMs) || DEFAULT_TIMEOUT, 1_000), MAX_TIMEOUT),
       onData: (stream, text) => { output.push(text); ctx.onOutput?.(stripAnsi(text), stream); },
@@ -250,33 +267,6 @@ async function runScopedCommand(command: string, purpose: string, timeoutMs: num
 
 /** 目录标记：\x1e（记录分隔符）开头，正常输出里几乎不会出现 */
 const MARK = "\x1eA_AI_CWD:";
-
-/* ---------------- 分级（体验层，不是安全边界） ---------------- */
-
-const DENY: [RegExp, string][] = [
-  [/\bsudo\b|\bsu\s/, "不能使用 sudo / su"],
-  [/\brm\s+(-\w+\s+)*(\/|~|\$HOME)\/?(\s|$|\*)/, "不能删除根目录或家目录"],
-  [/:\(\)\s*\{.*\};\s*:/, "fork 炸弹"],
-  [/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(ba|z|da)?sh\b/, "不能下载脚本后直接执行"],
-  [/\b(shutdown|reboot|halt|poweroff|mkfs(\.\w+)?)\b|\bdd\s+if=/, "系统级危险命令"],
-];
-
-// 只为单条、参数语义明确的查询自动放行。支持执行外部程序或输出到文件的命令走确认。
-const READONLY = /^(ls|pwd|cat|head|tail|wc|grep|du|df|stat|which|whoami|uname|echo|printenv|cut|jq|realpath|readlink|basename|dirname|md5sum|sha256sum|shasum|strings|nl|pdfinfo)(?:[ \t]|$)/;
-const VERSION_ONLY = /^(?:python3? (?:--version|-V)|(?:node|npm) (?:-v|--version)|pip3? --version)$/;
-
-function classify(cmd: string): {
-  deny?: string;
-  readonly: boolean
-} {
-  for (const [re, why] of DENY) if (re.test(cmd)) return {
-    deny: why,
-    readonly: false
-  };
-  // 审批前不解释 shell 语法。管道、换行、展开和重定向统一按可能有副作用处理。
-  const shellSyntax = /[\r\n;&|<>()$`\\]/.test(cmd);
-  return { readonly: !shellSyntax && (READONLY.test(cmd) || VERSION_ONLY.test(cmd)) };
-}
 
 /* ---------------- 当前目录 ---------------- */
 
@@ -334,37 +324,6 @@ function cdHint(output: string, ranIn: string) {
 }
 
 /* ---------------- 输出处理 ---------------- */
-
-/** 只留开头 head 字和结尾 tail 字，中间的只计数。命令输出 1GB 也只占几 KB 内存 */
-class HeadTail {
-  private head = "";
-  private tail = "";
-  dropped = 0;
-  constructor(
-    private h: number,
-    private t: number,
-  ) {}
-  total = 0;
-  push(s: string) {
-    this.total += s.length;
-    if (this.head.length < this.h) {
-      const take = this.h - this.head.length;
-      this.head += s.slice(0, take);
-      s = s.slice(take);
-    }
-    this.tail += s;
-    if (this.tail.length > this.t * 2) this.trim(); // 攒够两倍再切，少做字符串复制
-  }
-  private trim() {
-    if (this.tail.length <= this.t) return;
-    this.dropped += this.tail.length - this.t;
-    this.tail = this.tail.slice(-this.t);
-  }
-  text() {
-    this.trim();
-    return this.dropped ? `${this.head}\n…省略 ${this.dropped} 字…\n${this.tail}` : this.head + this.tail;
-  }
-}
 
 /** 去掉终端颜色 / 光标控制码 */
 const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)/g, "");

@@ -1,0 +1,43 @@
+import type { Tool } from "../../tool-runtime/src/types";
+import { list, read, stop, write } from "../../terminal-runtime/src/manager";
+import { readLog, type Page } from "../../terminal-runtime/src/output";
+
+const terminal_id = { type: "string" as const, description: "本轮 run_command 返回的 terminal_id" };
+const wait_ms = { type: "number" as const, description: "最多等待进程退出的毫秒数，上限 10000" };
+
+/** 活动进程按轮次查找，已结束的长日志按账号和对话查找，两者不共享授权。 */
+export const readTerminal: Tool<Page & { terminal_id?: string; log_id?: string; wait_ms?: number }> = {
+  spec: {
+    name: "read_terminal",
+    description: "读取本轮终端状态和输出，或通过 log_id 分页回读当前对话的长日志。二选一。运行中请保留 next_cursor，不能据此宣称成功。",
+    parameters: { type: "object", properties: {
+      terminal_id, log_id: { type: "string" }, wait_ms,
+      cursor: { type: "number", description: "字符偏移，默认 0，后续使用上次 next_cursor" },
+      limit: { type: "number", description: "本页字符数 1～8000，默认 3000" },
+      search: { type: "string", description: "定位到游标后的第一个匹配字面值" },
+    } },
+  },
+  async run({ terminal_id, log_id, wait_ms, ...page }, ctx) {
+    if (!!terminal_id === !!log_id) throw new Error("请只指定 terminal_id 或 log_id 之一");
+    if (log_id) return { content: JSON.stringify(readLog(ctx, log_id, page)) };
+    return read(ctx, terminal_id!, page, wait_ms);
+  },
+};
+
+export const listTerminals: Tool = {
+  spec: { name: "list_terminals", description: "列出当前对话本轮的后台终端状态和 ID，避免重复启动。",
+    parameters: { type: "object", properties: {} } },
+  async run(_, ctx) { return { content: JSON.stringify({ terminals: list(ctx) }) }; },
+};
+
+export const writeStdin: Tool<{ terminal_id: string; chars: string; wait_ms?: number }> = {
+  spec: { name: "write_stdin", description: "向本轮 tty 终端输入普通文本。提交一行需带换行。不得输入密码、密钥或被拒绝的命令。输入会进入对话记录。",
+    parameters: { type: "object", properties: { terminal_id, chars: { type: "string" }, wait_ms }, required: ["terminal_id", "chars"] } },
+  async run({ terminal_id, chars, wait_ms }, ctx) { return write(ctx, terminal_id, chars, wait_ms); },
+};
+
+export const stopTerminal: Tool<{ terminal_id: string }> = {
+  spec: { name: "stop_terminal", description: "终止本轮指定的后台进程组并等待清理，不回滚已经写入的文件。",
+    parameters: { type: "object", properties: { terminal_id }, required: ["terminal_id"] } },
+  async run({ terminal_id }, ctx) { return stop(ctx, terminal_id); },
+};

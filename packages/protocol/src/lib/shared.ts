@@ -260,12 +260,13 @@ export type AgentEvent = { scope?: AgentEventScope } & (
  *   cancelled 用户点了停止、还没开始或只读操作被中止 · skipped 系统没有执行（前面的操作失败了、和提问混在一起）
  *   unknown 写文件、跑命令这类有副作用的操作执行到一半被停止：可能已经改了东西，要先检查
  */
-export type ToolStatus = "ok" | "error" | "timeout" | "denied" | "cancelled" | "skipped" | "unknown";
+/** running 表示当时已启动，须用后续终端结果确认是否完成。 */
+export type ToolStatus = "running" | "ok" | "error" | "timeout" | "denied" | "cancelled" | "skipped" | "unknown";
 /** 错误类别：args 参数不对 · exit 命令或代码退出码非 0 · blocked 被规则拦截 · unavailable 工具不可用 · tool 工具内部报错 · dependency 依赖的上一步失败 · protocol 调用方式不对（提问和别的操作混在一起） */
 export type ErrorKind = "args" | "exit" | "blocked" | "unavailable" | "tool" | "dependency" | "protocol" | "network";
 
 export const STATUS_LABEL: Record<ToolStatus, string> = {
-  ok: "成功", error: "失败", timeout: "超时", denied: "已拒绝", cancelled: "已取消", skipped: "已跳过", unknown: "结果不确定",
+  running: "已启动", ok: "成功", error: "失败", timeout: "超时", denied: "已拒绝", cancelled: "已取消", skipped: "已跳过", unknown: "结果不确定",
 };
 
 /** 这条工具结果的状态。新消息直接读 status；老消息（没有 status）按内容推断，和执行层用同一套规则 */
@@ -283,7 +284,9 @@ export function toolStatus(m: Pick<StoredMessage, "status" | "isError" | "conten
 export function inferStatus(content: string): { status: ToolStatus; errorKind?: ErrorKind } {
   if (!content.startsWith("{") || !/"(exitCode|denied|timedOut)"/.test(content)) return { status: "ok" };
   try {
-    const r = JSON.parse(content) as { exitCode?: number | null; denied?: boolean; timedOut?: boolean; signal?: string };
+    const r = JSON.parse(content) as { terminal_id?: string; status?: string; exitCode?: number | null; denied?: boolean; timedOut?: boolean; signal?: string };
+    if (r.terminal_id && r.status === "running") return { status: "running" };
+    if (r.terminal_id && r.status === "cancelled") return { status: "cancelled" };
     if (r.denied) return { status: "denied" };
     if (r.timedOut) return { status: "timeout", errorKind: "exit" };
     if (r.exitCode !== undefined && r.exitCode !== 0) return { status: "error", errorKind: "exit" };

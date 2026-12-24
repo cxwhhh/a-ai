@@ -383,6 +383,7 @@ export function ChatPane(props: {
                     <div className="msg assistant">
                       {hasTrace && (
                         <Trace
+                          sessionId={props.sessionId}
                           namesOnly={!!props.embedded}
                           steps={t.steps}
                           live={live}

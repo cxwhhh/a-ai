@@ -30,7 +30,7 @@ services:
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
       # ---- 终端沙箱（学习笔记 §7.25）----
-      # 每个账号工作区复用一个隔离容器。已部署应用的数据由主服务管理。
+      # 持久模式按会话工作区隔离，临时模式按轮次再隔离。已部署应用的数据由主服务管理。
       A_SANDBOX: docker
       A_SANDBOX_IMAGE: a-ai-sandbox:latest
       # 沙箱容器从这个数据卷里挂载用户的工作区（要和下面 volumes 的名字一致）
@@ -43,6 +43,8 @@ services:
       A_SANDBOX_MEMORY: ${A_SANDBOX_MEMORY:-1g}
       A_SANDBOX_CPUS: ${A_SANDBOX_CPUS:-1}
       A_SANDBOX_MAX_CONCURRENT: ${A_SANDBOX_MAX_CONCURRENT:-2}
+      # 受管后台服务独立计数，保留前台排查名额。0 关闭后台。
+      A_TERMINAL_MAX_BACKGROUND: ${A_TERMINAL_MAX_BACKGROUND:-2}
       # 有临时文件的轮次可以跨多次工具调用。限制同时保留的独立临时容器数。
       A_STORAGE_MAX_RUN_CONTAINERS: ${A_STORAGE_MAX_RUN_CONTAINERS:-4}
       A_UPDATES_DIR: /app/updates

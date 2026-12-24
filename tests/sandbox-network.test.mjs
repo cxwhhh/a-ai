@@ -26,7 +26,7 @@ const spawns = new EventEmitter();
 let actor = { id: "owner" };
 const overrides = {
   "packages/storage-manager/src/index.ts": storage,
-  "packages/application/users/src/auth.ts": { currentUser: async () => actor, unauthorized: () => Response.json({}, { status: 401 }) },
+  "packages/application/users/src/auth.ts": { currentUser: async () => actor, notFound: () => new Response(null, { status: 404 }), unauthorized: () => Response.json({}, { status: 401 }) },
   "node:child_process": { ...childProcess,
     execFile: (bin, args, opts, callback) => {
       commands.push(args);
@@ -336,4 +336,108 @@ test("同轮临时命令复用只读工作区容器，配额来自服务，正�
   const name = creates[0][creates[0].indexOf("--name") + 1];
   assert.ok(commands.slice(start).at(-1).includes(name));
   assert.equal(commands.slice(start).at(-1)[0], "rm");
+});
+
+test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在临时切换之后生效", async () => {
+  const { runCommand } = load("packages/tools/src/run-command.ts");
+  const { readTerminal, writeStdin, listTerminals, stopTerminal } = load("packages/tools/src/terminals.ts");
+  const manager = new storage.StorageManager(path.join(data, "term-manager"));
+  const ctx = { userId: "owner", sessionId: "test-term", workspace: path.join(data, "term-ws"), confirm: async () => true };
+  const route = load("apps/server/src/routes/api/sessions/[id]/agent/terminal/route.ts");
+  db().exec("INSERT INTO sessions(id,user_id,title,created_at,updated_at) VALUES('test-term','owner','test',0,0)");
+  const target = { params: Promise.resolve({ id: "test-term" }) };
+  const request = () => new Request(`http://test/api/sessions/test-term/agent/terminal?id=${terminal_id}`);
+  const old = process.env.A_TERMINAL_MAX_BACKGROUND;
+  process.env.A_TERMINAL_MAX_BACKGROUND = "1";
+  let terminal_id;
+  try {
+    await manager.withRun("owner", async () => {
+      const args = { command: "bash -i", tty: true, mode: "background", yield_time_ms: 0 };
+      const launched = once(spawns, "spawn");
+      const job = JSON.parse((await runCommand.run(args, ctx)).content);
+      terminal_id = job.terminal_id;
+      assert.equal(job.status, "running");
+      await launched;
+      // 假子进程在 spawn 返回前就发出通知，让执行器先绑定 stdin 和 close。
+      await new Promise(setImmediate);
+      const child = children.at(-1);
+      try {
+        assert.ok(execs.at(-1).includes("-i"));
+        assert.match(execs.at(-1).at(-1), /\/usr\/bin\/script -qefc/);
+        assert.equal(JSON.parse((await listTerminals.run({}, ctx)).content).terminals.length, 1);
+        await assert.rejects(readTerminal.run({ terminal_id }, { ...ctx, userId: "other" }), /本人/);
+        await assert.rejects(readTerminal.run({ terminal_id }, { ...ctx, sessionId: "other" }), /当前会话/);
+        const full = JSON.parse((await runCommand.run({ ...args, yield_time_ms: 100 }, ctx)).content);
+        assert.match(full.error, /并发上限/);
+        const input = { terminal_id, chars: "echo ok\n", wait_ms: 0 };
+        await assert.rejects(writeStdin.run({ ...input, chars: "sudo ls\n" }, ctx), /不允许输入/);
+        assert.equal(JSON.parse((await writeStdin.run(input, { ...ctx, confirm: async () => false })).content).denied, true);
+        assert.equal(child.stdin.read(), null);
+        await writeStdin.run(input, ctx);
+        assert.equal(child.stdin.read().toString(), input.chars);
+        child.stdout.write("ok\n");
+        const output = JSON.parse((await readTerminal.run({ terminal_id }, ctx)).content);
+        assert.equal(output.output, "ok\n");
+        const snapshot = await (await route.GET(request(), target)).json();
+        assert.equal(snapshot.final_status, "running");
+        assert.equal(snapshot.output, "ok\n");
+        actor = null;
+        assert.equal((await route.GET(request(), target)).status, 401);
+        actor = { id: "other" };
+        assert.equal((await route.GET(request(), target)).status, 404);
+        assert.equal((await route.DELETE(request(), target)).status, 404);
+        actor = { id: "owner" };
+        const spawned = once(spawns, "spawn");
+        const foreground = runCommand.run({ command: "pwd", cwd: "a'b" }, ctx);
+        await spawned;
+        await new Promise(setImmediate);
+        const script = execs.at(-1).at(-1);
+        assert.ok(script.indexOf("cd -- /tmp/aai-scratch") < script.indexOf("builtin cd -P"));
+        assert.match(script, /AAI_CWD_INVALID/);
+        children.at(-1).emit("close", 0, null);
+        assert.equal(JSON.parse((await foreground).content).exitCode, 0);
+      } finally {
+        actor = { id: "owner" };
+        const stopping = route.DELETE(request(), target);
+        await new Promise(setImmediate);
+        const stopped = stopTerminal.run({ terminal_id }, ctx);
+        child.emit("close", 137, null);
+        assert.equal(JSON.parse((await stopped).content).final_status, "cancelled");
+        assert.equal((await stopping).status, 204);
+      }
+    });
+    const saved = await (await route.GET(request(), target)).json();
+    assert.equal(saved.output, "ok\n");
+    assert.equal(saved.final_status, "cancelled");
+    assert.equal((await route.DELETE(request(), target)).status, 404);
+    await manager.withRun("owner", async () => {
+      await assert.rejects(readTerminal.run({ terminal_id }, ctx), /当前会话/);
+    });
+  } finally {
+    if (old === undefined) delete process.env.A_TERMINAL_MAX_BACKGROUND;
+    else process.env.A_TERMINAL_MAX_BACKGROUND = old;
+  }
+});
+
+test("管理员修改网络策略后后台任务停止，旧交互输入不能在新策略下继续", async () => {
+  const { runCommand } = load("packages/tools/src/run-command.ts");
+  const { readTerminal, writeStdin } = load("packages/tools/src/terminals.ts");
+  const manager = new storage.StorageManager(path.join(data, "policy-manager"));
+  const ctx = { userId: "owner", sessionId: "policy-session", workspace: path.join(data, "policy-ws"), confirm: async () => true };
+  await manager.withRun("owner", async () => {
+    const spawned = once(spawns, "spawn");
+    const started = await runCommand.run({ command: "bash -i", mode: "background", tty: true, yield_time_ms: 0 }, ctx);
+    const { terminal_id } = JSON.parse(started.content);
+    await spawned;
+    await new Promise(setImmediate);
+    const child = children.at(-1);
+    try {
+      const start = commands.length;
+      policy.saveNetworkPolicy("owner", false);
+      assert.ok(commands.slice(start).some(args => args.at(-1).includes(".cancelled")));
+      await assert.rejects(writeStdin.run({ terminal_id, chars: "echo ok\n" }, ctx), /失效/);
+    } finally { child.emit("close", 137, null); }
+    const r = await readTerminal.run({ terminal_id, wait_ms: 500 }, ctx);
+    assert.equal(JSON.parse(r.content).status, "cancelled");
+  });
 });

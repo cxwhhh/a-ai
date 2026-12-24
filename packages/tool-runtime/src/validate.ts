@@ -77,6 +77,11 @@ export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: 
 
   // purpose 是 withPurpose() 统一加的，不在工具自己的 spec 里，不算“不认识的参数”
   const unknown = Object.keys(args).filter((k) => !(k in props) && k !== "purpose");
+  // 终端漏掉目录或超时等参数会直接改变执行范围。兼容旧历史的 description，其他未知参数先纠正再执行。
+  if (["run_command", "get_environment", "read_terminal", "write_stdin", "stop_terminal", "list_terminals"].includes(spec.name)
+      && unknown.some((key) => spec.name !== "run_command" || key !== "description")) {
+    problems.push("终端参数不能忽略，请核对工具说明");
+  }
   for (const key of params.required ?? []) {
     if (key === "purpose") continue;
     // 空字符串不算缺：edit_file 的 new_string=""（删除）、write_file 的空文件都是合法的，由工具自己判断

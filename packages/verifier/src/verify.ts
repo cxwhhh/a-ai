@@ -31,6 +31,9 @@ interface Run {
  */
 export class Verifier {
   private lastRun: Run | null = null;
+  /** 一次构建成功不能覆盖另一项测试的失败。后台验证只在收到终态时结算。 */
+  private checks = new Map<string, Run>();
+  private pending = new Map<string, string>();
   /** 写了但还没验证的代码：path 或标题 → 代码内容 */
   private unverified = new Map<string, string>();
   /** 运行成功过的代码（用来判断产出里的代码是否就是验证过的那份） */
@@ -63,18 +66,26 @@ export class Verifier {
           if (norm(src) === norm(code) || (/\.py$/i.test(key) && code.includes(baseName(key)))) this.unverified.delete(key);
         }
       }
-    } else if (call.name === "run_command" && RUNS_CODE.test(String(args.command ?? ""))) {
-      // 终端里跑 python xx.py / pytest 也算一次运行（只看这类命令：ls、pip install 失败不是代码的问题）
-      const cmd = String(args.command);
+    } else if (["run_command", "read_terminal", "write_stdin", "stop_terminal"].includes(call.name)) {
       const r = result.isError ? null : parseArgs(result.content);
-      if (r?.denied) return; // 用户拒绝执行，不算运行
+      const id = String(r?.terminal_id ?? args.terminal_id ?? "");
+      if (call.name === "stop_terminal" && r?.stopped) { this.pending.delete(id); return; }
+      if (r?.denied || result.status === "denied") return;
+      const cmd = call.name === "run_command" ? String(args.command ?? "") : this.pending.get(id);
+      if (!cmd || !RUNS_CODE.test(cmd)) return;
+      if (r?.status === "running") { this.pending.set(id, cmd); return; }
+      if (id) this.pending.delete(id);
+      if (r?.status === "cancelled") return;
       const ok = !!r && r.exitCode === 0 && !r.timedOut;
-      this.lastRun = {
-        ok,
-        flagged: false,
-        error: result.isError ? result.content : r?.timedOut ? "命令运行超时被结束。检查是否有死循环、等待输入或太慢的步骤。" : `退出码 ${r?.exitCode}\n${String(r?.output ?? "").slice(-TAIL)}`,
-      };
-      if (ok) for (const key of this.unverified.keys()) if (/\.py$/i.test(key) && cmd.includes(baseName(key))) this.unverified.delete(key);
+      const key = JSON.stringify([r?.ranIn ?? args.cwd ?? ".", cmd]);
+      if (ok) {
+        this.checks.delete(key);
+        for (const name of this.unverified.keys()) if (/\.py$/i.test(name) && cmd.includes(baseName(name))) this.unverified.delete(name);
+      } else {
+        const detail = result.isError ? result.content : r?.timedOut ? "命令超时" :
+          `退出码 ${r?.exitCode} · ${r?.error_kind ?? "执行失败"}\n${String(r?.error ?? r?.error_excerpt ?? r?.output ?? "").slice(-TAIL)}`;
+        this.checks.set(key, { ok: false, flagged: false, error: `${cmd.slice(0, 180)}\n${detail}` });
+      }
     } else if (!result.isError && call.name === "write_file" && /\.py$/i.test(String(args.path ?? ""))) {
       this.track(String(args.path), String(args.content ?? ""));
     } else if (!result.isError && call.name === "edit_file" && /\.py$/i.test(String(args.path ?? ""))) {
@@ -98,7 +109,14 @@ export class Verifier {
     feedback: Feedback
   } | null {
     if (this.rounds >= this.maxRounds) return null;
-    const run = this.lastRun;
+    const run = [...this.checks.values()].find(item => !item.flagged) ?? this.lastRun;
+    if (this.pending.size) {
+      this.rounds++;
+      return {
+        feedback: { kind: "retry", round: this.rounds, max: this.maxRounds, summary: "后台验证尚未取得退出状态" },
+        content: FEEDBACK_TAG + "请用 read_terminal 等待后台验证完成，不能把启动当作通过。终端：" + [...this.pending.keys()].join("、"),
+      };
+    }
     const lastChance = this.rounds + 1 >= this.maxRounds;
     const footer = lastChance
       ? "\n这是最后一次自动修复机会：如果还是无法通过，请在回答里如实说明哪里没通过、原因和建议，不要说“已完成”。"
@@ -115,9 +133,9 @@ export class Verifier {
           summary: `运行失败，已把报错发回模型修复（第 ${this.rounds}/${this.maxRounds} 轮）`
         },
         content:
-          `${FEEDBACK_TAG}最近一次运行代码失败，还不能交付。\n` +
+          `${FEEDBACK_TAG}有一项运行验证尚未通过。\n` +
           "```\n" + run.error.trim() + "\n```\n" +
-          "请先判断原因（读报错的最后一行和行号），修改代码后再运行（run_python，或用 run_command 运行文件 / 测试），直到通过再回答用户。" +
+          "请先定位原因，允许修改时修复后复跑同一项检查。缺少权限、用户只要求诊断或无法复测时直接报告阻塞，不得绕过限制。" +
           "如果这个报错正是用户想要的（例如演示报错），直接说明即可。" +
           footer,
       };
@@ -170,8 +188,8 @@ function parseArgs(s: string): Record<string, unknown> {
   }
 }
 
-/** 终端命令里是在运行 Python 代码或测试吗（python x.py、python3 -m pytest、pytest） */
-const RUNS_CODE = /\b(python3?|pytest)\b(?!\s+(-V|--version)\b)(?!\s+-m\s+(pip|venv)\b)/;
+/** 仅识别实际执行位置，避免 echo "npm test"、环境查询或安装依赖触发修复。 */
+const RUNS_CODE = /(?:^|[;&|\n])\s*(?:python3?(?!\s+(?:-V|--version|-m\s+(?:pip|venv))\b)|pytest|node(?!\s+(?:-v|--version)\b)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|typecheck|lint)|(?:npx\s+)?(?:tsc|vite\s+build|vitest)|cargo\s+(?:test|build|check)|go\s+(?:test|build)|(?:mvn|gradle|\S*gradlew)\s+(?:test|build|verify|package)|make|cmake\s+--build|ctest|(?:ba)?sh\s+(?:-n\s+)?\S+\.sh)(?=\s|$|[;&|])/;
 
 const norm = (code: string) => code.replace(/\r\n/g, "\n").trim();
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;

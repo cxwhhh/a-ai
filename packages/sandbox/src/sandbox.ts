@@ -231,6 +231,9 @@ export interface ExecOptions {
   env: Record<string, string | undefined>;
   /** 固定应用运行器使用标准输入，应用数据不会进入命令行。 */
   input?: string;
+  /** 受管的临时进程使用单独名额，输入流只交给服务端管理器。 */
+  background?: boolean;
+  onStdin?(input: NonNullable<ChildProcess["stdin"]>): void;
   /** 子任务的 Python 仅使用标准输入传递资料。容器没有任何工作区挂载。 */
   isolatedPython?: boolean;
   /** 命令只接触单次执行的项目副本。没有附加目录或网络授权。 */
@@ -443,6 +446,7 @@ const containers = new Map<string, { lastUsed: number; active: number; ready: Pr
 const isolatedContainers = new Set<string>();
 let sweeper: ReturnType<typeof setInterval> | undefined;
 let activeDockerRuns = 0;
+let backgroundRuns = 0;
 
 const docker = (args: string[], timeout = 60_000) =>
   new Promise<string>((resolve, reject) =>
@@ -500,12 +504,16 @@ export function networkHint(output: string): string | undefined {
 
 /** 对话开始时用：Docker 沙箱坏了就把两个运行工具关掉（名字 → 原因），模型直接知道“这次不能跑代码”，不会一调就报错 */
 export async function unavailableTools(): Promise<Record<string, string>> {
-  // Windows 没找到 Git Bash：只关 run_command，run_python 不需要 bash（直接调用 python）
-  if (process.platform === "win32" && sandboxInfo().mode !== "docker" && !bashBin()) return { run_command: NO_BASH };
+  const inactive: Record<string, string> = {};
+  if (sandboxInfo().mode !== "docker" || !currentRunScope()) {
+    for (const name of ["list_terminals", "stop_terminal", "write_stdin"]) inactive[name] = "后台终端只在 Docker 临时轮次启用";
+  }
+  // Windows 未装 Git Bash 时仍可直接启动 Python。
+  if (process.platform === "win32" && sandboxInfo().mode !== "docker" && !bashBin()) return { ...inactive, run_command: NO_BASH, get_environment: NO_BASH };
   const problem = await dockerProblem();
-  if (!problem) return {};
+  if (!problem) return inactive;
   const why = `Docker 沙箱不可用（${problem}）`;
-  return { run_command: why, run_python: why };
+  return { list_terminals: why, stop_terminal: why, write_stdin: why, run_command: why, run_python: why, get_environment: why };
 }
 
 async function dockerExec(o: ExecOptions, info: SandboxInfo): Promise<Exec> {
@@ -551,8 +559,8 @@ async function dockerExec(o: ExecOptions, info: SandboxInfo): Promise<Exec> {
   startSweeper();
 
   const storage = dockerRunStorage(o.script, o.temporary, Boolean(scope));
-  const envArgs = Object.entries({ ...o.env, ...dockerCacheEnv }).flatMap(([k, v]) => (v === undefined ? [] : ["-e", `${k}=${v}`]));
-  const input = o.input === undefined ? [] : ["-i"];
+  const envArgs = Object.entries({ ...o.env, ...dockerCacheEnv, ...(scope && { HOME: "/tmp/aai-home" }) }).flatMap(([k, v]) => (v === undefined ? [] : ["-e", `${k}=${v}`]));
+  const input = o.input === undefined && !o.onStdin ? [] : ["-i"];
   const proc = spawn("docker", ["exec", ...input, "-w", o.cwd, ...envArgs, name, "setsid", "-w", "bash", "-c", storage.script], {
     stdio: [input.length ? "pipe" : "ignore", "pipe", "pipe"],
   });
@@ -687,11 +695,15 @@ function startSweeper() {
 /** 接在系统提示词后面：告诉模型能访问哪些本机目录、怎么查得准 */
 export function sandboxPrompt(): string {
   const info = sandboxInfo();
-  const net = info.network
+  const net = info.mode === "local" ? "- 当前是未隔离的本机环境，不能依赖沙箱阻止联网。" : info.network
     ? "- run_command / run_python 可以联网。"
     : "- run_command / run_python 在断网的沙箱里运行：pip install、curl、requests、urllib 都连不上网。查网页用 web_search / web_fetch，下载文件用 download_file（下到工作区后再处理）。";
-  const parts = ["## 运行环境", net, "- 工作区在沙箱里的路径是 /workspace（Docker 模式）；文件工具用相对路径或 /workspace/… 都可以。"];
-  if (info.mode === "docker") parts.push("- 服务器的 run_command / run_python 默认在本轮临时目录执行，/workspace 只读。用 /workspace 下的绝对路径读取附件和项目源文件。正式成品写到当前目录，并通过 outputs 参数交付。绑定项目且确实需要修改持久工作区时可显式传 temporary: false。");
+  const parts = ["## 运行环境", net, "- 沙箱：" + info.mode + "。"];
+  if (info.mode === "docker" && currentRunScope()) {
+    parts.push("- 默认在本轮临时目录 /tmp/aai-scratch 执行，/workspace 只读。相对 cwd 从 /workspace 解析。成品放临时根目录并通过前台 outputs 交付。",
+      currentRunScope()?.projectWrite ? "- 已绑定项目，可显式 temporary:false 修改本对话持久工作区。" : "- 当前会话只允许临时执行。",
+      "- 临时后台用 mode:background，可选 tty:true。用 read_terminal 等待、write_stdin 输入、stop_terminal 停止。进程仅活到本轮结束。");
+  } else parts.push("- 当前仅支持前台命令。文件工具路径相对工作区，终端省略 cwd 时注意上次返回的目录。");
   if (info.dirs.length) {
     const list = info.dirs.map((d) => `- ${d.path}（${d.mode === "ro" ? "只读" : "可读写"}）`).join("\n");
     parts.push(
@@ -728,6 +740,13 @@ export async function runInSandbox(
   o.signal?.throwIfAborted();
   if (o.outputs?.length && (!o.temporary || sandboxInfo().mode !== "docker")) throw new Error("交付参数只能用于服务器 Docker 临时执行");
   if (sandboxInfo().mode !== "docker") return runProcess(o);
+  if (o.background) {
+    if (!o.temporary || !currentRunScope()?.active) throw new Error("后台执行需要有效的临时轮次");
+    const slots = Number(process.env.A_TERMINAL_MAX_BACKGROUND ?? 2);
+    if (backgroundRuns >= (Number.isSafeInteger(slots) && slots >= 0 ? slots : 2)) throw new Error("后台任务已达并发上限，请先检查或停止已有终端");
+    backgroundRuns++;
+    try { return await runProcess(o); } finally { backgroundRuns--; }
+  }
   const limit = Number(process.env.A_SANDBOX_MAX_CONCURRENT ?? 0);
   if (Number.isSafeInteger(limit) && limit > 0 && activeDockerRuns >= limit) {
     throw new Error("服务器代码执行已达到并发上限，请稍后再试");
@@ -774,7 +793,10 @@ async function runProcess(o: Parameters<typeof runInSandbox>[0]): Promise<RunRes
           resolve({ code, signal, timedOut });
         }, 300).unref(),
       );
-      if (proc.stdin && o.input !== undefined) {
+      if (proc.stdin && o.onStdin) {
+        proc.stdin.on("error", () => { /* 写入者通过 write 回调取得错误 */ });
+        o.onStdin(proc.stdin);
+      } else if (proc.stdin && o.input !== undefined) {
         proc.stdin.on("error", () => { /* 容器进程先退出时，以退出结果为准。 */ });
         proc.stdin.end(o.input);
       }

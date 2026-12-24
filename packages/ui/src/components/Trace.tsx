@@ -3,6 +3,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { STATUS_LABEL, toolStatus, type Artifact, type StoredMessage, type ToolStatus } from "../../../protocol/src/lib/shared";
 import type { ToolCall } from "../../../llm/src/types";
+import { api, type TerminalPage } from "../lib/client";
 import { Markdown } from "./Markdown";
 import { PLAN_MARK } from "../../../protocol/src/plan";
 import { CodeBlock, diffStat } from "./Code";
@@ -236,6 +237,11 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
       </>
     ),
   },
+  get_environment: { done: "已检查执行环境", run: "检查执行环境", label: "检查执行环境", target: ({ r }) => str(r?.os) },
+  list_terminals: { done: "已查看后台终端", run: "查看后台终端", label: "查看终端", target: () => "" },
+  read_terminal: { done: "已读取终端", run: "读取终端", label: "读取终端", target: ({ a }) => str(a.terminal_id ?? a.log_id).slice(0, 8) },
+  write_stdin: { done: "已发送输入", run: "发送终端输入", label: "终端输入", target: ({ a }) => str(a.terminal_id).slice(0, 8) },
+  stop_terminal: { done: "已停止终端", run: "停止终端", label: "停止终端", target: ({ a }) => str(a.terminal_id).slice(0, 8) },
   run_command: {
     done: "已运行", run: "正在运行", label: "运行命令",
     target: ({ a, r }) => (
@@ -252,6 +258,7 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
 };
 
 export function Trace(props: {
+  sessionId?: string;
   steps: StoredMessage[]; // 本轮的 assistant + tool 消息，按时间顺序
   live: boolean;
   running: Record<string, number>; // 正在执行的工具 callId → 开始时间
@@ -404,6 +411,7 @@ export function Trace(props: {
                   {a.toolCalls?.map((c, j) =>
                     c.name === "run_command" ? (
                       <CommandRow
+                        sessionId={props.sessionId}
                         key={c.id}
                         {...rowProps(`${a.id}:${j}`)}
                         call={c}
@@ -472,11 +480,11 @@ function ToolRow(props: {
     : call.name === "create_artifact" && artifact ? () => props.onOpenArtifact(artifact.id) : undefined;
 
   const verb =
-    state === "run" ? t?.run ?? `正在调用 ${call.name}` : status && status !== "ok" ? `${t?.label ?? call.name}${STATUS_LABEL[status]}` : state === "err" ? `${t?.label ?? call.name}失败` : t?.done ?? `已调用 ${call.name}`;
+    state === "run" ? t?.run ?? `正在调用 ${call.name}` : status === "running" ? "终端仍在运行" : status && status !== "ok" ? `${t?.label ?? call.name}${STATUS_LABEL[status]}` : state === "err" ? `${t?.label ?? call.name}失败` : t?.done ?? `已调用 ${call.name}`;
   // 模型写了“这一步的目的”（purpose）就用它当标题，比代码第一行好懂；具体内容在展开后
   const purpose = str(a.purpose);
   const target =
-    status && status !== "ok" && result ? (
+    status && status !== "ok" && status !== "running" && result ? (
       // 工具抛错：显示错误第一行；正常返回但失败（run_python 退出码 1）：显示退出码
       <span className={state === "err" ? "tr-err" : "tr-dim"}>{purpose ? `${purpose} · ` : ""}{result.isError ? firstLine(result.content.replace(/^(工具执行失败|未执行（[^）]+）)：/, "")) : r ? cmdStatus(r) : ""}</span>
     ) : purpose && !t?.opensFile && call.name !== "create_artifact" ? (
@@ -605,7 +613,7 @@ const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) + "…" : s
 
 /* ---------------- 终端命令（run_command）：终端样式的输出 + 确认卡片 ---------------- */
 
-function CommandRow(props: { open: boolean; onToggle(): void; call: ToolCall; result?: StoredMessage; startedAt?: number; live: boolean; now: number }) {
+function CommandRow(props: { sessionId?: string; open: boolean; onToggle(): void; call: ToolCall; result?: StoredMessage; startedAt?: number; live: boolean; now: number }) {
   const { call, result, startedAt, live, now } = props;
   const a = parse(call.arguments);
   const r = result && !result.isError ? parse(result.content) : null;
@@ -615,7 +623,7 @@ function CommandRow(props: { open: boolean; onToggle(): void; call: ToolCall; re
   const state: RowState = status ? rowState(status) : startedAt || live ? "run" : "err";
   const command = str(a.command);
 
-  const verb = approval ? "等待确认" : state === "run" ? "正在运行" : status && status !== "ok" ? `命令${STATUS_LABEL[status]}` : state === "err" ? "运行命令失败" : "已运行";
+  const verb = approval ? "等待确认" : status === "running" ? "已启动后台任务" : state === "run" ? "正在运行" : status && status !== "ok" ? `命令${STATUS_LABEL[status]}` : state === "err" ? "运行命令失败" : "已运行";
   // 运行中在行尾显示最新一行输出：不用展开也知道它没卡住（比如安装进度、训练的 epoch）
   const lastLine = state === "run" && chunks ? lastNonEmptyLine(chunks.map((c) => c.t).join("")) : "";
   // 标题：有 purpose（这条命令的目的；旧对话里叫 description）就显示目的，命令本身在展开后的终端框里；只有失败时才写状态
@@ -639,14 +647,77 @@ function CommandRow(props: { open: boolean; onToggle(): void; call: ToolCall; re
     <>
       <Row iconName="run_command" state={approval ? "run" : state} verb={verb} target={target} meta={meta} open={props.open} onToggle={props.onToggle} canToggle>
         <TerminalView command={command} output={output} follow={state === "run"} />
-        {r && !r.denied && (failedCmd(r) || r.truncated || r.note) ? (
+        {props.sessionId && (r?.terminal_id || r?.log_id) ? (
+          <TerminalLog key={str(r.terminal_id ?? r.log_id)} session={props.sessionId} id={str(r.terminal_id ?? r.log_id)} />
+        ) : null}
+        {r && !r.denied && (failedCmd(r) || r.truncated || r.note || r.ranIn || r.terminal_id) ? (
           <div className="term-foot">
-            {[failedCmd(r) ? cmdStatus(r) : "", r.truncated ? "输出太长，中间已省略" : "", r.note ? str(r.note) : ""].filter(Boolean).join(" · ")}
+            {[r.ranIn ? `目录 ${str(r.ranIn)}` : "", failedCmd(r) ? cmdStatus(r) : "", r.terminal_id ? `终端 ${str(r.terminal_id).slice(0, 8)}` : "", r.truncated ? "输出太长，中间已省略" : "", r.log_unavailable ? "日志未能保存" : "", r.note ? str(r.note) : ""].filter(Boolean).join(" · ")}
           </div>
         ) : null}
       </Row>
     </>
   );
+}
+
+/** 日志按需取一页。仅展开且进程仍在运行时刷新，不把完整日志塞进对话或浏览器内存。 */
+function TerminalLog({ session, id }: { session: string; id: string }) {
+  const [query, setQuery] = useState<{ cursor: number; search: string }>();
+  const [text, setText] = useState("");
+  const [page, setPage] = useState<TerminalPage>();
+  const [error, setError] = useState("");
+  const [stopping, setStopping] = useState(false);
+  useEffect(() => {
+    if (!query) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    setPage(undefined);
+    setError("");
+    async function load() {
+      if (!query) return;
+      try {
+        const data = await api.terminalPage(session, id, query.cursor, query.search, controller.signal);
+        if (controller.signal.aborted) return;
+        setPage(data);
+        if (data.final_status === "running") timer = setTimeout(load, 2000);
+      } catch (e) {
+        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "无法读取日志");
+      }
+    }
+    void load();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [query, session, id]);
+
+  async function stop() {
+    setStopping(true);
+    try {
+      await api.stopTerminal(session, id);
+      setQuery({ cursor: 0, search: "" });
+      setText("");
+    } catch (e) { setError(e instanceof Error ? e.message : "无法停止终端"); }
+    finally { setStopping(false); }
+  }
+
+  const labels: Record<string, string> = { running: "运行中", completed: "已完成", cancelled: "已停止", timeout: "超时", failed: "失败" };
+  return <div className="term-foot">
+    <button className="tr-link" aria-expanded={!!query} onClick={() => setQuery(query ? undefined : { cursor: 0, search: text })}>
+      {query ? "收起日志" : "查看终端日志"}
+    </button>
+    {query && <>
+      <form className="term-search" onSubmit={e => { e.preventDefault(); setQuery({ cursor: 0, search: text }); }}>
+        <input className="set-input" type="search" value={text} onChange={e => setText(e.target.value)} maxLength={256} aria-label="搜索终端日志" placeholder="搜索终端日志" />
+        <button className="tr-link">搜索</button>
+        {page && query.cursor > 0 && <button type="button" className="tr-link" onClick={() => setQuery({ ...query, cursor: 0 })}>回到开头</button>}
+        {page?.has_more && <button type="button" className="tr-link" onClick={() => setQuery({ ...query, cursor: page.next_cursor })}>下一页</button>}
+        {page?.final_status === "running" && <button type="button" className="tr-link tr-err" disabled={stopping} onClick={stop}>{stopping ? "停止中…" : "停止终端"}</button>}
+      </form>
+      {error ? <span className="tr-err">{error}</span> : !page ? "读取中…" : <>
+        <pre className="term">{page.found === false ? "未找到匹配内容" : page.output || "（暂无输出）"}</pre>
+        {page.final_status && labels[page.final_status] + " · "}字符 {page.cursor}–{page.next_cursor}
+        {page.log_dropped_chars > 0 && ` · 超出配额，${page.log_dropped_chars} 字未保存`}
+      </>}
+    </>}
+  </div>;
 }
 
 /** 终端框：第一行 $ 命令，下面是输出（stderr 标红）。运行中自动滚到底；用户往上翻就不再跟随 */
@@ -685,10 +756,12 @@ function TerminalView({ command, output, follow }: { command: string; output: Ou
   );
 }
 
-const failedCmd = (r: R) => !!(r.denied || r.timedOut || r.signal || r.exitCode !== 0);
+const failedCmd = (r: R) => r.status !== "running" && !!(r.denied || r.timedOut || r.signal || r.exitCode !== 0);
 
 function cmdStatus(r: R) {
   if (r.denied) return "已拒绝";
+  if (r.status === "cancelled") return "已停止";
+  if (r.error) return firstLine(str(r.error));
   if (r.timedOut) return "超时";
   if (r.signal) return `被结束（${str(r.signal)}）`;
   return r.exitCode === 0 ? "成功" : `退出码 ${str(r.exitCode)}`;
@@ -757,7 +830,7 @@ export type RowState = "run" | "done" | "err" | "skip";
 
 /** 工具状态 → 行的样式。结果不确定（unknown）按失败显示：可能改了东西，要用户注意 */
 export function rowState(s: ToolStatus): RowState {
-  return s === "ok" ? "done" : s === "denied" || s === "cancelled" || s === "skipped" ? "skip" : "err";
+  return s === "ok" || s === "running" ? "done" : s === "denied" || s === "cancelled" || s === "skipped" ? "skip" : "err";
 }
 
 function Row(props: {

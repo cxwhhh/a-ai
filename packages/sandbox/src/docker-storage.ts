@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 export const dockerTemporaryMount = "/tmp:rw,exec,size=512m";
 export const dockerScratch = "/tmp/aai-scratch";
 
-// HOME 仍在工作区，保留 Git 配置和显式安装的包。只重定向工具可重建的缓存。
+// 持久模式保留工作区 HOME，临时模式另设可写 HOME。可重建缓存统一放在 tmpfs。
 export const dockerCacheEnv = {
   XDG_CACHE_HOME: "/tmp/aai-cache",
   PIP_CACHE_DIR: "/tmp/aai-cache/pip",
@@ -26,7 +26,7 @@ export function dockerRunStorage(script: string, temporary?: boolean, scoped?: b
       `[ ! -e ${cancelled} ] || exit 130`,
       `mkdir -m 700 -- ${directory} || exit 1`,
       `export TMPDIR=${directory} TMP=${directory} TEMP=${directory}`,
-      ...(scoped ? [`mkdir -p -- ${dockerScratch} && cd -- ${dockerScratch} || exit 1`] : temporary ? [`cd -- ${directory} || exit 1`] : []),
+      ...(scoped ? [`mkdir -p -- ${dockerScratch} /tmp/aai-home && cd -- ${dockerScratch} || exit 1`] : temporary ? [`cd -- ${directory} || exit 1`] : []),
       script,
     ].join("\n"),
     // 停止有时早于 Docker 启动 Bash。先写标记，之后启动的进程也能看到取消请求。

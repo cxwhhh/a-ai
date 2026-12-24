@@ -26,7 +26,7 @@ export const fileOp: Tool<OpArgs> = {
     description:
       "整理文件和文件夹，返回 {action, path, to?}。action：mkdir 新建目录（自动建上级目录）；move 移动或改名；copy 复制（目录会整个复制）；delete 删除（会先请用户确认，不可撤销）。" +
       "适合：建目录、改名、归档、复制一份再改、删除不要的文件。能操作工作区和可读写的授权目录；从只读授权目录复制到工作区也可以。" +
-      "不要用于：改文件内容（用 edit_file / write_file）；批量按规则处理很多文件（用 run_python 或 run_command）。不要用 run_command 的 mkdir、mv、cp、rm 代替它。" +
+      "不要用于：改文件内容（用 edit_file / write_file）；批量按规则处理很多文件（用 run_python 或 run_command）。简单移动和删除优先本工具。" +
       "目标已存在时不覆盖，会报错。",
     parameters: {
       type: "object",
@@ -135,7 +135,7 @@ export const downloadFile: Tool<{
     name: "download_file",
     description:
       "把一个公开网址的文件下载到工作区（最大 50 MB），返回 {path, bytes, contentType}。" +
-      "适合：PDF、Excel、图片、数据集、压缩包这类不是网页的文件；下载后用 read_document、read_file 或 run_python 处理。沙箱默认断网，要下载东西一律用它，不要在 run_python / run_command 里用 requests、curl、wget。" +
+      "适合：PDF、Excel、图片、数据集、压缩包这类不是网页的文件；下载后用 read_document、read_file 或 run_python 处理。沙箱断网时用本工具下载公开文件。" +
       "不要用于：读网页正文（用 web_fetch）。不能访问本机和内网地址。",
     parameters: {
       type: "object",
