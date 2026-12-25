@@ -15,7 +15,7 @@
  *   --only       只跑这些题号，逗号分隔；--category 只跑这些分类
  *   --repeat     每道题跑几次（模型有随机性，3 次以上更能看出稳定性），默认 1
  *   --cooldown-ms 相邻题次间等待的毫秒数，默认 0，重复测试也生效
- *   --trace-db 使用 --base 且题目检查工具统计时，指定该实例可读的本地 a.db
+ *   --trace-db 使用 --base 且题目检查工具统计、依赖或并发时，指定该实例可读的本地 a.db
  *   --timeout    每道题最多等几秒，默认 300
  *   --compare    和哪次结果对比（results 里的文件名），默认和上一次
  *   --baseline   将本次报告保留为基线；--keep-reports 设置保留最近几轮（默认 10）
@@ -26,7 +26,7 @@
  * 跑完恢复原样。报告交给 Storage Manager，旧 evals/results 仍可用于对比。
  */
 import { setTimeout as delay } from "node:timers/promises";
-import { checkTraceSelection, hasAnswerJson, hasAnswerNumber, checkSubagentTasks } from "./checks.mjs";
+import { workflowMetrics, checkTraceSelection, hasAnswerJson, hasAnswerNumber, checkSubagentTasks } from "./checks.mjs";
 import { promises as fs } from "node:fs";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -286,7 +286,7 @@ async function grade(checks, m, ctx, setup) {
     const res = await api("GET", `/api/sessions/${encodeURIComponent(m.sessionId)}/agent/subagents`);
     const data = res.ok ? await res.json().catch(() => ({})) : {};
     const tasks = Array.isArray(data.tasks) ? data.tasks : [];
-    checkSubagentTasks(tasks, checks.subagentTasks, add);
+    checkSubagentTasks(tasks, checks.subagentTasks, add, m.workflow);
   }
   for (const f of checks.files ?? []) {
     const p = fill(f.path, ctx);
@@ -349,6 +349,7 @@ async function runCase(c, runId, round) {
     }
     const session = await json("GET", `/api/sessions/${sessionId}`);
     Object.assign(r, { sessionId }, measure(session));
+    r.workflow = workflowMetrics(traceDb, sessionId);
     r.checks = await grade(c.checks ?? {}, r, ctx, c.files ?? {});
     const passed = r.checks.filter((x) => x.ok).length;
     r.score = r.checks.length ? passed / r.checks.length : 0;
@@ -382,6 +383,7 @@ async function runCase(c, runId, round) {
   } finally {
     clearTimeout(timer);
   }
+  r.workflow ??= workflowMetrics(traceDb, sessionId);
   r.durationMs = Date.now() - t0;
   return r;
 }
@@ -450,16 +452,25 @@ function report(result, prev) {
   L.push(`| 平均工具调用 | ${num(s.avgToolCalls)}${delta(s.avgToolCalls, p?.avgToolCalls, { lowerIsBetter: true })} | |`);
   L.push(`| 工具出错 | ${s.toolErrors}${delta(s.toolErrors, p?.toolErrors, { lowerIsBetter: true })} | 其中原地重复出错 ${s.repeatedErrors} 次 |`);
   L.push(`| 自动检查打回 | ${s.feedback}${delta(s.feedback, p?.feedback, { lowerIsBetter: true })} | 运行报错 / 没验证 / 步数用完 |`);
-  L.push(`| 平均 token | ${Math.round(s.avgTokens)}${delta(s.avgTokens, p?.avgTokens, { lowerIsBetter: true, fmt: (x) => String(Math.round(x)) })} | 输入 + 输出${result.rows.some((r) => r.estimated) ? "（部分是估算）" : ""} |`);
+  L.push(`| 父会话平均 token | ${Math.round(s.avgTokens)}${delta(s.avgTokens, p?.avgTokens, { lowerIsBetter: true, fmt: (x) => String(Math.round(x)) })} | 输入 + 输出${result.rows.some((r) => r.estimated) ? "（部分是估算）" : ""} |`);
   L.push(`| 平均耗时 | ${num(s.avgSeconds)} 秒${delta(s.avgSeconds, p?.avgSeconds, { lowerIsBetter: true })} | |`, "");
 
   const before = new Map((prev?.byCase ?? []).map((c) => [c.id, c]));
-  L.push("## 每道题", "", "| 题 | 分类 | 结果 | 步数 | 工具 | 出错 | token | 秒 | 没通过的规则 |", "|---|---|---|---|---|---|---|---|---|");
+  L.push("## 每道题", "", "| 题 | 分类 | 结果 | 步数 | 工具 | 出错 | 父会话 token | 秒 | 没通过的规则 |", "|---|---|---|---|---|---|---|---|---|");
   for (const c of result.byCase) {
     const b = before.get(c.id);
     const mark = c.passRate === 1 ? "✅" : c.passRate === 0 ? "❌" : `⚠️ ${pct(c.passRate)}`;
     const change = b ? (c.passRate > b.passRate ? " ⬆" : c.passRate < b.passRate ? " ⬇" : "") : "";
     L.push(`| ${c.id} ${c.title} | ${c.category} | ${mark}${change} | ${num(c.steps)} | ${num(c.toolCalls)} | ${num(c.toolErrors)} | ${Math.round(c.tokens)} | ${num(c.seconds)} | ${c.failed.join("；").replace(/\|/g, "\\|") || ""} |`);
+  }
+  if (result.rows.some((r) => r.workflow)) {
+    L.push("", "## 工作流逐次采样", "", "按模型请求回执汇总。缺失回执未计入 Token 合计，维护含压缩和收尾复核。排队及峰值仅统计子任务普通推理，峰值按领取时该连接在途请求计。", "",
+      "| 题 | 父推理 | 子推理 | 维护 | 已知 Token 合计 | 请求 / 缺失 / 估算 | 峰值 / 排队次数 | 最长排队 / 首片 ms |",
+      "|---|---|---|---|---|---|---|---|");
+    for (const { id, workflow: w } of result.rows) {
+      if (!w) { L.push(`| ${id} | 无轨迹 | | | | | | |`); continue; }
+      L.push(`| ${id} | ${w.parent.tokens} | ${w.child.tokens} | ${w.maintenance.tokens} | ${w.total.tokens} | ${w.total.requests} / ${w.total.missing} / ${w.total.estimated} | ${w.samples ? w.peak + " / " + w.queued : "—"} | ${w.samples ? Math.round(w.maxQueueMs) : "—"} / ${w.maxFirstTokenMs == null ? "—" : Math.round(w.maxFirstTokenMs)} |`);
+    }
   }
   if (prev) {
     const up = result.byCase.filter((c) => before.get(c.id) && c.passRate > before.get(c.id).passRate).map((c) => c.id);
@@ -510,8 +521,8 @@ async function main(isolated) {
   const cases = all.filter((c) => (!ONLY || ONLY.includes(c.id)) && (!CATS || CATS.includes(c.category)));
   if (!cases.length) throw new Error("没有符合条件的题目");
   // 远程实例不一定有可读的本地数据库。开始付费的模型调用之前先核对轨迹检查的必要输入。
-  if (!isolated && cases.some((c) => c.checks?.traceSelection) && (!traceDb || !existsSync(traceDb))) {
-    throw new Error("题目包含 traceSelection，请用 --trace-db 指定该测评实例的本地 a.db");
+  if (!isolated && cases.some((c) => c.checks?.traceSelection || c.checks?.subagentTasks?.edge || c.checks?.subagentTasks?.providerPeak) && (!traceDb || !existsSync(traceDb))) {
+    throw new Error("题目需要工作流或轨迹断言，请用 --trace-db 指定该测评实例的本地 a.db");
   }
 
   console.log(`A.ai 测评 → ${BASE}　账号 ${USER}：${await signIn()}`);
@@ -542,7 +553,7 @@ async function main(isolated) {
         const r = await runCase(c, runId, k);
         rows.push(r);
         console.log(
-          `${r.pass ? "✅" : "❌"} ${Math.round(r.score * 100)}%  ${r.steps ?? 0} 步 · ${r.toolCalls ?? 0} 次工具${r.toolErrors ? ` · ${r.toolErrors} 次出错` : ""} · ${Math.round(((r.inputTokens ?? 0) + (r.outputTokens ?? 0)) / 100) / 10}k token · ${(r.durationMs / 1000).toFixed(1)}s`,
+          `${r.pass ? "✅" : "❌"} ${Math.round(r.score * 100)}%  ${r.steps ?? 0} 步 · ${r.toolCalls ?? 0} 次工具${r.toolErrors ? ` · ${r.toolErrors} 次出错` : ""} · ${Math.round(((r.inputTokens ?? 0) + (r.outputTokens ?? 0)) / 100) / 10}k 父会话 token · ${(r.durationMs / 1000).toFixed(1)}s`,
         );
         for (const x of r.checks.filter((x) => !x.ok)) console.log(`      ✗ ${x.what}`);
         if (r.error) {
@@ -584,7 +595,7 @@ async function main(isolated) {
   const s = result.summary;
   const p = prev?.summary;
   console.log(
-    `\n通过 ${s.passed}/${s.cases}（${pct(s.passRate)}${delta(s.passRate, p?.passRate, { fmt: pct })}）　平均得分 ${pct(s.avgScore)}　平均 ${num(s.avgSteps)} 步　工具出错 ${s.toolErrors}　平均 ${Math.round(s.avgTokens)} token　平均 ${num(s.avgSeconds)} 秒`,
+    `\n通过 ${s.passed}/${s.cases}（${pct(s.passRate)}${delta(s.passRate, p?.passRate, { fmt: pct })}）　平均得分 ${pct(s.avgScore)}　平均 ${num(s.avgSteps)} 步　工具出错 ${s.toolErrors}　父会话平均 ${Math.round(s.avgTokens)} token　平均 ${num(s.avgSeconds)} 秒`,
   );
   console.log(prev ? `对比：${prev.file}` : "没有跑过同一批题的旧结果，这次先当基线。");
   console.log(`报告：${path.join(reportScope.directory, "report.md")}`);

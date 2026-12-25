@@ -119,3 +119,9 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 | `packages/subagent/subagent-child/test/child-helpers.test.mjs` | 有键时示范实际键，未分配键时使用空数组 |
 | `packages/subagent/test/async-delegation.test.mjs` | 仅有一个分工键时，补证纠正越界可正常完成，持续越界仍保留 partial |
 | `tests/eval-checks.test.mjs` | ST04 解释旧色可通过，错误裁决、混合颜色、非法格式、未完成或重复分工被拒绝 |
+
+## 2026-12-25 V3 回归（`cbfd0f0` 加本轮修改）
+
+- `tests/eval-checks.test.mjs` 验证缺失与估算回执分类、会话隔离、错误角色、无边、提前领取、缺失槽位、低峰值、无排队和超额误报。
+- `packages/subagent/test/async-delegation.test.mjs` 新增八项，覆盖同步领取采样、跨批身份及重试、目标多维预算、换键去重、纯漏报选择性交接、危险来源与非法计划拒绝、断流计量、六分支三槽位的实际调度和 SQLite 轨迹。模型均为测试夹具。
+- `pnpm test` 最终 465/465。SR02 和 ST03 取已完成的 analysis 到 review 直接依赖，使用同一事件表的插入顺序比较上游最后一次 accepted 与下游首次 claim。ST06 需要同批六个独立 analysis、同一专用连接配置三个槽位、每次普通推理都有领取记录、峰值和最大有效上限均为三且确有排队。维护调用独立计量。已有实例需指定 `--trace-db`。未执行真实模型或 Mock 端到端评测。

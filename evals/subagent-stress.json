@@ -17,7 +17,7 @@
       "id": "ST03", "category": "依赖与验收", "title": "单份证据三项事实后串行审阅", "multiAgent": true,
       "files": { "latency.txt": "目标 P99 为 200ms。当前瓶颈为同步快照。候选方案为增量落盘。" },
       "prompt": "请用 delegate_tasks 在一个 async 计划中让 analysis 从 latency.txt 核验目标、瓶颈、方案三条独立事实，再让 review 用 dependsOn 依赖分析分支并核对原文。不要重派相同事实键。用 manage_agents 等待后列出目标、瓶颈和方案。",
-      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["200ms", "同步快照", "增量落盘"], "subagentTasks": { "minCount": 2, "allCompleted": true }, "traceSelection": true }
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["200ms", "同步快照", "增量落盘"], "subagentTasks": { "edge": ["analysis", "review"], "minCount": 2, "allCompleted": true }, "traceSelection": true }
     },
     {
       "id": "ST04", "category": "冲突核验", "title": "分支结论冲突按版本裁决", "multiAgent": true,
@@ -34,8 +34,8 @@
     {
       "id": "ST06", "category": "网关排队", "title": "六路并发与低配额排队", "multiAgent": true,
       "files": { "a.txt": "甲批编码 AX31", "b.txt": "乙批编码 BY52", "c.txt": "丙批编码 CZ73", "d.txt": "丁批编码 DU94", "e.txt": "戊批编码 EV15", "f.txt": "己批编码 FW36" },
-      "prompt": "请用 delegate_tasks 以 async 模式同时委派六个独立分析分支，每个只核对一份附件中的批次编码，使用不同任务键和事实键。用 manage_agents 等全部完成后按文件名字母顺序给出六个编码。",
-      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["AX31", "BY52", "CZ73", "DU94", "EV15", "FW36"], "subagentTasks": { "minCount": 6, "allCompleted": true }, "traceSelection": true }
+      "prompt": "请用 delegate_tasks 以 async 模式同时委派六个独立 analysis 分支，每个只核对一份附件中的批次编码，使用不同任务键和事实键。用 manage_agents 等全部完成后按文件名字母顺序给出六个编码。",
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["AX31", "BY52", "CZ73", "DU94", "EV15", "FW36"], "subagentTasks": { "minCount": 6, "maxCount": 6, "providerPeak": 3, "allCompleted": true }, "traceSelection": true }
     }
   ]
 }

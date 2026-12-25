@@ -1,5 +1,5 @@
-import type { TaskContract } from "../../subagent-contract/src/task-contract";
-import { SubagentRequestError } from "../../subagent-contract/src/task-contract";
+import type { TaskRecord } from "../../subagent-recovery/src/ownership-claim";
+import { SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
 import { MAX_TASK_TIMEOUT_MS, ROLES, budgetLimits } from "../../subagent-contract/src/role-budget";
 import { TaskBoard } from "./task-board";
 
@@ -18,6 +18,16 @@ export function admitDelegation(task: TaskContract, disabled: Record<string, str
 // 对外保留原解析函数和上限，计划编译由独立模块承担。
 export { MAX_DELEGATION_ASSIGNMENTS, parseDelegationPlan } from "./plan-compiler";
 
+type ProposedTask = Pick<TaskRecord, "id" | "contract" | "assignment" | "dependencyIds">;
+
+/** 只合并判断依据完全一致的独立只读分工。保留路径大小写、上下文顺序和验收要求，避免误判。 */
+function workSignature({ contract: c, assignment, dependencyIds }: ProposedTask) {
+  if (!c.factKeys?.length || c.role === "implementation" || assignment?.channel || dependencyIds?.length) return;
+  const normalize = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ");
+  return JSON.stringify([c.role, normalize(c.task), c.acceptance?.map(normalize), c.plan?.map(normalize),
+    c.paths, c.hosts, c.contextMessages, c.contextFiles, c.contextArtifacts, assignment?.tools ?? c.tools]);
+}
+
 /** 同一父轮的只读调用先认领再执行。去重键由执行层按工具、参数和事实归属决定。 */
 export class DelegatedLookups {
   private readonly owners = new Map<string, string>();
@@ -33,6 +43,7 @@ export class DelegatedLookups {
 /** 一轮共享委派截止时间。派出第一项时开始计时，后续委派沿用同一截止时间。 */
 export class ParentDelegation {
   readonly board = new TaskBoard();
+  private readonly signatures = new Map<string, string>();
   readonly lookups = new DelegatedLookups();
   private readonly owners = new Map<string, string>();
   private readonly lifetime = new AbortController();
@@ -76,7 +87,7 @@ export class ParentDelegation {
     await Promise.allSettled([...this.pending, ...children]);
   }
 
-  validate(records: { id: string; contract: TaskContract }[], statusOf?: (id: string) => string | undefined) {
+  validate(records: ProposedTask[], statusOf?: (id: string) => string | undefined) {
     const owners = new Map(this.owners);
     for (const { id, contract } of records) {
       for (const key of contract.factKeys ?? []) {
@@ -93,9 +104,24 @@ export class ParentDelegation {
         owners.set(key, id);
       }
     }
+    // 只登记没有上游的独立任务，不额外保留历史消息或证据。
+    const signatures = new Map(this.signatures);
+    for (const task of records) {
+      const signature = workSignature(task);
+      if (!signature) continue;
+      const existing = signatures.get(signature);
+      if (existing && existing !== task.id) {
+        throw new SubagentRequestError(`已有相同范围和验收要求的分工 taskId=${existing} status=${statusOf?.(existing) ?? "unknown"}，请回读已有结果或明确不同的任务目标，勿换键重派`, 409);
+      }
+      signatures.set(signature, task.id);
+    }
   }
 
-  assign(records: { id: string; contract: TaskContract }[]) {
+  assign(records: ProposedTask[]) {
+    for (const record of records) {
+      const signature = workSignature(record);
+      if (signature) this.signatures.set(signature, record.id);
+    }
     for (const { id, contract } of records) {
       for (const key of contract.factKeys ?? []) this.owners.set(key, id);
     }

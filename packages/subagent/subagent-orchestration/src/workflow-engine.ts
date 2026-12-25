@@ -22,7 +22,7 @@ import {
   latestTaskRetry,
   listRecoverableDelegations,
   pendingWriteReviews,
-  registerTask,
+  registerTask, checkGoalBudget,
   settleInterrupted,
   subagentName,
   type FileWriteVerification,
@@ -204,6 +204,7 @@ export class WorkflowEngine {
   /** 只登记新任务。重放保留原引擎和回执，即使进程已切换准入模式。 */
   private admit(ctx: ResearchContext, assignments: { created: boolean; record: TaskRecord }[],
     workflowId: string = randomUUID(), deadline = Date.now() + MAX_TASK_TIMEOUT_MS, readOnly = true) {
+    checkGoalBudget(ctx, assignments.flatMap(({ created, record }) => created ? [record] : []));
     if (this.mode !== "workflow" && !(this.mode === "readonly" && readOnly && assignments.every((a) => a.record.role !== "implementation"))) return;
     for (const { created, record } of assignments) if (created) enroll(ctx, record, workflowId, deadline);
   }
@@ -281,7 +282,7 @@ export class WorkflowEngine {
     const { record } = parent.board.upstream(id);
     const task = this.running.get(id);
     if (!task?.replan || task.userId !== ctx.userId || task.sessionId !== ctx.sessionId ||
-        record.assignment?.channel || record.assignment?.stage || record.assignment?.fallbackKey) {
+        record.assignment?.channel || record.assignment?.stage || record.assignment?.requiredFactKeys || record.assignment?.fallbackKey) {
       throw new SubagentRequestError("排队任务不可修改", 409);
     }
     const ids = record.dependencyIds ?? [];
@@ -466,10 +467,11 @@ export class WorkflowEngine {
     const inherited = selectContext(contract, ctx.session, scope);
     let dependencyIds = queuedDependencyIds ?? (followup ? undefined : prior?.dependencyIds);
     // 独立重试也必须读取原来的上游结果。失败的上游不会因重试按钮而被跳过。
+    const requiredFactKeys = assignment?.requiredFactKeys ?? (!followup ? prior?.assignment?.requiredFactKeys : undefined);
     const retryUpstream = queuedDependencyIds ? [] : (dependencyIds ?? []).map((id) => {
       const original = getSubagentTask(ctx, id);
       const source = original && latestTaskRetry(ctx, original);
-      const issue = source ? dependencyIssue(source) : `上游任务 ${id} 的原始结果不可用`;
+      const issue = source ? dependencyIssue(source, requiredFactKeys) : `上游任务 ${id} 的原始结果不可用`;
       if (!source || issue) throw new SubagentRequestError(`${issue}。请先补齐上游，再恢复此任务。`, 409);
       return source;
     });
@@ -498,18 +500,21 @@ export class WorkflowEngine {
     const prompt = [definition.prompt, ...instructions].filter(Boolean).join("\n\n");
     const dependencies = dependencyIds && { ids: dependencyIds, queued: Boolean(queuedDependencyIds) };
     const taskAssignment = {
+      // 续聊和文件微调代表新的用户指令。仅原任务的受控重试复用目标和逻辑分工。
+      ...(prior && !followup && { goalId: prior.assignment?.goalId ?? prior.inputId,
+        logicalTaskId: prior.assignment?.logicalTaskId ?? prior.id }),
       key: prior?.assignment?.key, objective: prior?.assignment?.objective,
       mode: revisionFile ? "revision" as const : followup ? "followup" as const : prior ? "retry" as const : undefined,
       revisionPath: revisionFile?.shown, tools: scope.identity.tools,
       readOnlyFiles: revisionFile ? inheritedReadOnlyFiles : readOnlyFiles,
       readScope: savedReadScope,
-      ...assignment,
+      ...assignment, requiredFactKeys,
       ...(assignment?.providerId !== undefined ? { providerId: routed.provider.id } : {}),
     };
     return {
       ...(restart ? reclaimBackground(ctx, restart, fingerprint) :
         registerTask(ctx, origin, contract, role, limits, key, fingerprint, dependencies, taskAssignment)),
-      scope, inherited: withDependencyContext(inherited, retryUpstream), prompt, prior, followup: Boolean(followup), verifiedWrites,
+      scope, inherited: withDependencyContext(inherited, retryUpstream, requiredFactKeys), prompt, prior, followup: Boolean(followup), verifiedWrites,
       provider: routed.provider, contextWindow: routed.contextWindow,
     };
   }

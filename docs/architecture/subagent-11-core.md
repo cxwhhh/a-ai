@@ -128,3 +128,9 @@ TaskScheduler 只在提交、资源释放、信箱通知、最近到期时间和
 | 六任务样例 | 8 条边，7 组输入可用性判断通过。环、同文件并行写、阶段写入、重复输出、未知来源、缺少交付共 6 个错误样例被识别 |
 
 以上只检查图结构和示例事件次序。守卫条件、竞态、审批、磁盘一致性和真实模型质量仍需实施后按[验收矩阵](../reference/subagent-design.md)验证。
+
+## 2026-12-25 目标、批次与执行代次（`cbfd0f0` 加本轮工作区修改）
+
+`WorkflowEngine.prepare` 在受控重试时继承目标和逻辑分工。`registerTask` 将这两个标识和首次授予的额度放入原有 `contract.assignment`。同一批次在 `tx` 内顺序登记。`ParentDelegation.validate` 检查重复工作，`checkGoalBudget` 对当前会话目标求和。超额抛出 409 并回滚整批。提交后才记入父轮并发起异步执行。模型调用不占用登记事务。后台原地接管扣减可用额度，同时保留初始预留。
+
+`inspectWorkflowTasks` 在会话及用户过滤后批量读取标识。`goalId` 可关联多批，`logicalTaskId` 可关联多条人工重试记录。`workflowId`、任务行 ID 与 `epoch` 仍用于区分工作流、物理任务和执行代次。旧行分别回退至本行输入 ID 和任务 ID。目标标识不授予跨会话访问权。

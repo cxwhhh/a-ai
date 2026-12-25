@@ -235,3 +235,11 @@
 - `packages/llm/src/providers/openai-compatible.ts` 导出同步纯函数 `replayArguments(raw: string): string`。复用 `isCompleteJson` 验证，合法字符串保持字节表示，非法值返回 `"{}"`。调用方为本文件的 `toOpenAI` 和 `openai-responses.ts` 的 `toResponsesInput`，不用于执行工具或解析入站流。
 - `makePrompt` 由 `buildInitialMessages` 调用，使用传入的事实键生成结构化样例。`runSubagentTask` 的内部 `runSteps` 在收尾时追加允许键提示，不增加模型轮数和权限。
 - `evals/checks.mjs` 的 `hasAnswerJson(answer, expected)` 返回指定属性是否逐项相等，非法 JSON 返回 false。`checkSubagentTasks(tasks, checks, add)` 将数量上下界、全量完成和指定状态逐项提交给 `grade` 的回调，沿用独立判分。
+
+## 2026-12-25 新增及调整入口（`cbfd0f0` 加本轮修改）
+
+- `delegation-policy.ts` 的 `workSignature(task)` 同步返回签名或 undefined。`ParentDelegation.validate` 先验证事实归属，再判断独立只读重复，`assign` 仅在事务成功后登记。签名表属于一个父轮。
+- `ownership-claim.ts` 的 `checkGoalBudget(owner: TaskOwner, records: TaskRecord[]): void` 由 `WorkflowEngine.admit` 在登记事务中同步调用。只检查含新任务的目标，超额 409，非法配置 503。`inspectWorkflowTasks` 读取跨批标识。
+- `plan-compiler.ts` 的 `parseDelegationPlan` 校验选择器。`result-contract.ts` 的 `assessResult` 识别纯漏报，`canSupplyFacts(status, role, result, keys): boolean` 无副作用。`dependencyIssue` 返回阻断原因或 undefined。`TaskScheduler` 异步等待终态，`withDependencyContext` 投影指定键，`bindings` 在领取、完成时核对来源。
+- `ChildCapacity.acquire` 在 grant 同步通知，`bind` 在模型首片时填充数据并沿原路径归还槽位。`child-runner.ts` 在退避前结算已有输出。`workflow-store.ts` 的 `beginRetryBackoff(owner, id, lease, delayMs): boolean` 最后一项改为相对毫秒数，事务中检查租约与截止时间。
+- `evals/checks.mjs` 的 `workflowMetrics(filename, sessionId)` 按会话同步读取 SQLite 元数据并关闭只读连接，缺失或读取失败返回 undefined。`checkSubagentTasks(tasks, checks, add, metrics)` 追加依赖或并发断言。`evals/run.mjs` 在成功和失败时采集，报告保留父会话历史口径。

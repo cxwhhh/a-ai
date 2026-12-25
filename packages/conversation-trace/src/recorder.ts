@@ -76,7 +76,11 @@ export function createConversationTrace(scope: TraceScope) {
         const elapsed = () => Math.round(performance.now() - started);
         let outcome: NonNullable<TraceEntry["outcome"]> = "interrupted";
         try {
-          for await (const chunk of requireModelEnd(provider.stream(request), request.signal)) {
+          // 样本属于本次流。保留请求上的 Symbol 超时标记，快照和其他调用不共享回调。
+          const observedRequest: ChatRequest = location.taskId ? { ...request, onCapacity(sample) {
+            response.capacity = sample;
+          } } : request;
+          for await (const chunk of requireModelEnd(provider.stream(observedRequest), request.signal)) {
             const previous = response.blocks.at(-1);
             if (chunk.type === "text" || chunk.type === "reasoning") {
               if (chunk.delta) {

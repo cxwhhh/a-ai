@@ -36,7 +36,7 @@ export class TaskScheduler {
     const stop = new AbortController();
     const signal = AbortSignal.any([stop.signal, parent.signal, ...(ctx.signal ? [ctx.signal] : [])]);
     const ready = (sources: typeof upstream) => Promise.all(sources.map((source) => source.finished.then((settled) => {
-      const issue = dependencyIssue(settled);
+      const issue = dependencyIssue(settled, record.assignment?.requiredFactKeys);
       if (issue) throw new Error(issue);
       return settled;
     }, () => { throw new Error(`上游「${source.record.contract.name ?? source.record.contract.task}」无法保存终态`); })));
@@ -132,7 +132,7 @@ export class TaskScheduler {
       record.status = active.status;
       record.updatedAt = active.updatedAt;
       if (parent.board.has(record.id)) parent.board.changed(record.id);
-      return this.launch({ ...prepared, record: active, inherited: withDependencyContext(input, sources) }, execution, parent).finished;
+      return this.launch({ ...prepared, record: active, inherited: withDependencyContext(input, sources, record.assignment?.requiredFactKeys) }, execution, parent).finished;
     };
     const finished = run().finally(() => {
       if (this.running.get(record.id)?.finished === finished) this.running.delete(record.id);

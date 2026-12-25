@@ -171,6 +171,7 @@ export const DELEGATE_SPEC: ToolSpec = withPurpose({
             fallbackKey: { type: "string", description: "单一只读上游未通过时，自动切换到本批独立只读备用分支。仅 async 只读任务。" },
             startWhen: { type: "object", required: ["mode", "key"], description: "async 只读分支可在唯一上游发布指定阶段事实或文件时启动，提交结果前复核版本。",
               properties: { mode: { type: "string", enum: ["fact", "artifact"] }, key: { type: "string" } } },
+            requiredFactKeys: strings("仅 async 只读且有一个批内只读上游。只接收这些已核验事实，允许上游仅缺失其他事实。省略则要求整体通过。"),
             dependsOnIds: strings("async 追加分工可引用同一父轮早先异步派发的任务 ID。与 dependsOn 合计最多 8 项。"),
             channel: { type: "string", description: "async 显式允许同权限分支互通的频道名，需同时指定 taskKey。消息不作为证据。" },
             dependsOn: strings("写最多 8 个直接上游的 taskKey。所有上游交付已核验结果后才启动，独立分工省略。"),

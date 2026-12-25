@@ -36,3 +36,9 @@
 - 每次取得槽位后，普通推理等待首个有效输出最多 90 秒。输出开始后连续 45 秒没有进展才会触发空闲超时。工作流和任务的总时限始终计时。
 - 单分支诊断可用 `GET /api/sessions/<sessionId>/agent/subagents?workflowId=<workflowId>&taskId=<taskId>&after=0`，下一页传回 `nextAfter`。切换分支时重置游标。
 - `evals/subagent-real.json` 保留日常基准。`evals/subagent-stress.json` 按已知失败场景重建 ST01–ST06，历史原题未入库，不能直接比较历史通过率。压测和轨迹校验方法见[测试索引](reference/subagent-tests.md)。
+
+## 2026-12-25 子任务跨批次管理与评测（基线 `cbfd0f0` 加本轮工作区修改）
+
+同一会话的用户输入对应一个 `goalId`，一次派发仍独立生成工作流。可在服务进程配置 `A_SUBAGENT_GOAL_TASKS`、`A_SUBAGENT_GOAL_TOKENS`、`A_SUBAGENT_GOAL_STEPS` 和 `A_SUBAGENT_GOAL_TOOL_CALLS`。每项独立可选，填写正整数。系统按已授予子任务的预算上限累计，新批次超限整体退回。父模型账单不在这四项内。
+
+需要从唯一只读上游取部分事实时，可在异步下游声明 `dependsOn: ["analysis1"]`、`requiredFactKeys: ["p99"]`。默认要求上游完整交付。适用条件见[规划说明](architecture/subagent-13-planning.md)。SR02、ST03 现在检查领取顺序，ST06 需要单实例单连接的三个槽位。用已有实例时须提供对应 `--trace-db`。

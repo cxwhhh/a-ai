@@ -639,3 +639,15 @@ manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 repl
 | `packages/llm/src/types.ts` 的 ToolCall | `arguments: string`，由模型产生，保存于工具调用历史 | 无法修复时保留原文。仅 OpenAI 历史请求序列化时，对不能解析为 JSON 的参数使用字符串 `"{}"`。原调用的 id、name 与错误回执不变，出站占位值不写回数据库 |
 | `evals/subagent-stress.json` 的 ST04 | `checks.answerJson` 指定 `version: string` 与 `color: string`。回答另可提供 `reason?: string` | 核对有效版本和颜色的字段值，解释文本不参与匹配。其他题的 answerNone 规则不变 |
 | `evals/run.mjs` 的 `checks.subagentTasks` | `maxCount?: number`，省略时不限制上界 | 统计当前测评会话返回的子任务数，独立于 minCount 和 allCompleted。ST04 要求恰好两个任务且均完成 |
+
+## 2026-12-25 目标、事实选择与容量样本（基线 `cbfd0f0` 加本轮修改）
+
+| 对象与定义位置 | 类型及缺省值 | 写入、读取和生命周期 |
+|---|---|---|
+| `subagent-recovery/src/ownership-claim.ts` 的 `TaskAssignment` | `goalId?: string`，`logicalTaskId?: string`，有分工记录时分别取输入 ID 与首次任务 ID | `WorkflowEngine.prepare` 在受控重试继承，`registerTask` 写入会话的 `contract.assignment`。续聊和微调使用新指令。旧入口无分工对象则保持缺省，不能据此恢复有分叉的旧任务 |
+| 同上 | `reservedTokens?: number`、`reservedSteps?: number`、`reservedCalls?: number` | 保存登记时任务上限，旧行读取 limits。目标检查只统计本会话，后台接管不覆盖，任务行删除时随之删除。内部计量，不作授权凭证 |
+| 同上与 `subagent-contract/src/task-contract.ts` 的 `DELEGATE_SPEC` | `requiredFactKeys?: string[]`，缺省全量依赖 | 父模型可提出 1–8 项，计划编译后归一化、排序、去重校验。存入 assignment 和执行尝试 inputs。消费者收到匹配的事实、引文与证据引用 |
+| `subagent-contract/src/result-contract.ts` 的 `TaskResult` | `omittedFactKeys?: string[]`，缺省无例外 | 由程序验收生成。只在有已验收项且唯一缺口为未返回某些事实时标记，模型不能自授。写入 result，重试重新验收，选择性交接时检查阻塞原因 |
+| `subagent-recovery/src/workflow-store.ts` 的 `TaskWorkflowView` | `goalId: string`、`logicalTaskId: string` | 批量查询时投影，经原有会话接口返回。旧行取自身 input_id 和 id。工作流事件仍按 workflowId、seq 读取 |
+| `packages/llm/src/types.ts` 的 `ChatRequest` | `onCapacity?: (sample: CapacitySample) => void`，缺省无 | 轨迹记录器建立的单次回调，容量层消费后移除。不会序列化到模型请求或 SQLite |
+| 同文件 `CapacitySample` 与 `packages/conversation-trace/src/types.ts` 的 `RequestMetrics.capacity?: CapacitySample` | `queued: boolean`、`queueMs: number`、`active: number`、`limit: number`、`firstTokenMs?: number` | 同步领取时创建，首片到达补写时长，单位毫秒。连接占用含本次。请求收尾时随 metrics 持久化，可跨进程只读分析。旧数据、未领取和未跟踪请求缺省，无连接密钥 |

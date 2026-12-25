@@ -22,6 +22,12 @@ export interface TaskOrigin {
 }
 
 interface TaskAssignment {
+  /** 会话内的用户目标、逻辑分工和首次预留额度。重试继承前两个，原地接管不重置预留。 */
+  goalId?: string;
+  logicalTaskId?: string;
+  reservedTokens?: number;
+  reservedSteps?: number;
+  reservedCalls?: number;
   /** 批内标识与整体目标供线程回读。子 Agent 仍只接收自己的执行契约。 */
   key?: string;
   objective?: string;
@@ -31,6 +37,7 @@ interface TaskAssignment {
   resumes?: number;
   channel?: string;
   priority?: number;
+  requiredFactKeys?: string[];
   stage?: { mode: "fact" | "artifact"; key: string };
   fallbackKey?: string;
   fallbackId?: string;
@@ -446,12 +453,42 @@ export function listSubagentTasks(owner: TaskOwner, before?: string) {
   return rows.map(read);
 }
 
+/** 在批次登记事务中按目标合计已授予的上限。保留整笔预留，终态或重启都不能返还后反复申领。 */
+export function checkGoalBudget(owner: TaskOwner, records: TaskRecord[]) {
+  const limits = [
+    ["A_SUBAGENT_GOAL_TASKS", "tasks"],
+    ["A_SUBAGENT_GOAL_TOKENS", "tokens"],
+    ["A_SUBAGENT_GOAL_STEPS", "steps"],
+    ["A_SUBAGENT_GOAL_TOOL_CALLS", "calls"],
+  ] as const;
+  const enabled = limits.filter(([key]) => process.env[key]);
+  if (!enabled.length) return;
+  for (const goal of new Set(records.map((t) => t.assignment?.goalId ?? t.inputId))) {
+    const total = db().prepare(`SELECT count(*) AS tasks,
+      sum(coalesce(json_extract(t.contract,'$.assignment.reservedTokens'),json_extract(t.limits,'$.tokens'))) AS tokens,
+      sum(coalesce(json_extract(t.contract,'$.assignment.reservedSteps'),json_extract(t.limits,'$.steps'))) AS steps,
+      sum(coalesce(json_extract(t.contract,'$.assignment.reservedCalls'),json_extract(t.limits,'$.toolCalls'))) AS calls
+      FROM subagent_tasks t WHERE ${owned} AND coalesce(json_extract(t.contract,'$.assignment.goalId'),t.input_id)=?`)
+      .get(owner.sessionId, owner.userId, goal)!;
+    for (const [key, field] of enabled) {
+      const limit = Number(process.env[key]);
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new SubagentRequestError(`${key} 必须为正整数`, 503);
+      if (Number(total[field]) > limit) throw new SubagentRequestError(
+        `目标预算不足，${field} 累计申请 ${total[field]}，上限 ${limit}。请减少分支或缩小任务预算，本批未启动`, 409);
+    }
+  }
+}
+
 /** 同一会话/去重键只登记一次。已有键的合法性由权限和契约快照共同决定。 */
 export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: TaskContract,
   role: SubagentRole, limits: BudgetLimits, key: string, fingerprint: string,
   dependencies?: { ids: string[]; queued: boolean }, assignment?: TaskAssignment) {
   const id = randomUUID();
   const at = Date.now();
+  // 旧入口没有 assignment。该缺省值也是恢复分叉的安全边界，不能仅为预算补出分工对象。
+  if (assignment) assignment = { ...assignment, goalId: assignment.goalId ?? origin.inputId,
+    logicalTaskId: assignment.logicalTaskId ?? id, reservedTokens: limits.tokens,
+    reservedSteps: limits.steps, reservedCalls: limits.toolCalls };
   const inserted = db().prepare(`INSERT INTO subagent_tasks (
     id, session_id, run_id, input_id, parent_call_id, retry_of, dedupe_key, fingerprint, executor,
     role, status, contract, limits, snapshot, created_at, updated_at)
@@ -469,6 +506,7 @@ export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: Tas
   const record = read(row);
   if (record.assignment?.dispatch !== assignment?.dispatch || record.assignment?.channel !== assignment?.channel ||
       (record.assignment?.priority ?? 0) !== (assignment?.priority ?? 0) || record.assignment?.fallbackKey !== assignment?.fallbackKey ||
+      JSON.stringify(record.assignment?.requiredFactKeys) !== JSON.stringify(assignment?.requiredFactKeys) ||
       record.assignment?.fallbackId !== assignment?.fallbackId || JSON.stringify(record.assignment?.stage) !== JSON.stringify(assignment?.stage)) {
     throw new SubagentRequestError("原任务的执行生命周期或协作频道已变化", 409);
   }

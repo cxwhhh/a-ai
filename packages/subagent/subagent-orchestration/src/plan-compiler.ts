@@ -1,4 +1,4 @@
-import { parseTaskContract, SubagentRequestError } from "../../subagent-contract/src/task-contract";
+import { normalizeFactKey, parseTaskContract, SubagentRequestError } from "../../subagent-contract/src/task-contract";
 
 /** 单次分工计划允许的最大子任务数（与中断恢复上限保持一致，防止幻觉一次性拉起上百并发流）。 */
 export const MAX_DELEGATION_ASSIGNMENTS = 40;
@@ -30,7 +30,7 @@ export function parseDelegationPlan(raw: Record<string, unknown>) {
     if (!assignment || typeof assignment !== "object" || Array.isArray(assignment)) {
       throw new SubagentRequestError("子任务参数必须是对象");
     }
-    const { taskKey, dependsOn, dependsOnIds = [], channel, priority = 0, startWhen, fallbackKey, ...contract } = assignment as Record<string, unknown>;
+    const { taskKey, requiredFactKeys, dependsOn, dependsOnIds = [], channel, priority = 0, startWhen, fallbackKey, ...contract } = assignment as Record<string, unknown>;
     if (typeof priority !== "number" || !Number.isInteger(priority) || priority < 0 || priority > 3) throw new SubagentRequestError("优先级必须为 0 至 3 的整数");
     if (startWhen !== undefined || fallbackKey !== undefined) {
       if (dispatch !== "async" || channel || contract.role === "implementation" || !Array.isArray(dependsOn) ||
@@ -54,7 +54,7 @@ export function parseDelegationPlan(raw: Record<string, unknown>) {
         !dependsOn.every(validTaskKey) || new Set(dependsOn).size !== dependsOn.length)) {
       throw new SubagentRequestError("dependsOn 最多包含 8 个互不重复的有效 taskKey");
     }
-    return { taskKey, channel, priority, stage, fallbackKey, dependsOnIds: dependsOnIds as string[], dependsOn: (dependsOn ?? []) as string[], contract: parseTaskContract(contract) };
+    return { taskKey, requiredFactKeys, channel, priority, stage, fallbackKey, dependsOnIds: dependsOnIds as string[], dependsOn: (dependsOn ?? []) as string[], contract: parseTaskContract(contract) };
   });
   const tasks = entries.map(({ contract }) => contract);
   if (!dispatch && tasks.length === 1 && tasks[0].role !== "implementation") throw new SubagentRequestError("单项只读调研请用 research");
@@ -104,7 +104,22 @@ export function parseDelegationPlan(raw: Record<string, unknown>) {
         throw new SubagentRequestError("备用分支必须是不同的独立只读分工，不能跳过写入");
       }
     }
-    return { priority, stage, fallbackKey: fallbackKey as string | undefined };
+    // 事实选择器只缩小最终交接范围，不能提前启动，也不改变阶段、备用或协作的语义。
+    const requested = entries[i].requiredFactKeys;
+    let requiredFactKeys: string[] | undefined;
+    if (requested !== undefined) {
+      if (dispatch !== "async" || dependencies[i].length !== 1 || entries[i].dependsOnIds.length ||
+        stage || fallbackKey || entries[i].channel || tasks[i].role === "implementation" ||
+        source.contract.role === "implementation" || source.stage || source.channel || source.fallbackKey ||
+        !Array.isArray(requested) || !requested.length || requested.length > 8 || !requested.every((key) => typeof key === "string")) {
+        throw new SubagentRequestError("requiredFactKeys 需要一个批内只读上游，限无频道、无阶段或备用的异步只读分工");
+      }
+      requiredFactKeys = requested.map(normalizeFactKey).sort();
+      if (new Set(requiredFactKeys).size !== requiredFactKeys.length || requiredFactKeys.some((key) => !source.contract.factKeys?.includes(key))) {
+        throw new SubagentRequestError("requiredFactKeys 必须互异且由直接上游声明");
+      }
+    }
+    return { priority, stage, requiredFactKeys, fallbackKey: fallbackKey as string | undefined };
   });
   return { objective: objective.trim(), reason: reason.trim(), synthesis: synthesis.trim(), tasks, dispatch: dispatch as "async" | "background" | undefined,
     scheduling, external: entries.map((entry) => entry.dependsOnIds), channels: entries.map((entry) => entry.channel),

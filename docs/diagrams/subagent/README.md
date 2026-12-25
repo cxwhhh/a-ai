@@ -109,3 +109,41 @@ flowchart LR
 ```
 
 虚线表示只读取历史。回放副本不进入工具执行入口。
+
+## 跨批准入及事实交接（2026-12-25，`cbfd0f0` 加本轮工作区修改）
+
+以下增量图对应本轮运行路径。原图册保留各自的历史基线。
+
+```mermaid
+flowchart TD
+  subgraph I["Stage I · 登记事务"]
+    A(用户输入与批次) --> B(编译计划) --> C(核对重复与目标预算)
+    C -->|拒绝| D(整批回滚)
+  end
+  subgraph II["Stage II · 异步执行"]
+    C -->|提交| E(领取模型额度)
+    E --> F(上游结算)
+    F --> G(整体或指定事实验收)
+    G -->|不足| H(阻塞消费者)
+    G -->|通过| J(绑定版本并交接)
+  end
+  subgraph III["Stage III · 观测"]
+    E -.-> K(请求轨迹)
+    J -.-> L(工作流事件与尝试)
+  end
+  classDef input fill:#475569,color:white
+  classDef plan fill:#4F46E5,color:white
+  classDef check fill:#D97706,color:black
+  classDef run fill:#0D9488,color:white
+  classDef store fill:#7C3AED,color:white
+  classDef risk fill:#E11D48,color:white
+  class A input
+  class B plan
+  class C,G check
+  class E,J run
+  class F,K,L store
+  class D,H risk
+  style I stroke-dasharray:5 5
+  style II stroke-dasharray:5 5
+  style III stroke-dasharray:5 5
+```

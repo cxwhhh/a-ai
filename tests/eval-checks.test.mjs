@@ -62,3 +62,51 @@ test("ST04 只按裁决字段核对版本和发布色，同时拒绝重复分派
   assert.ok(!valid("completed", "completed", "completed"));
   assert.ok(!valid("completed"));
 });
+
+test("工作流断言区分真依赖、提前领取和串行伪并发，维护与缺失回执分开统计", async (t) => {
+  const { workflowMetrics } = await import("../evals/checks.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "workflow-metrics-"));
+  const path = join(dir, "a.db");
+  const db = new DatabaseSync(path);
+  t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }); });
+  db.exec(`CREATE TABLE conversation_trace_entries(session_id TEXT, meta TEXT);
+    CREATE TABLE subagent_tasks(id TEXT, session_id TEXT, contract TEXT);
+    CREATE TABLE workflow_events(task_id TEXT, kind TEXT);
+    INSERT INTO subagent_tasks VALUES ('a','s','{}'),('b','s','{"dependencyIds":["a"]}');
+    INSERT INTO workflow_events VALUES ('a','accepted'),('b','claim');`);
+  const usage = { inputTokens: 8, outputTokens: 2 };
+  const add = (m, session = "s") => db.prepare("INSERT INTO conversation_trace_entries VALUES(?,?)")
+    .run(session, JSON.stringify({ kind: "request", ...m }));
+  add({ metrics: { usage } });
+  add({ metrics: { usage } }, "other");
+  add({ taskId: "a" });
+  add({ taskId: "b", subagentKind: "review-check", metrics: { usage: { ...usage, estimated: true } } });
+  for (const taskId of ["a", "b"]) add({ taskId, metrics: { usage,
+    capacity: { active: 2, limit: 2, queued: taskId === "b", queueMs: 7, firstTokenMs: 11 } } });
+  const read = () => workflowMetrics(path, "s");
+  const w = read();
+  assert.deepEqual(w.total, { requests: 5, tokens: 40, missing: 1, estimated: 1 });
+  assert.deepEqual([w.parent.tokens, w.child.tokens, w.maintenance.tokens, w.maxFirstTokenMs], [10, 20, 10, 11]);
+  const tasks = ["a","b"].map((id) => ({ id, role: "analysis", status: "completed", workflow: { workflowId: "batch" } }));
+  const grade = (checks, data = read()) => {
+    const results = [];
+    checkSubagentTasks(tasks, checks, (ok) => results.push(ok), data);
+    return results.length > 0 && results.every(Boolean);
+  };
+  const edge = { edge: ["analysis", "review"] };
+  assert.ok(!grade(edge));
+  tasks[1].role = "review";
+  assert.ok(grade(edge));
+  db.exec("INSERT INTO workflow_events VALUES ('a','accepted')");
+  assert.ok(!grade(edge));
+  db.exec("UPDATE subagent_tasks SET contract='{}'");
+  assert.ok(!grade(edge));
+  tasks[1].role = "analysis";
+  const check = { providerPeak: 2 };
+  assert.ok(!grade(check)); // 断流记录没有槽位，不能假定其并发合规。
+  db.exec("DELETE FROM conversation_trace_entries WHERE json_type(meta,'$.metrics') IS NULL");
+  assert.ok(grade(check));
+  for (const patch of [{ peak: 1 }, { maxLimit: 6 }, { violations: 1 }, { branches: ["a"] }, { queued: 0 }]) {
+    assert.ok(!grade(check, { ...read(), ...patch }));
+  }
+});

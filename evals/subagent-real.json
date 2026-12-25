@@ -48,7 +48,9 @@
           "快照"
         ],
         "subagentTasks": {
-          "minCount": 2
+          "minCount": 2,
+          "allCompleted": true,
+          "edge": ["analysis", "review"]
         }
       }
     },

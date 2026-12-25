@@ -38,6 +38,8 @@ export interface TaskResult {
   evidence: Evidence[];
   acceptance: AcceptanceResult[];
   unresolved: string[];
+  /** 仅程序判定的单纯漏报。无此标记的历史 partial 一律保持阻塞。 */
+  omittedFactKeys?: string[];
   progress: TaskProgress;
   facts: VerifiedFact[];
   writtenPaths?: string[];
@@ -126,6 +128,7 @@ export function assessResult(text: string, criteria: string[], evidence: Evidenc
   const facts: VerifiedFact[] = [];
   // 复杂分工仅转交受控事实。自由文本可能同时携带越界主张，尤其是模型未遵守输出格式时。
   const unresolved: string[] = [];
+  const omitted: string[] = [];
   const claims = Array.isArray(body?.facts) ? body.facts : [];
   function claimKey(claim: unknown) {
     return claim && typeof claim === "object" && "key" in claim && typeof claim.key === "string" ? normalizeFactKey(claim.key) : "";
@@ -164,6 +167,7 @@ export function assessResult(text: string, criteria: string[], evidence: Evidenc
       return ids.length ? [{ quote, ids }] : [];
     })[0];
     if (!value || value.length > 1_000 || !proof) {
+      if (!results.length) omitted.push(key);
       unresolved.push(`${key} 缺少可回读的证据或有效结论`);
       continue;
     }
@@ -186,7 +190,23 @@ export function assessResult(text: string, criteria: string[], evidence: Evidenc
     if (factKeys.length && pending.length) unresolved.push("子 Agent 报告仍有未完成事项，请回读证据和验收项");
     if (!factKeys.length) unresolved.push(...pending.slice(0, 8).map((item) => item.slice(0, 500)));
   }
-  return { summary, acceptance, unresolved, facts };
+  // 仅允许没有给出该键的情况。无效引文、冲突、额外键和模型报告的疑点均不授予例外。
+  const omissionOnly = omitted.length > 0 && omitted.length === unresolved.length && facts.length > 0 &&
+    acceptance.length > 0 && acceptance.every((check) => check.met) && !body?.review &&
+    Array.isArray(body?.unresolved) && !body.unresolved.length;
+  return { summary, acceptance, unresolved, facts, ...(omissionOnly && { omittedFactKeys: omitted }) };
+}
+
+/** 调度与持久化共用同一判断。允许交接部分已验事实不会把来源状态提升为 completed。 */
+export function canSupplyFacts(status: string, role: string, result: TaskResult | undefined, keys: string[]) {
+  if (!result || result.status !== status || role === "implementation" || result.writtenPaths?.length ||
+    result.dialogue?.unanswered || !result.acceptance.length || result.acceptance.some((item) => !item.met) ||
+    !keys.length || !keys.every((key) => result.facts.some((fact) => fact.key === key && fact.quote &&
+      fact.evidenceIds.some((id) => result.evidence.some((item) => item.id === id))))) return false;
+  if (status === "completed") return !result.unresolved.length;
+  return status === "partial" && !!result.omittedFactKeys?.length &&
+    result.omittedFactKeys.length === result.unresolved.length &&
+    result.progress.blockers.length === 1 && result.progress.blockers[0].code === "acceptance";
 }
 
 const normalizeQuote = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim();

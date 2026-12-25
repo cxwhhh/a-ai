@@ -1,4 +1,4 @@
-import type { ChatRequest, LLMProvider, StreamChunk } from "../../../llm/src/types";
+import type { CapacitySample, ChatRequest, LLMProvider, StreamChunk } from "../../../llm/src/types";
 import { DEFAULT_FIRST_TOKEN_TIMEOUT_MS } from "../../subagent-contract/src/role-budget";
 import { waitForCleanup, type TaskWatchdog } from "../../subagent-contract/src/progress-blockers";
 import { abortable, type ResearchContext } from "../../subagent-recovery/src/runtime-types";
@@ -119,8 +119,10 @@ export class ChildCapacity {
     }
   }
 
-  private acquire(keys: Ticket["keys"], signal: AbortSignal, watchdog: TaskWatchdog, priority = 0, onWait?: () => () => void, maxConcurrency?: number) {
+  private acquire(keys: Ticket["keys"], signal: AbortSignal, watchdog: TaskWatchdog, priority = 0, onWait?: () => () => void, maxConcurrency?: number, onCapacity?: (sample: CapacitySample) => void) {
     signal.throwIfAborted();
+    const arrivedAt = performance.now();
+    let queued = false;
     const resume = watchdog.pause();
     return new Promise<() => void>((resolve, reject) => {
       let wake: (() => void) | undefined;
@@ -153,14 +155,21 @@ export class ChildCapacity {
         };
         // 模型流由 abortable 抢先退出并在归还槽位前反馈降额。命令沿用原来的即时归还路径。
         if (keys[0] === "commands") signal.addEventListener("abort", release, { once: true });
-        try { wake?.(); } catch (error) { release(); reject(error); return; }
+        try {
+          // pump 在同一轮可以连续发放多个槽位，必须在 grant 同步采样。
+          const key = keys[keys.length - 1];
+          onCapacity?.({ queued, queueMs: performance.now() - arrivedAt,
+            active: this.used.get(key)!, limit: this.ceiling(key, maxConcurrency) });
+          wake?.();
+        } catch (error) { release(); reject(error); return; }
         resolve(release);
       } };
       signal.addEventListener("abort", cancel, { once: true });
       this.queue.add(ticket);
       this.pump();
       // 同步拿到额度时没有发生等待，避免为每轮流式响应制造两条空事件。
-      if (this.queue.has(ticket) && onWait) {
+      queued = this.queue.has(ticket);
+      if (queued && onWait) {
         try { wake = onWait(); }
         catch (error) {
           this.queue.delete(ticket);
@@ -184,7 +193,10 @@ export class ChildCapacity {
       requestOptions: provider.requestOptions?.bind(provider),
       async *stream(request) {
         const current = request.signal && request.signal !== signal ? AbortSignal.any([signal, request.signal]) : signal;
-        const release = await acquire(["global", "user:" + userId, "session:" + sessionId, providerKey], current, watchdog, priority, onWait, maxConcurrency);
+        const { onCapacity, ...outbound } = request;
+        let sample: CapacitySample | undefined;
+        const release = await acquire(["global", "user:" + userId, "session:" + sessionId, providerKey], current, watchdog, priority, onWait, maxConcurrency,
+          onCapacity && ((value) => { sample = value; onCapacity(value); }));
         const timeoutMs = (request as ChatRequest & { [STREAM_TIMEOUT_MS]?: number })[STREAM_TIMEOUT_MS];
         // 首包超时只取消本次请求，保留任务信号供退避重试。维护请求仍受独立总时限约束。
         const first = new AbortController();
@@ -203,7 +215,7 @@ export class ChildCapacity {
         let stream: AsyncIterator<StreamChunk> | undefined;
         try {
           effective.throwIfAborted();
-          stream = provider.stream({ ...request, signal: effective })[Symbol.asyncIterator]();
+          stream = provider.stream({ ...outbound, signal: effective })[Symbol.asyncIterator]();
           let done = false;
           while (true) {
             // 个别驱动不会主动结束挂起的 next，必须允许取消信号抢先返回。
@@ -216,6 +228,7 @@ export class ChildCapacity {
             const chunk = next.value;
             if (ttft === undefined && (chunk.type === "tool_call" || ("delta" in chunk && chunk.delta.trim()))) {
               ttft = performance.now() - started;
+              if (sample) sample.firstTokenMs = ttft;
               clearTimeout(timer);
               resume();
               if (ttft > SLOW_FIRST_TOKEN_MS) feedback(providerKey, maxConcurrency, "slow");

@@ -279,6 +279,9 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     if (firstCandidate !== undefined) {
       const original = assess(firstCandidate);
       // 只有补到新事实才合并省略项。否则空白或无效回答可能靠继承全部旧值消掉原有缺口。
+      // 补证前后必须都只漏报无关项，且没有改口。否则保留原有阻塞语义。
+      const consistentOmission = original.omittedFactKeys && assessed.omittedFactKeys &&
+        original.facts.every((old) => assessed.facts.some((next) => old.key === next.key && old.value === next.value));
       const addsFact = assessed.facts.some(({ key }) => !original.facts.some((fact) => fact.key === key));
       if (status === "completed" && !reviewed && addsFact) {
         assessed = assessResult(summary, criteria, evidence, facts, excerpts, original);
@@ -290,6 +293,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           blocker = { code: "acceptance", detail: "补证结果未保留原有的已验收内容" };
         }
       }
+      if (!consistentOmission) delete assessed.omittedFactKeys;
     }
     if (status === "completed" && (assessed.acceptance.some((check) => !check.met) || assessed.unresolved.length)) {
       status = "partial";
@@ -493,6 +497,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         finishReason = undefined;
         let readComplete = false;
         let streamError: unknown;
+        let argumentDraft = "";
         let retrying = false;
         let retryWaitMs = 0;
         const earlierSummary = summary;
@@ -536,6 +541,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
               }
               if (chunk.delta.trim()) advance("reasoning");
             } else if (chunk.type === "tool_call_delta") {
+              // 只有未形成完整调用的断流重试才用到草稿估算，限制内存并避免与完整参数重复计数。
+              if (argumentDraft.length < maxCallArgsChars) argumentDraft += chunk.delta.slice(0, maxCallArgsChars - argumentDraft.length);
               if (chunk.delta.trim()) {
                 let detector = argumentRepetitions.get(chunk.index);
                 if (!detector) {
@@ -579,13 +586,15 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           if (!readComplete && stream.return) await waitForCleanup(stream.return(undefined).catch(() => {}), signal);
           if (retrying) {
             if (chat.messages.at(-1) === assistant) chat.messages.pop();
-            const measured = usage ?? { inputTokens: 0, outputTokens: 0, estimated: true };
-            activeReserved.settle(measured);
-            if (usage) {
-              progress.inputTokens += usage.inputTokens;
-              progress.outputTokens += usage.outputTokens;
-              progress.estimated ||= usage.estimated === true;
-              logUsage(ctx.userId, ctx.sessionId, "chat", usage, t0);
+            // 已有生成内容的失败请求也消耗预算。无首片、无回执时无法确认是否进入推理，释放预留并由轨迹标记缺失。
+            const output = text + reasoning + argumentDraft;
+            const measured = usage ?? (output ? { ...estimateUsage("", output), inputTokens: prepared.tokens } : undefined);
+            activeReserved.settle(measured ?? { inputTokens: 0, outputTokens: 0 });
+            if (measured) {
+              progress.inputTokens += measured.inputTokens;
+              progress.outputTokens += measured.outputTokens;
+              progress.estimated ||= measured.estimated === true;
+              logUsage(ctx.userId, ctx.sessionId, "chat", measured, t0);
             }
             // 先保存清理后的快照（此时 activeLease 仍有效），再在下方迁入 retryable 退避等待。
             checkpoint();
@@ -605,7 +614,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         if (!retrying) break;
         signal.throwIfAborted();
         if (workflowExpired()) throw streamError;
-        if (activeLease && !beginRetryBackoff(ctx, id, activeLease, Date.now() + retryWaitMs)) {
+        if (activeLease && !beginRetryBackoff(ctx, id, activeLease, retryWaitMs)) {
           throw streamError;
         }
         retriesUsed++;

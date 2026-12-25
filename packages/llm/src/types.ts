@@ -49,7 +49,18 @@ export interface ToolSpec {
   parameters: JSONSchema;
 }
 
+/** 仅供本地轨迹使用。领取时采样，避免把后续调低的上限误当作超发。 */
+export interface CapacitySample {
+  queued: boolean;
+  queueMs: number;
+  active: number;
+  limit: number;
+  firstTokenMs?: number;
+}
+
 export interface ChatRequest {
+  /** 由并发控制层消费并移除，不传入模型请求。 */
+  onCapacity?: (sample: CapacitySample) => void;
   messages: ChatMessage[];
   tools?: ToolSpec[];
   temperature?: number;

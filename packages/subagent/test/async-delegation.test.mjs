@@ -1095,3 +1095,179 @@ test("单事实分支补证时仅保留分工键，持续越界不能冒充完�
     if (!repair) assert.match(final.result.unresolved.join(" "), /分工范围以外/);
   }
 });
+
+test("容量轨迹在同步领取时取样，排队与首片分离，适配器不接收回调", async () => {
+  const { ChildCapacity } = load("packages/subagent/subagent-orchestration/src/capacity.ts");
+  const capacity = new ChildCapacity({ provider: 3 });
+  const samples = [];
+  const ctx = { userId: "u", sessionId: "s", provider: { id: "m", async *stream(req) {
+    assert.ok(!("onCapacity" in req));
+    await delay(5);
+    yield { type: "text", delta: "ok" };
+    yield done;
+  } } };
+  const limited = capacity.bind(ctx, new AbortController().signal, { pause: () => () => {} });
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for await (const chunk of limited.provider.stream({ onCapacity: (s) => samples.push(s) })) assert.ok(chunk);
+  }));
+  assert.deepEqual(samples.slice(0, 3).map((s) => s.active), [1, 2, 3]);
+  assert.equal(samples.filter((s) => s.queued).length, 3);
+  assert.ok(samples.every((s) => s.limit === 3 && s.active <= 3 && s.queueMs >= 0 && s.firstTokenMs >= 0));
+});
+
+test("同一目标跨批与跨轮重试保持身份，重放不重扣，预算拒绝整批回滚", async (t) => {
+  const { inspectWorkflowTasks } = load("packages/subagent/subagent-recovery/src/workflow-store.ts");
+  const ctx = fixture(t, async function* ({ messages }) { yield answer(messages[1].content); yield done; });
+  const name = "A_SUBAGENT_GOAL_TASKS";
+  const saved = process.env[name];
+  t.after(() => { if (saved === undefined) delete process.env[name]; else process.env[name] = saved; });
+  process.env[name] = "3";
+  const [first] = await spawn(ctx, task("first"));
+  const [second] = await spawn(ctx, task("second"));
+  await wait(ctx, "all");
+  const rejected = await invoke(ctx, plan(task("third"), task("fourth")), "delegate_tasks");
+  assert.match(rejected.content, /目标预算不足/);
+  const count = () => workflowDb().prepare("SELECT count(*) AS n FROM subagent_tasks WHERE session_id=?").get(ctx.sessionId).n;
+  assert.equal(count(), 2);
+  const retry = () => ctx.orchestrator.start({}, ctx, { runId: "new", inputId: "new", retryOf: first }).finished;
+  const next = await retry();
+  assert.equal((await retry()).id, next.id);
+  const view = inspectWorkflowTasks(ctx, [first, second, next.id]);
+  assert.notEqual(view.get(first).workflowId, view.get(second).workflowId);
+  assert.deepEqual([...view.values()].map((v) => v.goalId), ["input", "input", "input"]);
+  assert.equal(view.get(next.id).logicalTaskId, first);
+  assert.equal(view.get(second).logicalTaskId, second);
+  assert.equal(count(), 3);
+  assert.equal(inspectWorkflowTasks({ ...ctx, userId: "other" }, [first]).size, 0);
+  assert.match((await invoke(ctx, plan(task("extra")), "delegate_tasks")).content, /目标预算不足/);
+});
+
+test("目标额度分别拦截 Token、步骤与工具总额，回滚后不占用任务或事实键", async (t) => {
+  const ctx = fixture(t, async function* () { yield answer("budget"); yield done; });
+  const draft = plan(task("budget", { budget: { tokens: 4000, steps: 3, toolCalls: 2 } }));
+  for (const field of ["TOKENS", "STEPS", "TOOL_CALLS"]) {
+    const name = "A_SUBAGENT_GOAL_" + field;
+    const saved = process.env[name];
+    try {
+      process.env[name] = "1";
+      assert.match((await invoke(ctx, draft, "delegate_tasks")).content, /目标预算不足/);
+    } finally { if (saved === undefined) delete process.env[name]; else process.env[name] = saved; }
+  }
+  await result(ctx, draft, "delegate_tasks");
+  await wait(ctx, "all");
+});
+
+test("独立分工跨批换事实键仍识别重复，改变验收范围可以再次委派", async (t) => {
+  const ctx = fixture(t, async function* () { yield answer("one"); yield done; });
+  const [id] = await spawn(ctx, task("one", { task: "核对 A" }));
+  await wait(ctx, "all");
+  const next = task("two", { task: "核对   Ａ" });
+  const rejected = await invoke(ctx, plan(next), "delegate_tasks");
+  assert.ok(rejected.isError);
+  assert.ok(rejected.content.includes(id));
+  await spawn(ctx, { ...next, acceptance: ["另一项验收"] });
+  await wait(ctx, "all");
+});
+
+test("显式事实依赖仅投递指定原文，纯漏项不影响独立审阅，整任务依赖仍阻塞", async (t) => {
+  const seen = [];
+  const ctx = fixture(t, async function* ({ messages }) {
+    const key = messages[1].content;
+    if (key === "up") {
+      yield { type: "text", delta: JSON.stringify({ facts: [fact("ok"), fact("private")],
+        checks: [{ index: 1, met: true, evidenceIds: ["C1"] }], unresolved: [] }) };
+    } else {
+      seen.push(JSON.stringify(messages));
+      yield answer(key);
+    }
+    yield done;
+  });
+  const [up, scoped, strict, missing] = await spawn(ctx, task("up", { factKeys: ["ok", "private", "missing"] }),
+    task("scoped", { role: "review", dependsOn: ["up"], requiredFactKeys: ["ＯＫ"] }),
+    task("strict", { dependsOn: ["up"] }), task("absent", { dependsOn: ["up"], requiredFactKeys: ["missing"] }));
+  await wait(ctx, "all");
+  assert.deepEqual([up, scoped, strict, missing].map((id) => getSubagentTask(ctx, id).status),
+    ["partial", "completed", "blocked", "blocked"]);
+  assert.equal(seen.length, 1);
+  assert.match(seen[0], /D1\.1/);
+  assert.doesNotMatch(seen[0], /private|D1\.2/);
+  const inputs = JSON.parse(workflowDb().prepare("SELECT inputs FROM workflow_attempts WHERE task_id=?").get(scoped).inputs);
+  assert.deepEqual(inputs[0].requiredFactKeys, ["ok"]);
+  assert.equal(inputs[0].source, up);
+  assert.equal(inputs[0].version, 0);
+});
+
+test("显式事实依赖拒绝冲突、无效引文、额外事实、模型疑点和不安全计划", async (t) => {
+  const { parseDelegationPlan } = load("packages/subagent/subagent-orchestration/src/plan-compiler.ts");
+  const down = task("down", { dependsOn: ["up"], requiredFactKeys: ["ok"] });
+  const up = task("up", { factKeys: ["ok", "other"] });
+  for (const patch of [{ requiredFactKeys: [] }, { requiredFactKeys: ["bad"] }, { requiredFactKeys: ["ok","OK"] },
+    { dependsOn: [] }, { channel: "room" }, { role: "implementation", writePaths: ["x.txt"] }]) {
+    assert.throws(() => parseDelegationPlan(plan(up, { ...down, ...patch })));
+  }
+  for (const patch of [{ facts: [fact("ok"), fact("other"), { ...fact("other"), value: "不一致" }] },
+    { facts: [fact("ok"), { ...fact("other"), quote: "无效" }] }, { facts: [fact("ok"), fact("extra")] },
+    { unresolved: ["需复核"] }, { review: { reason: "有歧义" } }, { checks: [] }]) {
+    const ctx = fixture(t, async function* () {
+      yield { type: "text", delta: JSON.stringify({ facts: [fact("ok")], checks: [{ index: 1, met: true, evidenceIds: ["C1"] }],
+        unresolved: [], ...patch }) };
+      yield done;
+    });
+    const [, id] = await spawn(ctx, up, down);
+    await wait(ctx, "all");
+    assert.equal(getSubagentTask(ctx, id).status, "blocked", JSON.stringify(patch));
+  }
+});
+
+test("失败流已返回内容时估算扣费，真实轨迹保留两次领取且不伪造上游回执", async (t) => {
+  const { createConversationTrace } = load("packages/conversation-trace/src/recorder.ts");
+  const { workflowMetrics } = await import("../../../evals/checks.mjs");
+  let count = 0;
+  const ctx = fixture(t, async function* () {
+    if (!count++) {
+      yield { type: "reasoning", delta: "核对库存" };
+      yield { type: "tool_call_delta", index: 0, delta: "部分参数" };
+      throw Object.assign(new Error("断流"), { code: "ECONNRESET" });
+    }
+    yield answer("test");
+    yield { ...done, usage: { inputTokens: 50, outputTokens: 12 } };
+  });
+  ctx.retryPolicy = { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 2 };
+  ctx.trace = { recorder: createConversationTrace({ sessionId: ctx.sessionId, ...ctx.origin, model: "fixture", effort: "default" }), step: 1 };
+  const [id] = await spawn(ctx, task("test"));
+  await wait(ctx, "all");
+  const taskRecord = getSubagentTask(ctx, id);
+  assert.equal(taskRecord.status, "completed");
+  assert.ok(taskRecord.progress.estimated);
+  assert.ok(taskRecord.progress.inputTokens > 50);
+  assert.ok(taskRecord.progress.outputTokens >= 20);
+  const metrics = workflowMetrics(workflowDb().prepare("PRAGMA database_list").get().file, ctx.sessionId);
+  assert.deepEqual(metrics.child, { requests: 2, tokens: 62, missing: 1, estimated: 0 });
+  assert.equal(metrics.samples, 2);
+  assert.deepEqual(metrics.branches, [id]);
+  assert.ok(metrics.maxFirstTokenMs !== null);
+});
+
+test("六个独立分支在三个连接槽位下排队，持久化轨迹直接满足 ST06 并发断言", async (t) => {
+  const { createConversationTrace } = load("packages/conversation-trace/src/recorder.ts");
+  const { inspectWorkflowTasks } = load("packages/subagent/subagent-recovery/src/workflow-store.ts");
+  const { workflowMetrics, checkSubagentTasks } = await import("../../../evals/checks.mjs");
+  const ctx = fixture(t, async function* ({ messages }) {
+    await delay(5);
+    yield answer(messages[1].content);
+    yield { ...done, usage: { inputTokens: 20, outputTokens: 10 } };
+  });
+  ctx.provider.maxConcurrency = 3;
+  ctx.trace = { recorder: createConversationTrace({ sessionId: ctx.sessionId, ...ctx.origin, model: "fixture", effort: "default" }), step: 1 };
+  const ids = await spawn(ctx, ...Array.from({ length: 6 }, (_, i) => task("branch-" + i)));
+  await wait(ctx, "all");
+  const workflows = inspectWorkflowTasks(ctx, ids);
+  const tasks = ids.map((id) => ({ ...getSubagentTask(ctx, id), workflow: workflows.get(id) }));
+  const metrics = workflowMetrics(workflowDb().prepare("PRAGMA database_list").get().file, ctx.sessionId);
+  assert.equal(metrics.total.tokens, 180);
+  const { default: suite } = await import("../../../evals/subagent-stress.json", { with: { type: "json" } });
+  const rule = suite.cases.find((item) => item.id === "ST06").checks.subagentTasks;
+  checkSubagentTasks(tasks, rule, (ok, detail) => assert.ok(ok, detail), metrics);
+  assert.equal(metrics.peak, 3);
+  assert.ok(metrics.queued >= 3);
+});

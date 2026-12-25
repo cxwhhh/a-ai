@@ -2,12 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { db, tx } from "../../../storage/src/db";
 import { TaskMachine, type MachineTask, type TaskEvent, type TaskState, type TransitionFacts, type WaitKind } from "../../subagent-contract/src/task-machine";
 import { EXECUTION_TOOLS, WRITE_TOOLS } from "../../subagent-contract/src/role-budget";
-import type { TaskResult } from "../../subagent-contract/src/result-contract";
+import { canSupplyFacts, type TaskResult } from "../../subagent-contract/src/result-contract";
 import { SubagentRequestError } from "../../subagent-contract/src/task-contract";
 import type { TaskOwner, TaskRecord } from "./ownership-claim";
 
 /** 对外透出的工作流细粒度状态视图，用于接口和前端区分等待原因、退避重试与执行代次。 */
 export interface TaskWorkflowView {
+  goalId: string;
+  logicalTaskId: string;
   workflowId: string;
   workflowState: string;
   state: TaskState;
@@ -53,15 +55,19 @@ export function inspectWorkflowTasks(owner: TaskOwner, ids: readonly string[]): 
   const result = new Map<string, TaskWorkflowView>();
   if (!ids.length) return result;
   const rows = db().prepare(`SELECT t.id AS task_id, t.snapshot, w.id AS workflow_id, w.revision, w.state AS workflow_state,
-      w.background, w.handed_off
+      w.background, w.handed_off,
+      coalesce(json_extract(a.contract,'$.assignment.goalId'),a.input_id) AS goal_id,
+      coalesce(json_extract(a.contract,'$.assignment.logicalTaskId'),a.id) AS logical_id
     FROM json_each(?) j
     JOIN workflow_tasks t ON t.id = j.value
+    JOIN subagent_tasks a ON a.id = t.id
     JOIN workflows w ON w.id = t.workflow_id
     JOIN sessions s ON s.id = w.session_id
     WHERE s.id = ? AND s.user_id = ?`).all(JSON.stringify(ids), owner.sessionId, owner.userId);
   for (const row of rows) {
     const task = JSON.parse(String(row.snapshot)) as MachineTask;
     result.set(String(row.task_id), {
+      goalId: String(row.goal_id), logicalTaskId: String(row.logical_id),
       workflowId: String(row.workflow_id),
       workflowState: String(row.workflow_state),
       state: task.state,
@@ -165,15 +171,18 @@ function bindings(owner: TaskOwner, id: string, provisional = false) {
   check(row, "领取记录缺失");
   const plan = JSON.parse(String(row.contract)) as Pick<TaskRecord, "dependencyIds" | "assignment">;
   return (plan.dependencyIds ?? []).map((source) => {
-    const result = db().prepare(`SELECT t.status,t.result,o.version,o.digest FROM subagent_tasks t
+    const result = db().prepare(`SELECT t.role,t.status,t.result,o.version,o.digest FROM subagent_tasks t
       LEFT JOIN workflow_outputs o ON o.task_id=t.id WHERE t.id=? AND t.session_id=? ORDER BY o.version DESC LIMIT 1`)
       .get(source, owner.sessionId);
     check(result, "上游不属于当前会话");
     if (provisional && plan.assignment?.stage) return { source, stage: plan.assignment.stage };
-    check(result.status === "completed" && result.result, "上游尚未验收");
+    const keys = plan.assignment?.requiredFactKeys;
+    check(result.result && (keys
+      ? plan.dependencyIds?.length === 1 && canSupplyFacts(String(result.status), String(result.role), JSON.parse(String(result.result)), keys)
+      : result.status === "completed"), "上游尚未验收");
     const hash = digest(String(result.result));
     check(!result.digest || result.digest === hash, "上游正式版本发生变化");
-    return { source, version: result.version ?? 0, digest: hash };
+    return { source, version: result.version ?? 0, digest: hash, ...(keys && { requiredFactKeys: keys }) };
   });
 }
 
@@ -254,13 +263,15 @@ export function park(owner: TaskOwner, id: string, lease: Lease | undefined, kin
 }
 
 /** 瞬时模型错误（429/5xx/流中断）进入指数退避等待：关闭旧尝试并记录 retryAt，不占模型配额。 */
-export function beginRetryBackoff(owner: TaskOwner, id: string, lease: Lease | undefined, retryAt: number) {
+export function beginRetryBackoff(owner: TaskOwner, id: string, lease: Lease | undefined, delayMs: number) {
   if (!lease) return false;
   return tx(() => {
     const c = inspectWorkflowTask(owner, id);
     const now = Date.now();
-    if (!c || !current(c, lease) || retryAt <= now || retryAt >= c.task.deadline) return false;
-    move(c, "retryable", { ...lease, retryAt, safe: true, budget: true });
+    // 登记事务拿到当前状态后再计算绝对时刻。短退避不能被进事务前的调度抖动消耗。
+    const retryAt = now + delayMs;
+    if (!c || !current(c, lease) || !Number.isFinite(delayMs) || retryAt <= now || retryAt >= c.task.deadline) return false;
+    move(c, "retryable", { ...lease, now, retryAt, safe: true, budget: true });
     return true;
   });
 }
