@@ -6,7 +6,17 @@ import { db } from "../../storage/src/db";
  * 和会话一样：每个函数都要传 userId，A 用户永远读不到 B 用户的记忆。
  */
 
-export const EMPTY_MEMORY: UserMemory = { profile: "", habits: [], lessons: [], updatedAt: 0 };
+/** 每次返回独立新对象，避免调用方原地修改污染其他未建行用户的默认空记忆。 */
+function createEmptyMemory(): UserMemory {
+  return { profile: "", habits: [], lessons: [], updatedAt: 0 };
+}
+
+export const EMPTY_MEMORY: UserMemory = Object.freeze({
+  profile: "",
+  habits: Object.freeze([]) as unknown as string[],
+  lessons: Object.freeze([]) as unknown as Lesson[],
+  updatedAt: 0,
+});
 
 /** 上限：记忆每次都会进系统提示词，太长既费 token 又会稀释重点 */
 const MAX_HABITS = 12;
@@ -15,11 +25,11 @@ const clip = (v: unknown, n: number) => (typeof v === "string" ? v.replace(/\s+/
 
 export function getMemory(userId: string): UserMemory {
   const r = db().prepare("SELECT data FROM memories WHERE user_id = ?").get(userId);
-  if (!r) return EMPTY_MEMORY;
+  if (!r) return createEmptyMemory();
   try {
     return normalizeMemory(JSON.parse(r.data as string));
   } catch {
-    return EMPTY_MEMORY;
+    return createEmptyMemory();
   }
 }
 

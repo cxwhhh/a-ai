@@ -162,6 +162,10 @@ export function toAnthropic(msgs: ChatMessage[]) {
 function assistantBlocks(m: ChatMessage): Anthropic.Beta.BetaContentBlockParam[] {
   const calls = new Map((m.toolCalls ?? []).map((c) => [c.id, c]));
   if (isRaw(m.raw)) {
+    const rawTextLen = m.raw.content.reduce((sum, b) => sum + (b.type === "text" && typeof b.text === "string" ? b.text.length : 0), 0);
+    // 上下文压缩显式裁短了 assistant.content 时，不再原样回放 raw 里的超大 text 块；未裁短时保持原块以复用缓存与思考签名。
+    const textTrimmed = rawTextLen > 0 && m.content.length < rawTextLen;
+    let emittedTrimmedText = false;
     const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
     for (const b of m.raw.content) {
       if (b.type === "tool_use") {
@@ -169,6 +173,11 @@ function assistantBlocks(m: ChatMessage): Anthropic.Beta.BetaContentBlockParam[]
         if (!c) continue; // 这次调用没保留（例如最后一步被丢掉），发回去会因为缺结果而 400
         calls.delete(b.id);
         blocks.push({ type: "tool_use", id: b.id, name: b.name, input: parseArgs(c.arguments) });
+      } else if (b.type === "text" && textTrimmed) {
+        if (!emittedTrimmedText && m.content) {
+          blocks.push({ type: "text", text: m.content });
+          emittedTrimmedText = true;
+        }
       } else {
         blocks.push(b as Anthropic.Beta.BetaContentBlockParam);
       }

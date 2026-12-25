@@ -1,9 +1,10 @@
-import { createWriteStream, promises as fs } from "node:fs";
+import { createWriteStream, existsSync, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { resolvePath } from "../../workspace/src/access";
+import { sandboxInfo } from "../../sandbox/src/sandbox";
 import { httpHint, safeFetch, UA } from "./web-fetch";
 import type { Tool } from "../../tool-runtime/src/types";
 
@@ -62,6 +63,15 @@ export const fileOp: Tool<OpArgs> = {
     if (action === "delete") {
       const d = resolvePath(ctx.workspace, p, "write");
       if (d.shown === ".") throw new Error("不能删除整个工作区");
+      // 授权根目录和工作区根目录同等保护，只允许删除目录内的子项，防止一次删光整个挂载盘/文档目录。
+      const normKey = (dir: string) => {
+        const resolved = existsSync(/*turbopackIgnore: true*/ dir) ? realpathSync(/*turbopackIgnore: true*/ dir) : path.resolve(/*turbopackIgnore: true*/ dir);
+        return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+      };
+      const targetKey = normKey(d.full);
+      if (sandboxInfo().dirs.some((dir) => normKey(dir.path) === targetKey)) {
+        throw new Error("不能删除整个授权目录，请只删除目录内的具体文件或子文件夹");
+      }
       const st = await fs.stat(/*turbopackIgnore: true*/ d.full).catch(() => null);
       if (!st) throw new Error(`不存在：${d.shown}，不需要删除。用 list_files 确认路径`);
       const ok = (await ctx.confirm?.({

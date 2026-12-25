@@ -56,12 +56,25 @@ const CONSTS: Record<string, number> = {
   e: Math.E
 };
 
+const MAX_EXPR_LENGTH = 4096;
+const MAX_PARSE_DEPTH = 64;
+
 /** 递归下降：expr = term (('+'|'-') term)* ; term = power (('*'|'/'|'%') power)* ; power = unary ('^' power)? */
 export function evaluate(src: string): number {
   const s = src.replace(/\s+/g, "").replace(/×/g, "*").replace(/÷/g, "/").replace(/\*\*/g, "^");
+  if (s.length > MAX_EXPR_LENGTH) throw new Error(`表达式过长（超过 ${MAX_EXPR_LENGTH} 字符）`);
   let i = 0;
+  let depth = 0;
   const peek = () => s[i];
   const eat = (c: string) => (s[i] === c ? (i++, true) : false);
+  const withDepth = (fn: () => number): number => {
+    if (++depth > MAX_PARSE_DEPTH) throw new Error(`表达式嵌套过深（超过 ${MAX_PARSE_DEPTH} 层）`);
+    try {
+      return fn();
+    } finally {
+      depth--;
+    }
+  };
 
   const expr = (): number => {
     let v = term();
@@ -82,12 +95,16 @@ export function evaluate(src: string): number {
   };
   const power = (): number => {
     const b = unary();
-    return eat("^") ? Math.pow(b, power()) : b;
+    return eat("^") ? Math.pow(b, withDepth(power)) : b;
   };
-  const unary = (): number => (eat("-") ? -unary() : eat("+") ? unary() : primary());
+  const unary = (): number => {
+    if (eat("-")) return -withDepth(unary);
+    if (eat("+")) return withDepth(unary);
+    return primary();
+  };
   const primary = (): number => {
     if (eat("(")) {
-      const v = expr();
+      const v = withDepth(expr);
       if (!eat(")")) throw new Error("缺少右括号");
       return v;
     }
@@ -100,10 +117,11 @@ export function evaluate(src: string): number {
     if (id) {
       const name = id[0].toLowerCase();
       i += id[0].length;
-      if (name in CONSTS) return CONSTS[name];
-      if (name in FUNCS) {
+      // 用 Object.hasOwn 避免命中 Object.prototype 上的 constructor / toString / valueOf。
+      if (Object.hasOwn(CONSTS, name)) return CONSTS[name];
+      if (Object.hasOwn(FUNCS, name)) {
         if (!eat("(")) throw new Error(`${name} 后需要括号`);
-        const v = expr();
+        const v = withDepth(expr);
         if (!eat(")")) throw new Error("缺少右括号");
         return FUNCS[name](v);
       }

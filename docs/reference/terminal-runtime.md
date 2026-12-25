@@ -1,6 +1,6 @@
 # 终端运行时 · 数据字典、函数与测试索引
 
-基于 `main@429cc15` 和 2026-12-25 工作区改动。参见[执行链与生命周期](../architecture/terminal-runtime.md)。下文列出本轮涉及的类型、函数和 JSON 字段。内部对象均为结构类型，无继承关系。工具回执由 `ToolResult.content` 序列化，未定义属性不会出现在 JSON 中。
+基于 `main@7b764b5` 和 2026-12-25 本地整合改动。参见[执行链与生命周期](../architecture/terminal-runtime.md)。下文列出本轮涉及的类型、函数和 JSON 字段。内部对象均为结构类型，无继承关系。工具回执由 `ToolResult.content` 序列化，未定义属性不会出现在 JSON 中。
 
 ## 1. 执行上下文
 
@@ -62,6 +62,20 @@
 
 ## 5. 测试索引
 
+- `packages/permissions/test/approvals.test.mjs` 覆盖授权范围、过期、撤销、取消竞态和审计遮盖。`tests/sandbox-network.test.mjs` 联合验证会话归属和控制路由。
+- `packages/context-engine/test/context.test.mjs` 在合并工具目录后复核请求预算，单条用户消息也执行最终裁剪。保留头尾及原始记录，不修改系统消息。
+
 - `packages/terminal-runtime/test/terminal.test.mjs` 覆盖 Bash、Python、目录失效、分块回执、程序发现、版本查询、网络与 Seatbelt 诊断、日志和验证器。
 - `tests/sandbox-network.test.mjs` 的 Docker 子进程夹具覆盖 stdin 源码、隔离参数、半包标记、未就绪输入、非法等待值、审批、网络取消、迟到停止和日志回读。
 - `packages/terminal-runtime/test/docker.integration.mjs` 独立验收真实 Linux PTY、退出后输入关闭及标记过滤。此次未执行。
+
+## 6. 会话工具控制与查询接口（2026-12-25）
+
+| 入口或对象 | 调用关系及生命周期 |
+| --- | --- |
+| `packages/permissions/src/approvals.ts` | `requestOperationApproval` 异步接收执行器提供的 `tool: string`。`grants` 是进程内 Map，组合键取自 userId、sessionId、tool 三个字符串。值保留三者和 `expiresAt: number` 毫秒时间戳。仅临时同意后创建，最长 30 分钟，取消时不写入，撤销、到期或重启失效。子工具名有 `child:` 前缀。 |
+| `apps/server/src/routes/api/sessions/[id]/agent/controls/route.ts` | GET 和 DELETE 均异步检查身份和会话，调用同步的 `sessionGrants`、`activeTerminals`。DELETE 必须提供 tool 参数并调用 `revokeGrant`，无授予入口。未登录、会话不存在或不属于本人、缺少撤销参数分别返回 401、404、400。 |
+| `packages/ui/src/lib/client.ts` 的 `SessionControls` | `grants: {tool: string, expiresAt: number}[]` 和 `terminals: {id: string, cwd: string, started: number, tty: boolean, stopping: boolean}[]` 必填，可为空。前者列有效授权，后者列活动终端。仅经 HTTP 到本会话菜单，不含命令正文。关闭菜单中止查询，切换会话重建组件。 |
+| `packages/terminal-runtime/src/manager.ts` | `stopProcess(term: Terminal, source: string)` 异步等待退出，按用户或工具区分停止来源，不改写已自然退出的结果。`snapshot` 在错误分类后附 `note` 恢复提示，`input_ready` 仍由实际通道决定。 |
+| `packages/terminal-runtime/src/output.ts` | `recentLogs(owner)` 同步按账号、会话及有效期读取最多 20 行，返回 log_id、created_at、final_status 和 log_dropped_chars。`list_terminal_logs` 只提供索引，正文由 `readLog` 重新核权。 |
+| `packages/tool-runtime/src/types.ts`、`packages/protocol/src/lib/shared.ts` | `ToolContext.disabledTools?: Readonly<Record<string, string>>` 为本轮禁用原因，供加载器过滤。`ToolInfo.deferred?: boolean` 表示按需加载，缺失时沿用普通显示。`suggestedTools` 在进程内临时推荐工具，不能修改禁用表。 |

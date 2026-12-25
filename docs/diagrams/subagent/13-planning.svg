@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3600" height="2520" viewBox="0 0 1600 1120" role="img" aria-labelledby="title desc">
+<title id="title">任务拆解示例  /  订单 CSV 导出</title>
+<desc id="desc">从最终交付倒推六项责任。实线表示正式依赖，虚线表示可以提前启动的只读计算。</desc>
+<rect x="0" y="0" width="1600" height="1120" rx="0" fill="#f1f6f8" stroke="none" stroke-width="1.6"/>
+<text x="50" y="45" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">A.AI / SUBAGENT     •     13     /     DESIGN</text>
+<text x="50" y="110" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="42" font-weight="700" fill="#18374b">任务拆解示例  /  订单 CSV 导出</text>
+<text x="1550" y="46" text-anchor="end" font-family="PingFang SC,Heiti SC,sans-serif" font-size="18" font-weight="650" fill="#326b91">目标设计    ·    尚未实施    /    b7a2098    /    2026-12-24</text>
+<text x="50" y="155" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="22" font-weight="400" fill="#466274">从最终交付倒推六项责任。实线表示正式依赖，虚线表示可以提前启动的只读计算。</text>
+<text x="50" y="236" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">01   两项独立输入</text>
+<text x="599" y="236" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">02   三项并行工作</text>
+<text x="1190" y="236" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">03   汇合与验收</text>
+<rect x="50" y="444" width="350" height="145" rx="15" fill="#e4f1fc" stroke="#8eabc6" stroke-width="1.6"/>
+<text x="225" y="490.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#326b91">A   接口契约</text>
+<text x="225" y="525.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">参数、列定义、失败响应</text>
+<text x="225" y="560.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">可先发布阶段版本 v1</text>
+<rect x="50" y="690" width="350" height="145" rx="15" fill="#e4f1fc" stroke="#8eabc6" stroke-width="1.6"/>
+<text x="225" y="736.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#326b91">B   字段权限</text>
+<text x="225" y="771.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">核对权限策略</text>
+<text x="225" y="806.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">交付必须排除的敏感列</text>
+<rect x="599" y="277" width="399" height="130" rx="15" fill="#fcf1de" stroke="#dfba87" stroke-width="1.6"/>
+<text x="798.5" y="316" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#995417">C   准备测试用例</text>
+<text x="798.5" y="351" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">只读，按阶段契约提前计算</text>
+<text x="798.5" y="386" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">最终换版时重算，旧结果不交付</text>
+<rect x="599" y="452" width="399" height="130" rx="15" fill="#ffffff" stroke="#b4c7d2" stroke-width="1.6"/>
+<text x="798.5" y="491" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#18374b">E   页面入口</text>
+<text x="798.5" y="526" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">只依赖正式接口契约</text>
+<text x="798.5" y="561" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">写入 web/orders-page.ts</text>
+<rect x="599" y="690" width="399" height="145" rx="15" fill="#ffffff" stroke="#b4c7d2" stroke-width="1.6"/>
+<text x="798.5" y="736.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#18374b">D   后端实现</text>
+<text x="798.5" y="771.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">等接口契约与字段权限全部通过</text>
+<text x="798.5" y="806.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">写入 server/orders-export.ts</text>
+<rect x="1190" y="440" width="360" height="168" rx="15" fill="#e0f2e9" stroke="#7fb49e" stroke-width="1.6"/>
+<text x="1370" y="481" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#147564">F   独立复核</text>
+<text x="1370" y="516" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">核对权限、用例和两项变更</text>
+<text x="1370" y="551" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">检查正式版本及验证回执</text>
+<text x="1370" y="586" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">缺一项就报告缺口</text>
+<polyline points="225,444 225,342 599,342" fill="none" stroke="#995417" stroke-width="3" stroke-linejoin="round" stroke-dasharray="9 6"/>
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(599 342) rotate(0)" fill="#995417"/>
+<text x="413" y="326" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#995417">阶段契约</text>
+<polyline points="400,517 599,517" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(599 517) rotate(0)" fill="#60869e"/>
+<text x="498" y="500" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">正式契约</text>
+<polyline points="400,565 468,565 468,721 599,721" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(599 721) rotate(0)" fill="#60869e"/>
+<text x="530" y="702" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">正式契约</text>
+<polyline points="400,800 599,800" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(599 800) rotate(0)" fill="#60869e"/>
+<text x="498" y="783" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">权限依据</text>
+<polyline points="998,342 1370,342 1370,440" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1370 440) rotate(90)" fill="#60869e"/>
+<text x="1187" y="325" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">最终版本的用例</text>
+<polyline points="998,517 1190,517" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1190 517) rotate(0)" fill="#60869e"/>
+<text x="1094" y="500" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">页面回执</text>
+<polyline points="998,762 1102,762 1102,574 1190,574" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1190 574) rotate(0)" fill="#60869e"/>
+<text x="1047" y="797" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">后端回执</text>
+<polyline points="225,835 225,902 1370,902 1370,608" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1370 608) rotate(-90)" fill="#60869e"/>
+<text x="797" y="888" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">原始权限依据由复核者独立读取</text>
+<rect x="50" y="958" width="1500" height="114" rx="15" fill="#e1ebf0" stroke="none" stroke-width="1.6"/>
+<text x="81" y="1003" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="21" font-weight="700" fill="#995417">允许先算</text>
+<text x="222" y="1003" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="21" font-weight="400" fill="#466274">A 发布 v1 后，C 可启动。D、E 仍需等待正式契约，C 也必须在版本核对后才能交付。</text>
+<text x="81" y="1043" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="21" font-weight="700" fill="#147564">独立推进</text>
+<text x="222" y="1043" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="21" font-weight="400" fill="#466274">如果 B 尚未完成，E 仍能推进。若页面新增选列能力，则须在新计划中补上 B 到 E 的依赖。</text>
+</svg>

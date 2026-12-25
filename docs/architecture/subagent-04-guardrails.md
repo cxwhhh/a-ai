@@ -6,6 +6,8 @@
 
 ## 4.1 capabilityScope：最小权限交集
 
+> 2026-12-25 · `429cc15` 本地集成。父层的 `resolvePath` 先将 `~\reports\a.txt` 展开到当前运行账户的主目录，再按真实路径检查工作区和授权目录。子任务还要通过自身的读写范围检查。路径写法变化不会增加权限，普通相对路径里的反斜杠在 Linux 和 macOS 上仍可作为文件名字符。
+
 输入 task、roleTools、workspace、disabled、registry、revisionFile、readOnlyFollowup、readOnlyFiles、priorTools。构建 targets Map、exactReads Set、读路径 roots、hosts、parentTools 与可用沙箱能力。工具 schema 要求父工具可用、未禁用、角色允许、旧权限允许、显式 tools 允许、资源约束满足；微调分支仅 read_file/edit_file。
 
 - implementation 才允许 writePaths；只允许精确文件，不把目录或通配符当写授权。

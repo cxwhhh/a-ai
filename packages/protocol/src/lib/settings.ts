@@ -207,7 +207,7 @@ export interface Settings {
   skillAutoEnable: boolean;
   /**
    * 终端命令（run_command）什么时候要用户确认：
-   * ask = 每条都问；readonly = 只读命令（ls、cat、grep…）直接跑，其余问；auto = 都不问（危险命令仍然拒绝）
+   * 临时授权之外，ask 逐次询问，readonly 自动放行只读命令，auto 自动批准命令。规则拦截优先，删除工具和外部写请求另行审批。
    */
   commandApproval: "ask" | "readonly" | "auto";
   /** 模型连接 */

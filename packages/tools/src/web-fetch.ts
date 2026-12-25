@@ -133,14 +133,20 @@ function htmlToText(html: string) {
     .trim();
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+};
+
+/** 单遍 HTML 实体解码：避免 &amp;lt; 二次反转义，并校验码点范围防止非法 &#x110000; 触发 RangeError 或截断 Emoji。 */
 export function decode(s: string) {
-  return s
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(+n))
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)));
+  return s.replace(/&(?:(nbsp|amp|lt|gt|quot)|#(\d+)|#x([0-9a-f]+));/gi, (full, named?: string, dec?: string, hex?: string) => {
+    if (named) return NAMED_ENTITIES[named.toLowerCase()] ?? full;
+    const cp = dec !== undefined ? Number.parseInt(dec, 10) : Number.parseInt(hex!, 16);
+    if (!Number.isInteger(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return full;
+    return String.fromCodePoint(cp);
+  });
 }

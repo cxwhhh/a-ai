@@ -12,7 +12,7 @@ const ICONS = {
   thinking: IThink, plan: ICheck, note: IInfo, compact: ILayers, check: ICheck, retry: IWrench,
   read_file: IDoc, read_document: IDoc, list_files: IFolder,
   write_file: IFileEdit, edit_file: IFileEdit, file_op: IFolder, write_document: IFileEdit,
-  run_command: ITerminal, read_terminal: ITerminal, list_terminals: ITerminal, write_stdin: ITerminal, stop_terminal: ITerminal, get_environment: ITerminal, run_python: ICode,
+  run_command: ITerminal, read_terminal: ITerminal, list_terminals: ITerminal, list_terminal_logs: ITerminal, inspect_project: ITerminal, write_stdin: ITerminal, stop_terminal: ITerminal, get_environment: ITerminal, run_python: ICode,
   glob: ISearch, grep: ISearch, web_search: ISearch, research: ISearch, delegate_tasks: ISearch,
   recover_subagent_tasks: IWrench,
   web_fetch: IGlobe, http_request: IGlobe, download_file: IDownload,

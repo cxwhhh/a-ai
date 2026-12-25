@@ -24,7 +24,7 @@ export class CallGuard {
 
   /** 执行前：返回拦截原因（null = 放行） */
   before(call: ToolCall): string | null {
-    if (this.denied.has(signature(call))) return FEEDBACK_TAG + "用户已拒绝该终端操作，不能重试。";
+    if (this.denied.has(signature(call))) return FEEDBACK_TAG + "用户已拒绝该操作，不能重试。";
     const f = this.failedCalls.get(signature(call));
     if (!f || f.n < 2) return null;
     return (
@@ -35,7 +35,7 @@ export class CallGuard {
 
   /** 执行后：记下失败，必要时在结果后面追加提醒。返回（可能改过的）结果 */
   after(call: ToolCall, result: StoredMessage): StoredMessage {
-    if (call.name === "run_command" && result.status === "denied") {
+    if (result.status === "denied") {
       this.denied.add(signature(call));
       return result;
     }
@@ -52,8 +52,13 @@ export class CallGuard {
       }
       return result;
     }
-    if (!result.isError || call.name === "read_terminal") return result;
+    if (call.name === "read_terminal") return result;
     const sig = signature(call);
+    // 同一调用在条件修复后已经成功过，清零该签名的连续失败计数，避免后续偶发报错被旧失败误拦截。
+    if (!result.isError) {
+      this.failedCalls.delete(sig);
+      return result;
+    }
     const prev = this.failedCalls.get(sig);
     this.failedCalls.set(sig, {
       n: (prev?.n ?? 0) + 1,
@@ -78,9 +83,10 @@ function signature(call: ToolCall) {
   let args: unknown = call.arguments;
   try {
     const parsed = JSON.parse(call.arguments || "{}");
+    // 用途不改变实际操作，改写它不能重放已经拒绝的请求。
+    delete parsed.purpose;
+    if (call.name === "write_stdin") delete parsed.wait_ms;
     if (call.name === "run_command") {
-      // 重写用途和调整等待窗口不会修好相同错误。
-      delete parsed.purpose;
       delete parsed.description;
       delete parsed.yield_time_ms;
     }
@@ -93,8 +99,14 @@ function signature(call: ToolCall) {
 
 function sortKeys(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(sortKeys);
+  // 与 Progress(steer.ts) 保持同一口径：排除每个工具注入的 purpose 字段，防止仅换一句理由就绕过重复失败拦截。
   if (v && typeof v === "object")
-    return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sortKeys(x)]));
+    return Object.fromEntries(
+      Object.entries(v as Record<string, unknown>)
+        .filter(([k]) => k !== "purpose")
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([k, x]) => [k, sortKeys(x)]),
+    );
   return v;
 }
 

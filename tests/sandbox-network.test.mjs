@@ -345,6 +345,7 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
   const manager = new storage.StorageManager(path.join(data, "term-manager"));
   const ctx = { userId: "owner", sessionId: "test-term", workspace: path.join(data, "term-ws"), confirm: async () => true };
   const route = load("apps/server/src/routes/api/sessions/[id]/agent/terminal/route.ts");
+  const controls = load("apps/server/src/routes/api/sessions/[id]/agent/controls/route.ts");
   db().exec("INSERT INTO sessions(id,user_id,title,created_at,updated_at) VALUES('test-term','owner','test',0,0)");
   const target = { params: Promise.resolve({ id: "test-term" }) };
   const request = () => new Request(`http://test/api/sessions/test-term/agent/terminal?id=${terminal_id}`);
@@ -387,7 +388,16 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
         assert.equal(child.stdin.read(), null);
         await writeStdin.run(input, ctx);
         assert.equal(child.stdin.read().toString(), input.chars);
-        child.stdout.write("ok\n");
+        const waiting = readTerminal.run({ terminal_id, search: "ok", wait_ms: 2000 }, ctx);
+        child.stdout.write("o");
+        await new Promise(resolve => setTimeout(resolve, 120));
+        child.stdout.write("k\n");
+        const matched = JSON.parse((await waiting).content);
+        assert.equal(matched.found, true);
+        assert.equal(matched.status, "running");
+        const summary = await (await controls.GET(request(), target)).json();
+        assert.equal(summary.terminals[0].id, terminal_id);
+        assert.ok(!("command" in summary.terminals[0]));
         const output = JSON.parse((await readTerminal.run({ terminal_id }, ctx)).content);
         assert.equal(output.output, "ok\n");
         const snapshot = await (await route.GET(request(), target)).json();
@@ -395,8 +405,11 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
         assert.equal(snapshot.output, "ok\n");
         actor = null;
         assert.equal((await route.GET(request(), target)).status, 401);
+        assert.equal((await controls.GET(request(), target)).status, 401);
         actor = { id: "other" };
         assert.equal((await route.GET(request(), target)).status, 404);
+        assert.equal((await controls.GET(request(), target)).status, 404);
+        assert.equal((await controls.DELETE(request(), target)).status, 404);
         assert.equal((await route.DELETE(request(), target)).status, 404);
         actor = { id: "owner" };
         const spawned = once(spawns, "spawn");
@@ -423,6 +436,7 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
     const saved = await (await route.GET(request(), target)).json();
     assert.equal(saved.output, "ok\n");
     assert.equal(saved.final_status, "cancelled");
+    assert.deepEqual((await (await controls.GET(request(), target)).json()).terminals, []);
     assert.equal((await route.DELETE(request(), target)).status, 404);
     await manager.withRun("owner", async () => {
       await assert.rejects(readTerminal.run({ terminal_id }, ctx), /当前会话/);
@@ -431,6 +445,27 @@ test("临时后台终端独立计数、输入重新审批，前台显式 cwd 在
     if (old === undefined) delete process.env.A_TERMINAL_MAX_BACKGROUND;
     else process.env.A_TERMINAL_MAX_BACKGROUND = old;
   }
+});
+
+test("真实审批和会话控制路由共享授权，其他账号不能撤销", async () => {
+  const controls = load("apps/server/src/routes/api/sessions/[id]/agent/controls/route.ts");
+  const { answerApproval, requestOperationApproval } = load("packages/permissions/src/approvals.ts");
+  const sessionId = "control-grant";
+  db().prepare("INSERT INTO sessions(id,user_id,title,created_at,updated_at) VALUES(?,?,?,0,0)").run(sessionId, "owner", "tool");
+  const target = { params: Promise.resolve({ id: sessionId }) };
+  const request = new Request("http://test/controls?tool=file_op", { method: "DELETE" });
+  const approve = decision => requestOperationApproval({ userId: "owner", sessionId, tool: "file_op", mode: "auto",
+    request: { command: "删除 示例", reason: "测试", readonly: false },
+    opened: ({ approvalId }) => answerApproval("owner", approvalId, decision), closed() {} });
+  assert.ok(await approve("allow_session"));
+  try {
+    actor = { id: "other" };
+    assert.equal((await controls.DELETE(request, target)).status, 404);
+  } finally { actor = { id: "owner" }; }
+  const before = await (await controls.GET(request, target)).json();
+  assert.equal(before.grants[0].tool, "file_op");
+  assert.deepEqual((await (await controls.DELETE(request, target)).json()).grants, []);
+  assert.equal(await approve("deny"), false);
 });
 
 test("管理员修改网络策略后后台任务停止，旧交互输入不能在新策略下继续", async () => {

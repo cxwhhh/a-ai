@@ -505,10 +505,13 @@ export function networkHint(output: string, info = sandboxInfo()): string | unde
 }
 
 /** 对话开始时用：Docker 沙箱坏了就把两个运行工具关掉（名字 → 原因），模型直接知道“这次不能跑代码”，不会一调就报错 */
-export async function unavailableTools(): Promise<Record<string, string>> {
+export async function unavailableTools(forCatalog = false): Promise<Record<string, string>> {
   const inactive: Record<string, string> = {};
-  if (sandboxInfo().mode !== "docker" || !currentRunScope()) {
-    for (const name of ["list_terminals", "stop_terminal", "write_stdin"]) inactive[name] = "后台终端只在 Docker 临时轮次启用";
+  // 目录请求发生在轮次之外，只检查部署条件。真实执行仍须处在 Docker 临时轮次。
+  const off = Number(process.env.A_TERMINAL_MAX_BACKGROUND ?? 2) === 0;
+  if (sandboxInfo().mode !== "docker" || (!forCatalog && !currentRunScope()) || off) {
+    for (const name of ["list_terminals", "stop_terminal", "write_stdin"])
+      inactive[name] = off ? "部署已关闭后台终端" : "后台终端只在 Docker 临时轮次启用";
   }
   // Windows 未装 Git Bash 时仍可直接启动 Python。
   if (process.platform === "win32" && sandboxInfo().mode !== "docker" && !bashBin()) return { ...inactive, run_command: NO_BASH, get_environment: NO_BASH };

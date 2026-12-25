@@ -15,7 +15,7 @@
   <rect width="1600" height="900" fill="#f1f6f8"/>
   <text x="40" y="42" style="font-size:17px;font-weight:700;fill:#426b88">A.AI  /  TERMINAL RUNTIME    •    01</text>
   <text x="40" y="98" style="font-size:40px;font-weight:700">终端执行上下文与后台状态</text>
-  <text x="1558" y="95" text-anchor="end" class="body">main · 429cc15 + 本轮变更　 /　 2026-12-25</text>
+  <text x="1558" y="95" text-anchor="end" class="body">main · 7b764b5 + 本地整合　 /　 2026-12-25</text>
   <text x="40" y="154" class="section">01　执行上下文　持久模式与临时模式</text>
   <g transform="translate(40 166)">
     <rect width="350" height="166" rx="12" class="box"/>
@@ -69,7 +69,7 @@
     <rect width="350" height="166" rx="12" class="box"/>
     <text x="20" y="38" class="heading">执行单条版本查询</text>
     <text x="20" y="73" class="code">run_command</text>
-    <text x="20" y="111" class="body">沿用命令分级与审批</text>
+    <text x="20" y="111" class="body">按账号、会话和工具审批</text>
     <text x="20" y="142" class="body">核实真实退出码与错误</text>
     <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
   </g>
@@ -102,7 +102,7 @@
     <text x="20" y="38" class="heading">读取或停止</text>
     <text x="20" y="73" class="code">read() / stop()</text>
     <text x="20" y="111" class="body">观察失败保留待核验状态</text>
-    <text x="20" y="142" class="body">停止时保留真实终态</text>
+    <text x="20" y="142" class="body">停止记来源并保留真实终态</text>
     <path class="link" d="M355 83 H383 M375 75 L383 83 L375 91"/>
   </g>
   <g transform="translate(1210 650)">
@@ -112,5 +112,6 @@
     <text x="20" y="111" class="body">按终端 ID 匹配结果</text>
     <text x="20" y="142" class="body">失败反馈，取消不计成功</text>
   </g>
-  <text x="40" y="866" class="body">验证范围　macOS Seatbelt 真实前台进程 · Docker 后台进程夹具　　待验收　Linux 真容器 PTY 与跨用户压力测试</text>
+  <text x="40" y="842" class="body">会话控制　工具栏查询本人的活动终端和临时授权，可撤销授权或单独停止进程。历史日志只读，不能恢复进程。</text>
+  <text x="40" y="876" class="body">验证范围　macOS Seatbelt 真实前台进程 · Docker 后台进程夹具　　待验收　Linux 真容器 PTY 与跨用户压力测试</text>
 </svg>

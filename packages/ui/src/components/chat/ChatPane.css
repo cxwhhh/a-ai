@@ -427,6 +427,8 @@ main.chat > .composer-wrap:has(> .prompt-composer) { max-width: min(728px, var(-
   border: 0; border-radius: 6px; background: transparent; color: var(--fg); font-size: 12px; white-space: nowrap;
 }
 .prompt-choice:hover, .prompt-choice[data-popup-open] { background: var(--hover); }
+.prompt-tools-trigger { flex: none; }
+.prompt-menu.prompt-menu-tools { width: min(300px, calc(100vw - 20px)); padding: 5px; }
 .prompt-model-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
 .prompt-toolbar .prompt-send {
   flex: none; width: 34px; height: 34px; border: 0; background: var(--accent); color: var(--accent-fg);
@@ -455,6 +457,9 @@ main.chat > .composer-wrap:has(> .prompt-composer) { max-width: min(728px, var(-
 .prompt-menu-secondary { margin: 0 5px; min-height: 28px; color: var(--fg-2); font-size: 12px; }
 @media (max-width: 480px) {
   .prompt-toolbar { gap: 5px; }
+  /* 窄屏为工具入口和模型名留出空间，开关保留图标、状态和无障碍名称。 */
+  .prompt-mode-pill { padding-inline: 6px; gap: 4px; }
+  .prompt-mode-label { display: none; }
 }
 /* 文件拖到输入框上方时：边框变成虚线，提示可以松手 */
 .composer-wrap .composer.drag { border-style: dashed; border-color: var(--fg-3); background: color-mix(in srgb, var(--soft) 60%, var(--surface)); }

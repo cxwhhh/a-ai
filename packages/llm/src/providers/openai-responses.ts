@@ -55,9 +55,12 @@ export class OpenAIResponsesProvider implements LLMProvider {
 
   async *stream(req: ChatRequest): AsyncIterable<StreamChunk> {
     const options = this.requestOptions(req);
+    const answeredToolIds = new Set(
+      req.messages.filter((m) => m.role === "tool" && m.toolCallId).map((m) => m.toolCallId as string),
+    );
     const body = {
       model: options.model,
-      input: req.messages.flatMap((message) => toResponsesInput(message, this.o.source)),
+      input: req.messages.flatMap((message) => toResponsesInput(message, this.o.source, answeredToolIds)),
       reasoning: { effort: options.reasoningEffort, summary: "auto" },
       max_output_tokens: options.maxOutputTokens,
       tools: req.tools?.map((tool) => ({
@@ -121,18 +124,63 @@ export class OpenAIResponsesProvider implements LLMProvider {
   }
 }
 
-function toResponsesInput(message: ChatMessage, source: string): unknown[] {
+export function toResponsesInput(message: ChatMessage, source: string, answeredToolIds?: ReadonlySet<string>): unknown[] {
   if (message.role === "tool") return [{ type: "function_call_output", call_id: message.toolCallId, output: message.content }];
   if (message.role !== "assistant") return [{ role: message.role === "system" ? "developer" : message.role, content: message.content }];
   const raw = message.raw as { provider?: string; source?: string; items?: OutputItem[] } | undefined;
-  // 仅重放当前连接和模型的加密思考。切换来源或读旧历史时，用通用文字和调用记录重建。
-  if (raw?.provider === "openai-responses" && raw.source === source && Array.isArray(raw.items)) return raw.items;
+  // 仅重放当前连接和模型的加密思考；同时以当前 message.toolCalls 与 message.content 为准，
+  // 避免上下文压缩裁掉参数或剔除孤立调用后，raw.items 把超大参数或无结果的 function_call 重新塞回请求导致超窗或 400。
+  // 当调用方只传入 raw 而未显式附带 toolCalls 时，若提供了 answeredToolIds 则仅保留有对应结果的调用。
+  if (raw?.provider === "openai-responses" && raw.source === source && Array.isArray(raw.items)) {
+    const hasExplicitCalls = message.toolCalls !== undefined;
+    const calls = new Map((message.toolCalls ?? []).map((call) => [call.id, call]));
+    const rawTextLen = rawMessageTextLength(raw.items);
+    const textTrimmed = rawTextLen > 0 && message.content.length < rawTextLen;
+    let emittedTrimmedText = false;
+    const out: unknown[] = [];
+    for (const item of raw.items) {
+      if (item.type === "function_call") {
+        if (hasExplicitCalls) {
+          const call = calls.get(item.call_id);
+          if (!call) continue;
+          calls.delete(item.call_id);
+          out.push(call.arguments === item.arguments ? item : { ...item, arguments: call.arguments });
+        } else if (!answeredToolIds || answeredToolIds.has(item.call_id)) {
+          out.push(item);
+        }
+      } else if (item.type === "message" && textTrimmed) {
+        if (!emittedTrimmedText && message.content) {
+          out.push({ role: "assistant", content: message.content });
+          emittedTrimmedText = true;
+        }
+      } else {
+        out.push(item);
+      }
+    }
+    for (const call of calls.values()) {
+      out.push({ type: "function_call", call_id: call.id, name: call.name, arguments: call.arguments });
+    }
+    return out;
+  }
   return [
     ...(message.content ? [{ role: "assistant", content: message.content }] : []),
     ...(message.toolCalls ?? []).map((call) => ({
       type: "function_call", call_id: call.id, name: call.name, arguments: call.arguments,
     })),
   ];
+}
+
+function rawMessageTextLength(items: OutputItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    if (item.type !== "message" || !Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      if (part && typeof part === "object" && "text" in part && typeof (part as { text?: unknown }).text === "string") {
+        total += (part as { text: string }).text.length;
+      }
+    }
+  }
+  return total;
 }
 
 function toUsage(usage?: ResponsesUsage): Usage | undefined {

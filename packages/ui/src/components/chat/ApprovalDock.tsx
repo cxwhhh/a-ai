@@ -10,7 +10,7 @@ import "./ApprovalDock.css";
  *   原因
  *   $ 命令原文
  *   [1  允许          ]
- *   [2  本会话都允许  ]               ← 一行一个按钮
+ *   [2  临时允许      ]               ← 一行一个按钮
  *   [3  拒绝          ]
  * 同时有几条在等（模型并行调用了多个命令）时，一次只显示最早的一条，答完自动换下一条。
  * 点完按钮不马上消失，等服务端发来 approval_end 再收起，这样“已经被处理”才是真的。
@@ -26,7 +26,7 @@ export function ApprovalDock() {
 
 const CHOICES = [
   { d: "allow", label: "允许" },
-  { d: "allow_session", label: "本会话都允许", hint: "本会话的后续操作沿用这项决定" },
+  { d: "allow_session", label: "允许 30 分钟", hint: "本会话该工具的后续操作，可在「工具」撤销" },
   { d: "deny", label: "拒绝" },
 ] as const;
 

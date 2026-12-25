@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3600" height="2520" viewBox="0 0 1600 1120" role="img" aria-labelledby="title desc">
+<title id="title">多 Agent 核心架构</title>
+<desc id="desc">用户目标由工作流跟踪，调度器分配执行机会，每项输出都有明确的验收者。</desc>
+<rect x="0" y="0" width="1600" height="1120" rx="0" fill="#f1f6f8" stroke="none" stroke-width="1.6"/>
+<text x="50" y="45" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">A.AI / SUBAGENT     •     11     /     DESIGN</text>
+<text x="50" y="110" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="42" font-weight="700" fill="#18374b">多 Agent 核心架构</text>
+<text x="1550" y="46" text-anchor="end" font-family="PingFang SC,Heiti SC,sans-serif" font-size="18" font-weight="650" fill="#326b91">目标设计    ·    尚未实施    /    b7a2098    /    2026-12-24</text>
+<text x="50" y="155" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="22" font-weight="400" fill="#466274">用户目标由工作流跟踪，调度器分配执行机会，每项输出都有明确的验收者。</text>
+<text x="50" y="220" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">01   主会话 · 保留既有运行权与订阅</text>
+<rect x="50" y="247" width="390" height="114" rx="15" fill="#ffffff" stroke="#b4c7d2" stroke-width="1.6"/>
+<text x="245" y="295" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#18374b">AgentRegistry  /  Scheduler</text>
+<text x="245" y="330" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">主实例、会话运行权、SSE 订阅</text>
+<rect x="600" y="247" width="400" height="114" rx="15" fill="#e4f1fc" stroke="#8eabc6" stroke-width="1.6"/>
+<text x="800" y="295" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#326b91">主 Agent  /  Planner</text>
+<text x="800" y="330" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">目标、交付约束与计划提案</text>
+<rect x="1160" y="247" width="390" height="114" rx="15" fill="#ffffff" stroke="#b4c7d2" stroke-width="1.6"/>
+<text x="1355" y="295" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#18374b">TaskBoard</text>
+<text x="1355" y="330" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">状态查询、事件订阅、提问打断</text>
+<polyline points="440,304 600,304" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(600 304) rotate(0)" fill="#60869e"/>
+<text x="520" y="290" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">运行一轮</text>
+<polyline points="1160,304 1000,304" fill="none" stroke="#147564" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1000 304) rotate(180)" fill="#147564"/>
+<text x="1080" y="290" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#147564">恢复决策</text>
+<polyline points="800,361 800,402 354,402 354,481" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(354 481) rotate(90)" fill="#60869e"/>
+<text x="525" y="391" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">编排门面接收计划或补丁</text>
+<polyline points="1355,481 1355,361" fill="none" stroke="#147564" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1355 361) rotate(-90)" fill="#147564"/>
+<text x="1372" y="420" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="18" font-weight="600" fill="#147564">提交后通知</text>
+<text x="50" y="460" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">02   工作流 · 变更统一提交</text>
+<rect x="50" y="481" width="390" height="145" rx="15" fill="#ffffff" stroke="#b4c7d2" stroke-width="1.6"/>
+<text x="245" y="527.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#18374b">PlanCompiler</text>
+<text x="245" y="562.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">解析输入和输出，核对授权</text>
+<text x="245" y="597.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">验证依赖图、写入顺序及预算</text>
+<rect x="600" y="481" width="400" height="145" rx="15" fill="#244760" stroke="#244760" stroke-width="1.6"/>
+<text x="800" y="527.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="22" font-weight="650" fill="#ffffff">WorkflowEngine  /  TaskMachine</text>
+<text x="800" y="562.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#e8f2f9">计算后继与失效范围</text>
+<text x="800" y="597.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#e8f2f9">根据事件判定下一状态</text>
+<rect x="1160" y="481" width="390" height="145" rx="15" fill="#e0f2e9" stroke="#7fb49e" stroke-width="1.6"/>
+<text x="1355" y="527.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#147564">WorkflowStore  /  SQLite</text>
+<text x="1355" y="562.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">条件写入快照、尝试和预算</text>
+<text x="1355" y="597.5" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">同一事务保存去重回执与事件</text>
+<polyline points="440,552 600,552" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(600 552) rotate(0)" fill="#60869e"/>
+<text x="520" y="538" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">合格计划</text>
+<polyline points="1000,552 1160,552" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1160 552) rotate(0)" fill="#60869e"/>
+<text x="1080" y="538" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">原子提交</text>
+<polyline points="1290,626 1290,684 247,684 247,782" fill="none" stroke="#147564" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(247 782) rotate(90)" fill="#147564"/>
+<text x="461" y="670" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#147564">已提交的就绪变化</text>
+<polyline points="1450,782 1450,720 1080,720 1080,600 1000,600" fill="none" stroke="#995417" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1000 600) rotate(180)" fill="#995417"/>
+<text x="1260" y="708" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#995417">验收结论</text>
+<polyline points="800,782 800,626" fill="none" stroke="#995417" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(800 626) rotate(-90)" fill="#995417"/>
+<rect x="724" y="672" width="152" height="29" rx="3" fill="#f1f6f8" stroke="none" stroke-width="1.6"/>
+<text x="800" y="694" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#995417">进度、等待</text>
+<text x="50" y="757" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="650" fill="#326b91">03   执行层</text>
+<rect x="50" y="782" width="390" height="138" rx="15" fill="#e4f1fc" stroke="#8eabc6" stroke-width="1.6"/>
+<text x="245" y="825" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#326b91">TaskScheduler</text>
+<text x="245" y="860" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">按资源、优先级与公平性选取</text>
+<text x="245" y="895" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">经状态机和存储确认领取</text>
+<rect x="600" y="782" width="400" height="138" rx="15" fill="#ffffff" stroke="#b4c7d2" stroke-width="1.6"/>
+<text x="800" y="825" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#18374b">AgentRuntime</text>
+<text x="800" y="860" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">一个有效尝试绑定一个运行实例</text>
+<text x="800" y="895" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">调用既有模型和业务工具</text>
+<rect x="1160" y="782" width="390" height="138" rx="15" fill="#fcf1de" stroke="#dfba87" stroke-width="1.6"/>
+<text x="1355" y="825" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="24" font-weight="650" fill="#995417">ResultVerifier</text>
+<text x="1355" y="860" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">核对证据、输入版本和写入结果</text>
+<text x="1355" y="895" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="400" fill="#466274">接受、补证、重算或阻塞</text>
+<polyline points="440,849 600,849" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(600 849) rotate(0)" fill="#60869e"/>
+<text x="520" y="835" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">领取成功</text>
+<polyline points="1000,849 1160,849" fill="none" stroke="#60869e" stroke-width="3" stroke-linejoin="round" />
+<path d="M0 0L-13 -7L-13 7Z" transform="translate(1160 849) rotate(0)" fill="#60869e"/>
+<text x="1080" y="835" text-anchor="middle" font-family="PingFang SC,Heiti SC,sans-serif" font-size="19" font-weight="550" fill="#466274">提交候选</text>
+<rect x="50" y="970" width="1500" height="98" rx="15" fill="#e2ebf0" stroke="none" stroke-width="1.6"/>
+<text x="78" y="1010" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="21" font-weight="650" fill="#18374b">执行边界</text>
+<text x="213" y="1010" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="20" font-weight="400" fill="#466274">每个工作流由一个引擎负责。数据库事务内只更新状态，事务外才调用模型、文件或审批。</text>
+<text x="213" y="1044" text-anchor="start" font-family="PingFang SC,Heiti SC,sans-serif" font-size="20" font-weight="400" fill="#466274">运行实例可释放，任务和尝试记录继续保留。旧的 SSE 连接和 JavaScript Promise 不跨进程恢复。</text>
+</svg>

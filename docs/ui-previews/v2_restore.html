@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Claude 艺术插画 × Apple 调色预览</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+
+    /* 局部预览舞台令牌（支持浅/深主题 × 纯净留白/淡彩丝缎） */
+    .stage-box {
+      --st-bg: #f5f5f7;
+      --st-card: linear-gradient(180deg, #ffffff 0%, #f7f8fa 100%);
+      --st-scene: #ffffff;
+      --st-edge: rgba(0, 0, 0, 0.075);
+      --st-hi: rgba(255, 255, 255, 0.94);
+      --st-shadow: 0 2px 6px rgba(0, 0, 0, 0.035), 0 12px 28px -14px rgba(0, 0, 0, 0.13);
+      --st-hover-shadow: 0 8px 18px rgba(0, 0, 0, 0.06), 0 22px 40px -14px rgba(0, 0, 0, 0.18);
+      --st-fg: #1d1d1f;
+      --st-fg-2: #6e6e73;
+      --st-soft: rgba(0, 0, 0, 0.045);
+      border-radius: 16px;
+      padding: 16px;
+      background: var(--st-bg);
+      border: 1px solid var(--st-edge);
+      transition: background 0.25s ease, border-color 0.25s ease;
+    }
+    .stage-box[data-stage="dark"] {
+      --st-bg: #111215;
+      --st-card: linear-gradient(180deg, #1f2127 0%, #17181d 100%);
+      --st-scene: #1a1b20;
+      --st-edge: rgba(255, 255, 255, 0.095);
+      --st-hi: rgba(255, 255, 255, 0.08);
+      --st-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), 0 16px 34px -14px rgba(0, 0, 0, 0.72);
+      --st-hover-shadow: 0 8px 18px rgba(0, 0, 0, 0.48), 0 24px 44px -14px rgba(0, 0, 0, 0.85);
+      --st-fg: #f5f5f7;
+      --st-fg-2: #98989d;
+      --st-soft: rgba(255, 255, 255, 0.075);
+    }
+
+    /* 顶部紧凑分段开关 */
+    .seg-bar {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 9px;
+      background: var(--secondary);
+      border: 1px solid var(--card-border);
+    }
+    .seg-btn {
+      padding: 3px 10px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted-foreground);
+      cursor: pointer;
+      transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+      white-space: nowrap;
+    }
+    .seg-btn:hover { color: var(--foreground); }
+    .seg-btn.on {
+      background: var(--card);
+      color: var(--foreground);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    }
+
+    .apple-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      text-align: left;
+      cursor: pointer;
+      min-width: 0;
+    }
+    .apple-frame {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 11;
+      border-radius: 16px;
+      overflow: hidden;
+      background: var(--st-card);
+      box-shadow: inset 0 1px 0 var(--st-hi), inset 0 0 0 1px var(--st-edge), var(--st-shadow);
+      transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.28s ease;
+    }
+    .apple-card:hover .apple-frame,
+    .apple-card:focus-visible .apple-frame {
+      transform: translateY(-2px);
+      box-shadow: inset 0 1px 0 var(--st-hi), inset 0 0 0 1px var(--st-edge), var(--st-hover-shadow);
+    }
+
+    /* 封面（无 Squircle 壳，直接呈现 Claude 杂志风艺术插画 + 柔和环境漫射光） */
+    .apple-cover {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background: var(--st-card);
+      border-radius: 16px;
+      z-index: 2;
+      transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), background 0.25s ease;
+    }
+    [data-surface="tinted"] .apple-cover {
+      background:
+        radial-gradient(120% 110% at 85% 12%, var(--tint-2) 0%, transparent 62%),
+        radial-gradient(110% 110% at 15% 90%, var(--tint-1) 0%, transparent 68%),
+        var(--st-card);
+    }
+    .apple-cover::before {
+      content: "";
+      position: absolute;
+      width: 112px;
+      height: 84px;
+      border-radius: 999px;
+      background: radial-gradient(circle, var(--glow) 0%, transparent 72%);
+      opacity: 0.72;
+      pointer-events: none;
+      transition: transform 0.36s ease, opacity 0.36s ease;
+    }
+    .apple-cover svg.art-illo {
+      position: relative;
+      width: 80px;
+      height: 64px;
+      overflow: visible;
+      transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* 空间浮现悬停过渡 */
+    .apple-scene {
+      position: absolute;
+      inset: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1;
+      opacity: 0;
+      transform: scale(0.94);
+      transition: opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1), transform 0.34s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .apple-card:hover .apple-cover,
+    .apple-card:focus-visible .apple-cover {
+      opacity: 0;
+      transform: scale(0.92);
+      pointer-events: none;
+    }
+    .apple-card:hover .apple-scene,
+    .apple-card:focus-visible .apple-scene {
+      opacity: 1;
+      transform: scale(1);
+    }
+
+    /* 各类型 Apple 调色变量（墨线 + 叠印柔彩 + 环境光） */
+    .tone-web {
+      --ink: #0066dc;
+      --fill-a: rgba(56, 189, 248, 0.26);
+      --fill-b: rgba(0, 122, 255, 0.14);
+      --accent: #38bdf8;
+      --glow: rgba(0, 122, 255, 0.2);
+      --tint-1: rgba(56, 189, 248, 0.14);
+      --tint-2: rgba(0, 122, 255, 0.1);
+    }
+    .tone-doc {
+      --ink: #c8560a;
+      --fill-a: rgba(251, 146, 60, 0.26);
+      --fill-b: rgba(245, 158, 11, 0.15);
+      --accent: #f59e0b;
+      --glow: rgba(249, 115, 22, 0.2);
+      --tint-1: rgba(251, 191, 36, 0.15);
+      --tint-2: rgba(249, 115, 22, 0.1);
+    }
+    .tone-code {
+      --ink: #077e5a;
+      --fill-a: rgba(52, 211, 153, 0.28);
+      --fill-b: rgba(16, 185, 129, 0.14);
+      --accent: #34d399;
+      --glow: rgba(16, 185, 129, 0.2);
+      --tint-1: rgba(52, 211, 153, 0.14);
+      --tint-2: rgba(16, 185, 129, 0.1);
+    }
+    .tone-office {
+      --ink: #4f46e5;
+      --fill-a: rgba(167, 139, 250, 0.28);
+      --fill-b: rgba(99, 102, 241, 0.14);
+      --accent: #a78bfa;
+      --glow: rgba(99, 102, 241, 0.2);
+      --tint-1: rgba(167, 139, 250, 0.15);
+      --tint-2: rgba(99, 102, 241, 0.1);
+    }
+    [data-stage="dark"] .tone-web { --ink: #60a5fa; --fill-a: rgba(56, 189, 248, 0.24); --fill-b: rgba(59, 130, 246, 0.18); }
+    [data-stage="dark"] .tone-doc { --ink: #fb923c; --fill-a: rgba(251, 146, 60, 0.24); --fill-b: rgba(245, 158, 11, 0.16); }
+    [data-stage="dark"] .tone-code { --ink: #34d399; --fill-a: rgba(52, 211, 153, 0.22); --fill-b: rgba(16, 185, 129, 0.16); }
+    [data-stage="dark"] .tone-office { --ink: #a5b4fc; --fill-a: rgba(167, 139, 250, 0.24); --fill-b: rgba(99, 102, 241, 0.18); }
+
+    /* 里页微缩场景 */
+    .mini-win {
+      width: 100%;
+      height: 100%;
+      border-radius: 9px;
+      background: var(--st-scene);
+      border: 1px solid var(--st-edge);
+      box-shadow: 0 6px 16px -8px rgba(0, 0, 0, 0.2);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .mini-bar {
+      height: 14px;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      padding: 0 7px;
+      background: var(--st-soft);
+      border-bottom: 1px solid var(--st-edge);
+    }
+    .mini-bar i { width: 4.5px; height: 4.5px; border-radius: 999px; background: #ff5f57; }
+    .mini-bar i:nth-child(2) { background: #febc2e; }
+    .mini-bar i:nth-child(3) { background: #28c840; }
+    .mini-addr { margin-left: 6px; height: 7px; flex: 1; max-width: 68px; border-radius: 999px; background: var(--st-edge); }
+    .mini-line { height: 3px; border-radius: 999px; background: var(--st-edge); }
+
+    .mini-stack { position: relative; height: 94%; aspect-ratio: 4 / 5; }
+    .mini-sheet {
+      position: absolute;
+      inset: 0;
+      border-radius: 7px;
+      background: var(--st-scene);
+      border: 1px solid var(--st-edge);
+      box-shadow: 0 5px 14px -8px rgba(0, 0, 0, 0.25);
+    }
+    .mini-sheet.b2 { transform: rotate(-7deg) translate(-5px, 2px); opacity: 0.72; }
+    .mini-sheet.b1 { transform: rotate(4deg) translate(4px, 1px); opacity: 0.88; }
+    .mini-sheet.f { padding: 11px 10px; display: flex; flex-direction: column; gap: 5px; }
+
+    .office-dots {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 6px;
+      display: flex;
+      justify-content: center;
+      gap: 4px;
+      z-index: 3;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+    }
+    .apple-card:hover .office-dots,
+    .apple-card:focus-within .office-dots { opacity: 1; }
+    .office-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--st-fg-2);
+      opacity: 0.4;
+      transition: width 0.2s ease, opacity 0.2s ease, background 0.2s ease;
+    }
+    .office-dot.on { width: 13px; opacity: 1; background: #6366f1; }
+  </style>
+</head>
+<body class="bg-transparent text-[var(--foreground)] antialiased p-0 m-0">
+  <div class="py-2 space-y-3 min-w-0">
+    <!-- 顶部单行控制条 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--card-border)] text-xs">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-[var(--muted-foreground)]">卡片底板</span>
+        <div class="seg-bar" id="surfaceSeg">
+          <button type="button" class="seg-btn on" data-v="pure">纯净留白</button>
+          <button type="button" class="seg-btn" data-v="tinted">淡彩丝缎</button>
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <span class="text-[var(--muted-foreground)]">主题预览</span>
+        <div class="seg-bar" id="themeSeg">
+          <button type="button" class="seg-btn on" data-v="light">浅色</button>
+          <button type="button" class="seg-btn" data-v="dark">深色</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4 张 Claude 艺术插画 × Apple 调色 × 空间浮现卡片 -->
+    <div id="stage" class="stage-box" data-stage="light" data-surface="pure">
+      <div class="text-xs mb-2.5" style="color: var(--st-fg-2);">创建新内容 · 移入卡片查看空间浮现预览</div>
+
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+        <!-- 1. 网页：错层视窗画框 × 冰川蓝太阳波浪插画 -->
+        <button type="button" class="apple-card tone-web">
+          <div class="apple-frame">
+            <div class="apple-cover">
+              <svg class="art-illo" viewBox="0 0 80 64" fill="none">
+                <!-- 错位半透后框（Riso 版画叠印感） -->
+                <rect x="20" y="7" width="48" height="38" rx="9" fill="var(--fill-b)" />
+                <!-- 错位冰蓝圆日 + 地平线 -->
+                <circle cx="51" cy="24" r="7.5" fill="var(--fill-a)" />
+                <!-- 前景手绘工程画框 -->
+                <rect x="13" y="13" width="48" height="38" rx="8" stroke="var(--ink)" stroke-width="1.65" />
+                <path d="M13 22.5h48" stroke="var(--ink)" stroke-width="1.4" />
+                <circle cx="19.5" cy="18" r="1.15" fill="var(--ink)" />
+                <circle cx="24" cy="18" r="1.15" fill="var(--ink)" />
+                <circle cx="28.5" cy="18" r="1.15" fill="var(--ink)" />
+                <!-- 地平线波浪 + 星点 -->
+                <path d="M19 41c5.5-5 11.5-5 17 0s11.5 5 18 0" stroke="var(--ink)" stroke-width="1.6" stroke-linecap="round" />
+                <path d="M21 34.5c4.5-3.5 9.5-3.5 14 0" stroke="var(--ink)" stroke-width="1.35" stroke-linecap="round" opacity="0.65" />
+                <circle cx="48" cy="27" r="4" stroke="var(--ink)" stroke-width="1.45" />
+                <path d="M68 48v4M66 50h4" stroke="var(--ink)" stroke-width="1.4" stroke-linecap="round" opacity="0.7" />
+              </svg>
+            </div>
+            <div class="apple-scene">
+              <div class="mini-win">
+                <div class="mini-bar"><i></i><i></i><i></i><span class="mini-addr"></span></div>
+                <div class="p-2 flex-1 flex flex-col gap-1.5">
+                  <div class="rounded-md p-2 flex items-center justify-between gap-2" style="background: rgba(0,122,255,0.12);">
+                    <div class="flex-1 space-y-1">
+                      <div class="mini-line w-4/5" style="background: rgba(0,122,255,0.55);"></div>
+                      <div class="mini-line w-3/5"></div>
+                    </div>
+                    <div class="w-6 h-5 rounded" style="background: linear-gradient(135deg,#60a5fa,#007aff);"></div>
+                  </div>
+                  <div class="grid grid-cols-2 gap-1.5 flex-1">
+                    <div class="rounded border p-1.5 space-y-1" style="border-color: var(--st-edge);">
+                      <div class="mini-line w-3/4"></div><div class="mini-line w-full"></div>
+                    </div>
+                    <div class="rounded border p-1.5 space-y-1" style="border-color: var(--st-edge);">
+                      <div class="mini-line w-2/3"></div><div class="mini-line w-4/5"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="px-0.5 flex items-baseline justify-between gap-2">
+            <span class="text-[13px] font-medium" style="color: var(--st-fg);">网页</span>
+            <span class="text-xs" style="color: var(--st-fg-2);">HTML</span>
+          </div>
+        </button>
+
+        <!-- 2. 文档：双层叠印纸卷 × 斜落钢笔尖与墨迹弧线 -->
+        <button type="button" class="apple-card tone-doc">
+          <div class="apple-frame">
+            <div class="apple-cover">
+              <svg class="art-illo" viewBox="0 0 80 64" fill="none">
+                <!-- 后层微微旋转的暖琥珀叠印纸页 -->
+                <rect x="26" y="10" width="32" height="40" rx="6" transform="rotate(8 42 30)" fill="var(--fill-a)" />
+                <rect x="18" y="14" width="30" height="38" rx="6" transform="rotate(-5 33 33)" fill="var(--fill-b)" />
+                <!-- 前景雕版线条纸页 -->
+                <path d="M21 15a5 5 0 0 1 5-5h15.5L51 19.5V47a5 5 0 0 1-5 5H26a5 5 0 0 1-5-5Z" stroke="var(--ink)" stroke-width="1.65" stroke-linejoin="round" />
+                <path d="M41.5 10v6.5a3 3 0 0 0 3 3H51" stroke="var(--ink)" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+                <!-- 版式线条 -->
+                <path d="M27.5 25.5h15M27.5 32h13M27.5 38.5h8" stroke="var(--ink)" stroke-width="1.5" stroke-linecap="round" />
+                <!-- 斜落钢笔尖 + 飘逸墨迹弧线 -->
+                <path d="m48 39 11.5-11.5a2.6 2.6 0 0 1 3.7 3.7L51.7 42.7 46 44.5Z" fill="var(--fill-a)" stroke="var(--ink)" stroke-width="1.55" stroke-linejoin="round" />
+                <path d="M39 45.5c2.2 1.8 4.8 1.6 7-.8" stroke="var(--ink)" stroke-width="1.35" stroke-linecap="round" opacity="0.7" />
+              </svg>
+            </div>
+            <div class="apple-scene">
+              <div class="mini-stack">
+                <div class="mini-sheet b2"></div>
+                <div class="mini-sheet b1"></div>
+                <div class="mini-sheet f">
+                  <div class="w-6 h-0.5 rounded-full" style="background: #f97316;"></div>
+                  <div class="text-xs font-semibold leading-tight" style="color: var(--st-fg);">产品方案</div>
+                  <div class="space-y-1 pt-1 border-t" style="border-color: var(--st-edge);">
+                    <div class="mini-line w-full"></div>
+                    <div class="mini-line w-4/5"></div>
+                    <div class="mini-line w-11/12"></div>
+                    <div class="mini-line w-2/3"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="px-0.5 flex items-baseline justify-between gap-2">
+            <span class="text-[13px] font-medium" style="color: var(--st-fg);">文档</span>
+            <span class="text-xs" style="color: var(--st-fg-2);">Markdown</span>
+          </div>
+        </button>
+
+        <!-- 3. 代码：翡翠青叠印折带尖括号 + 语法节点插画 -->
+        <button type="button" class="apple-card tone-code">
+          <div class="apple-frame">
+            <div class="apple-cover">
+              <svg class="art-illo" viewBox="0 0 80 64" fill="none">
+                <!-- 错位半透几何轨道环与色块 -->
+                <circle cx="40" cy="32" r="21" fill="var(--fill-b)" />
+                <path d="M29 22 18.5 32.5 29 43" stroke="var(--fill-a)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M51 21 61.5 31.5 51 42" stroke="var(--fill-a)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+                <!-- 精雕线性尖括号与斜杠 -->
+                <path d="M28 21 16.5 32 28 43" stroke="var(--ink)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M52 21 63.5 32 52 43" stroke="var(--ink)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M44 17.5 36 46.5" stroke="var(--ink)" stroke-width="1.8" stroke-linecap="round" />
+                <!-- 漂浮语法星点与制图圆弧 -->
+                <circle cx="62" cy="17" r="2.2" fill="var(--fill-a)" stroke="var(--ink)" stroke-width="1.35" />
+                <path d="M16 18.5c4-4.5 9.5-7 15.5-7.5" stroke="var(--ink)" stroke-width="1.3" stroke-linecap="round" opacity="0.5" />
+                <rect x="16" y="47" width="4" height="4" rx="1" transform="rotate(45 18 49)" stroke="var(--ink)" stroke-width="1.35" opacity="0.7" />
+              </svg>
+            </div>
+            <div class="apple-scene">
+              <div class="mini-win" style="background: #1c1e24; border-color: rgba(255,255,255,0.12);">
+                <div class="mini-bar" style="background: #252830; border-color: rgba(255,255,255,0.08);"><i></i><i></i><i></i></div>
+                <div class="p-2 font-mono text-xs leading-snug space-y-0.5" style="color: #d1d5db;">
+                  <div><span style="color: #34d399;">$</span> npm run dev</div>
+                  <div style="color: #6ee7b7;">✓ ready 1.2s</div>
+                  <div><span style="color: #34d399;">$</span> <span class="inline-block w-1.5 h-3 align-middle" style="background:#e5e7eb;"></span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="px-0.5 flex items-baseline justify-between gap-2">
+            <span class="text-[13px] font-medium" style="color: var(--st-fg);">代码</span>
+            <span class="text-xs" style="color: var(--st-fg-2);">脚本 · 组件</span>
+          </div>
+        </button>
+
+        <!-- 4. 办公：包豪斯几何扇形 + 阶梯柱体 + 上升趋势弧线插画 -->
+        <button type="button" class="apple-card tone-office">
+          <div class="apple-frame">
+            <div class="apple-cover">
+              <svg class="art-illo" viewBox="0 0 80 64" fill="none">
+                <!-- 错位半透圆盘与阶梯柱色块 -->
+                <circle cx="28" cy="27" r="13" fill="var(--fill-a)" />
+                <rect x="44" y="28" width="8.5" height="20" rx="3" fill="var(--fill-b)" />
+                <rect x="55" y="19" width="8.5" height="29" rx="3" fill="var(--fill-a)" />
+                <!-- 前景极简画幅线稿 -->
+                <path d="M16 49h49" stroke="var(--ink)" stroke-width="1.5" stroke-linecap="round" opacity="0.55" />
+                <!-- 左上方切片饼图 -->
+                <circle cx="27" cy="30" r="10.5" stroke="var(--ink)" stroke-width="1.65" />
+                <path d="M27 19.5V30h10.5" stroke="var(--ink)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                <!-- 阶梯圆角柱体 -->
+                <rect x="42.5" y="31" width="7" height="18" rx="2.5" stroke="var(--ink)" stroke-width="1.6" />
+                <rect x="53.5" y="21.5" width="7" height="27.5" rx="2.5" stroke="var(--ink)" stroke-width="1.6" />
+                <!-- 灵动趋势弧线 + 星标节点 -->
+                <path d="M22 17c9-5 21-4.5 34.5-2" stroke="var(--ink)" stroke-width="1.4" stroke-linecap="round" stroke-dasharray="2.5 3" opacity="0.7" />
+                <circle cx="57" cy="14.5" r="2.3" fill="var(--fill-a)" stroke="var(--ink)" stroke-width="1.4" />
+              </svg>
+            </div>
+            <div class="apple-scene">
+              <div class="mini-win">
+                <div class="px-2 py-1 flex items-center justify-between text-xs font-semibold" style="color: var(--st-fg); border-bottom: 1px solid var(--st-edge);">
+                  <span id="officeSlideTitle">图表</span>
+                  <span class="w-2 h-2 rounded-full" style="background: #6366f1;"></span>
+                </div>
+                <div id="officeSlideBody" class="flex-1 p-2 flex items-end justify-center gap-2"></div>
+              </div>
+              <div class="office-dots" id="officeDots">
+                <span class="office-dot on"></span>
+                <span class="office-dot"></span>
+                <span class="office-dot"></span>
+                <span class="office-dot"></span>
+              </div>
+            </div>
+          </div>
+          <div class="px-0.5 flex items-baseline justify-between gap-2">
+            <span class="text-[13px] font-medium" style="color: var(--st-fg);">办公</span>
+            <span class="text-xs" style="color: var(--st-fg-2);">表格 · PPT</span>
+          </div>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const OFFICE_SLIDES = [
+      {
+        title: '图表 · SVG',
+        html: `<div class="w-full h-full flex items-end justify-around gap-1.5 px-2 pb-1">
+          <div class="w-3 rounded-t" style="height:42%;background:#818cf8;"></div>
+          <div class="w-3 rounded-t" style="height:68%;background:#6366f1;"></div>
+          <div class="w-3 rounded-t" style="height:54%;background:#818cf8;"></div>
+          <div class="w-3 rounded-t" style="height:90%;background:linear-gradient(180deg,#6366f1,#a855f7);"></div>
+        </div>`
+      },
+      {
+        title: '表格 · XLSX',
+        html: `<div class="w-full h-full grid grid-cols-4 gap-0.5 p-0.5 rounded" style="background:var(--st-edge);">
+          ${Array.from({ length: 12 }, (_, i) => `<div style="background:${i < 4 || i % 4 === 0 ? 'rgba(8,145,178,0.22)' : 'var(--st-scene)'};"></div>`).join('')}
+        </div>`
+      },
+      {
+        title: '幻灯片 · PPTX',
+        html: `<div class="w-full h-full flex gap-1.5">
+          <div class="w-1/4 flex flex-col gap-1"><div class="flex-1 rounded-sm" style="background:rgba(139,92,246,0.35);"></div><div class="flex-1 rounded-sm" style="background:var(--st-soft);"></div></div>
+          <div class="flex-1 rounded border p-1.5 flex flex-col justify-between" style="border-color:var(--st-edge);">
+            <div class="mini-line w-3/4" style="background:#8b5cf6;"></div>
+            <div class="h-5 rounded-sm" style="background:linear-gradient(135deg,rgba(139,92,246,0.25),rgba(99,102,241,0.45));"></div>
+          </div>
+        </div>`
+      },
+      {
+        title: '流程图 · SVG',
+        html: `<div class="w-full h-full flex items-center justify-center gap-1.5">
+          <div class="w-4 h-3 rounded-full" style="background:rgba(99,102,241,0.3);border:1.5px solid #6366f1;"></div>
+          <div class="w-2 h-0.5" style="background:#6366f1;"></div>
+          <div class="w-3.5 h-3.5 rotate-45 rounded-sm" style="background:rgba(99,102,241,0.25);border:1.5px solid #6366f1;"></div>
+          <div class="w-2 h-0.5" style="background:#6366f1;"></div>
+          <div class="w-4 h-4 rounded" style="background:rgba(16,185,129,0.25);border:1.5px solid #10b981;"></div>
+        </div>`
+      }
+    ];
+
+    const stage = document.getElementById('stage');
+    function bindSeg(id, onPick) {
+      const el = document.getElementById(id);
+      el.querySelectorAll('.seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          el.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('on'));
+          btn.classList.add('on');
+          onPick(btn.dataset.v);
+        });
+      });
+    }
+    bindSeg('surfaceSeg', (v) => stage.setAttribute('data-surface', v));
+    bindSeg('themeSeg', (v) => stage.setAttribute('data-stage', v));
+
+    let slideIdx = 0;
+    const officeTitle = document.getElementById('officeSlideTitle');
+    const officeBody = document.getElementById('officeSlideBody');
+    const officeDots = document.querySelectorAll('#officeDots .office-dot');
+    function renderSlide(idx) {
+      const s = OFFICE_SLIDES[idx];
+      officeTitle.textContent = s.title;
+      officeBody.innerHTML = s.html;
+      officeDots.forEach((d, i) => d.classList.toggle('on', i === idx));
+    }
+    renderSlide(0);
+    setInterval(() => {
+      slideIdx = (slideIdx + 1) % OFFICE_SLIDES.length;
+      renderSlide(slideIdx);
+    }, 1800);
+  </script>
+</body>
+</html>

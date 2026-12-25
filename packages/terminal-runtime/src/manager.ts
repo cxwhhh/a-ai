@@ -6,7 +6,7 @@ import { checkCommand, runInSandbox, type ExecOptions, type RunResult } from "..
 import { networkPolicy, onNetworkChange } from "../../sandbox/src/sandbox-network";
 import { audit } from "../../telemetry/src/audit";
 import type { ToolContext, ToolResult } from "../../tool-runtime/src/types";
-import { TerminalOutput, diagnose, type Page } from "./output";
+import { TerminalOutput, diagnose, recoveryHint, type Page } from "./output";
 import { classify } from "./policy";
 import { quote } from "./directory";
 
@@ -44,15 +44,26 @@ function snapshot(t: Terminal) {
   const r = t.result;
   const status = !r ? "running" : t.controller.signal.aborted ? "cancelled" : r.timedOut ? "timeout" : r.code === 0 ? "completed" : "failed";
   const evidence = status === "failed" ? t.output.evidence() : undefined;
+  const kind = t.error ? "sandbox_error" : r && status !== "cancelled"
+    ? diagnose(t.log.command, r.code, r.timedOut, (evidence ?? "") + t.output.text(), networkPolicy().enabled) : undefined;
   return { terminal_id: t.id, status, error_excerpt: evidence, tty: t.tty, ranIn: t.log.cwd, exitCode: r?.code ?? null,
     input_ready: inputReady(t), timedOut: !!r?.timedOut, signal: r?.signal, duration_ms: t.duration ?? Date.now() - t.started,
-    ...t.stored, error: t.error, error_kind: t.error ? "sandbox_error" : r && status !== "cancelled"
-      ? diagnose(t.log.command, r.code, r.timedOut, (evidence ?? "") + t.output.text(), networkPolicy().enabled) : undefined };
+    ...t.stored, error: t.error, error_kind: kind, note: recoveryHint(kind) };
 }
 
 /** 等待预算只决定何时给 Agent 返回快照，不能改变进程超时或重新启动命令。 */
 async function report(t: Terminal, wait: number, options?: Page): Promise<ToolResult> {
-  if (!t.result && wait > 0) {
+  // 带搜索词的长轮询只等待匹配、退出或本次预算用完。限制扫描频率并保留跨输出片段的匹配。
+  if (options?.search && wait > 0 && !t.result) {
+    const until = Date.now() + Math.min(wait, 10_000);
+    let cursor = options.cursor ?? 0;
+    while (!t.result && Date.now() < until) {
+      const current = t.output.page({ ...options, cursor });
+      if (current.found || current.log_dropped_chars) break;
+      cursor = Math.max(cursor, current.next_cursor - options.search.length + 1);
+      await new Promise(resolve => setTimeout(resolve, Math.min(100, until - Date.now())));
+    }
+  } else if (!t.result && wait > 0) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([t.done, new Promise(resolve => { timer = setTimeout(resolve, Math.min(wait, 10_000)); })]);
@@ -171,15 +182,24 @@ export async function write(ctx: ToolContext, id: string, chars: string, wait = 
 
 export async function stop(ctx: ToolContext, id: string) {
   const term = lookup(ctx, id);
-  await stopProcess(term);
+  await stopProcess(term, "工具");
   // 停止请求可能晚于自然退出。保留真实终态和退出码，供验证器区分失败与取消。
   const state = snapshot(term);
   return { content: JSON.stringify({ ...state, stopped: true, final_status: state.status }) };
 }
 
-async function stopProcess(term: Terminal) {
-  if (!term.result) term.controller.abort();
+async function stopProcess(term: Terminal, source: string) {
+  if (!term.result && !term.controller.signal.aborted) {
+    audit({ ...term.log, tool: "stop_terminal", command: `${source}请求停止终端 ${term.id}`, decision: "allowed" });
+    term.controller.abort();
+  }
   await term.done;
+}
+
+/** 工具栏不需要命令正文和输入内容，列表只返回属于本会话的活动进程摘要。 */
+export function activeTerminals(userId: string, sessionId: string) {
+  return [...active.values()].filter(t => t.log.userId === userId && t.log.sessionId === sessionId)
+    .map(t => ({ id: t.id, cwd: t.log.cwd, tty: t.tty, started: t.started, stopping: t.controller.signal.aborted }));
 }
 
 /** HTTP 只能操作属于自己对话的指定终端。已退出的记录由授权日志查询负责。 */
@@ -188,6 +208,6 @@ export function userTerminal(userId: string, sessionId: string, id: string) {
   if (!t || t.log.userId !== userId || t.log.sessionId !== sessionId) return;
   return {
     page: (options: Page) => ({ ...t.output.page(options), final_status: "running" }),
-    stop: () => stopProcess(t),
+    stop: () => stopProcess(t, "用户"),
   };
 }

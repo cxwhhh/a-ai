@@ -28,6 +28,8 @@ export class ScheduledRun {
   get done() { return this.closed; }
 
   emit(event: AgentEvent) {
+    // 运行已结束则忽略迟到事件，避免 finish() 之后仍递增游标或追加幽灵帧。
+    if (this.closed) return;
     const id = ++this.sequence;
     const data = encoder.encode(`data: ${JSON.stringify(event)}\nid: ${id}\n\n`);
     this.frames.push({ id, data });
@@ -46,7 +48,8 @@ export class ScheduledRun {
   }
 
   subscribe(after: number): Response {
-    if (after > this.sequence || (this.frames[0] && after < this.frames[0].id - 1)) {
+    // NaN / 负数 / 小数都不是合法游标：否则 NaN 比较恒为 false 会返回 200 并静默丢弃所有历史帧。
+    if (!Number.isInteger(after) || after < 0 || after > this.sequence || (this.frames[0] && after < this.frames[0].id - 1)) {
       return Response.json({ error: "事件游标超出可回放范围，请重新读取会话" }, { status: 409 });
     }
     let listener: ReadableStreamDefaultController<Uint8Array>;

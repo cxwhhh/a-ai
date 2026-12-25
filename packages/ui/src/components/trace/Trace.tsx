@@ -261,6 +261,8 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
     ),
   },
   get_environment: { done: "已检查执行环境", run: "检查执行环境", label: "检查执行环境", target: ({ r }) => str(r?.os) },
+  inspect_project: { done: "已检查项目清单", run: "检查项目清单", label: "项目清单", target: () => "" },
+  list_terminal_logs: { done: "已查询历史日志", run: "查询历史日志", label: "历史日志", target: () => "" },
   list_terminals: { done: "已查看后台终端", run: "查看后台终端", label: "查看终端", target: () => "" },
   read_terminal: { done: "已读取终端", run: "读取终端", label: "读取终端", target: ({ a }) => str(a.terminal_id ?? a.log_id).slice(0, 8) },
   write_stdin: { done: "已发送输入", run: "发送终端输入", label: "终端输入", target: ({ a }) => str(a.terminal_id).slice(0, 8) },

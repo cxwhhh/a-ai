@@ -33,7 +33,7 @@ export function parseToolArgs(raw: string | undefined): {
   const unfenced = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   // 取第一个括号配平的 {...}：解决“参数重复两遍”和“后面跟了多余文字”
   const first = firstObject(unfenced);
-  for (const candidate of [unfenced, first, first?.replace(/,\s*([}\]])/g, "$1")]) {
+  for (const candidate of [unfenced, first, first ? stripTrailingCommas(first) : null]) {
     const v = candidate ? tryObject(candidate) : null;
     if (v) return {
       ok: true,
@@ -58,6 +58,36 @@ function tryObject(s: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/** 只移除 JSON 结构层（字符串字面量之外）紧邻 } 或 ] 的尾逗号，避免误删文件代码内容中的逗号。 */
+function stripTrailingCommas(s: string): string {
+  let out = "";
+  let inStr = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      out += c;
+      if (c === "\\" && i + 1 < s.length) {
+        out += s[++i];
+      } else if (c === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inStr = true;
+      out += c;
+      continue;
+    }
+    if (c === ",") {
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j])) j++;
+      if (s[j] === "}" || s[j] === "]") continue;
+    }
+    out += c;
+  }
+  return out;
 }
 
 /** 从头扫描，返回第一个括号配平的 {...}（会跳过字符串里的括号和转义） */

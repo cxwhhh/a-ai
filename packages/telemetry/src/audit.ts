@@ -1,12 +1,12 @@
 import { db } from "../../storage/src/db";
 
 /**
- * 审计日志：run_command / run_python 每执行（或被拦下）一次就记一行，存在 SQLite 的 audit_log 表。
+ * 审计日志：审批、命令执行和终端操作分别记账，存在 SQLite 的 audit_log 表。
  * 和对话记录分开存：删了对话，审计记录还在，事后能查“agent 在这台机器上到底执行过什么”。
  *
  * decision：
- *   allowed  执行了（只读命令自动放行，或用户点了允许）
- *   denied   用户在确认卡片上拒绝了
+ *   allowed  审批放行或记录调用，执行成败另看状态、退出码和原因
+ *   denied   审批未通过，包括拒绝、过期或取消
  *   blocked  被规则拦下（危险命令、访问授权范围外的路径、读密钥）
  */
 export type AuditDecision = "allowed" | "denied" | "blocked";
@@ -28,6 +28,15 @@ export interface AuditEntry {
   createdAt: number;
 }
 
+/** 审计摘要只遮盖常见凭据格式。历史行读出时也处理，不改写原数据库和对话原文。 */
+export function maskAudit(value: string) {
+  return value
+    .replace(/(https?:\/\/)[^/\s@]+@/gi, "$1***@")
+    .replace(/(\b(?:authorization|proxy-authorization|cookie|set-cookie)\s*:\s*)[^\r\n]*/gi, "$1***")
+    .replace(/(\b(?:bearer|basic)\s+)[^\s'"]+/gi, "$1***")
+    .replace(/((?:\b[\w-]{0,80}(?:password|passwd|token|secret|api[_-]?key))["']?(?:\s*[=:]\s*|\s+))(?:"[^"]*"|'[^']*'|[^\s&;]+)/gi, "$1***");
+}
+
 export function audit(e: Omit<AuditEntry, "id" | "createdAt" | "reason" | "exitCode" | "timedOut" | "durationMs" | "outputChars"> & Partial<AuditEntry>) {
   try {
     db()
@@ -39,11 +48,11 @@ export function audit(e: Omit<AuditEntry, "id" | "createdAt" | "reason" | "exitC
         e.userId,
         e.sessionId,
         e.tool,
-        e.command.slice(0, 4000),
-        e.cwd,
+        maskAudit(e.command.slice(0, 4000)),
+        maskAudit(e.cwd),
         e.sandbox,
         e.decision,
-        e.reason ?? "",
+        maskAudit((e.reason ?? "").slice(0, 1000)),
         e.exitCode ?? null,
         e.timedOut ? 1 : 0,
         e.durationMs ?? 0,
@@ -66,11 +75,11 @@ export function listAudit(userId: string, limit = 200): AuditEntry[] {
     userId: String(r.user_id),
     sessionId: String(r.session_id ?? ""),
     tool: String(r.tool),
-    command: String(r.command),
-    cwd: String(r.cwd ?? ""),
+    command: maskAudit(String(r.command)),
+    cwd: maskAudit(String(r.cwd ?? "")),
     sandbox: String(r.sandbox ?? ""),
     decision: r.decision as AuditDecision,
-    reason: String(r.reason ?? ""),
+    reason: maskAudit(String(r.reason ?? "")),
     exitCode: r.exit_code === null ? null : Number(r.exit_code),
     timedOut: !!r.timed_out,
     durationMs: Number(r.duration_ms ?? 0),
