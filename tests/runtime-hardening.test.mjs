@@ -197,3 +197,59 @@ test("renameSession 保留 history_revision 与 archivedAt", async () => {
   assert.equal(renamed.revision, 1);
   assert.equal(renamed.archivedAt, archivedAt);
 });
+
+test("normalizeSettings 与 resolveSubagentModel 校验角色模型路由并安全回退已删连接", () => {
+  const { normalizeSettings, resolveSubagentModel } = load("packages/protocol/src/lib/settings.ts");
+  const s = normalizeSettings({
+    connections: [{ id: "c1", name: "测试", preset: "custom", baseUrl: "https://example.com/v1", apiKey: "k", models: [{ id: "lite", contextWindow: 64_000 }] }],
+    subagentModels: { research: "c1/lite", maintenance: "mock", invalidRole: "c1/lite", implementation: "deleted/model" },
+  });
+  assert.deepEqual(s.subagentModels, { research: "c1/lite", maintenance: "mock", implementation: "deleted/model" });
+  assert.deepEqual(resolveSubagentModel(s, "research"), { model: "c1/lite", contextWindow: 64_000 });
+  assert.equal(resolveSubagentModel(s, "maintenance")?.model, "mock");
+  assert.equal(resolveSubagentModel(s, "implementation"), undefined);
+  assert.equal(resolveSubagentModel(s, "analysis"), undefined);
+});
+
+test("工具 JSON 只修复串内裸控制字符和结构尾逗号，错误窗口回映原文", () => {
+  const { normalizeArgs } = load("packages/agent-loop/src/args.ts");
+  const raw = '{"task":"首行\r\n\t\\"引号\\"\\n末行,}",\n"paths":["a",],}';
+  const wrapped = "\x60\x60\x60json\n" + raw + raw + "\n\x60\x60\x60";
+  const args = { task: '首行\r\n\t"引号"\n末行,}', paths: ["a"] };
+  assert.deepEqual(parseToolArgs(wrapped), { ok: true, args });
+  assert.deepEqual(JSON.parse(normalizeArgs(wrapped)), args);
+  const bad = '  {"task":"首行\n' + "长".repeat(400) + '","missing":@oops}';
+  const parsed = parseToolArgs(bad);
+  assert.equal(parsed.ok, false);
+  assert.ok(parsed.error.includes("偏移 " + bad.indexOf("@")), parsed.error);
+  assert.match(parsed.error, /⟦此处⟧@oops/);
+  assert.ok(!parsed.error.includes("首行"));
+  for (const broken of ['{"task":"未闭合\n}', '{"task":"非法\\q"}']) {
+    assert.equal(parseToolArgs(broken).ok, false);
+    assert.equal(normalizeArgs(broken), broken);
+  }
+});
+
+test("Responses 原始项、显式覆盖、追加项和跨模型重建均隔离损坏的历史参数", () => {
+  const { normalizeArgs } = load("packages/agent-loop/src/args.ts");
+  const invalid = '{"task":"未闭合';
+  const source = "test/source";
+  const rawCall = { type: "function_call", name: "delegate_tasks", call_id: "keep", arguments: invalid };
+  const message = { role: "assistant", content: "", raw: { provider: "openai-responses", source,
+    items: [rawCall, { ...rawCall, call_id: "orphan" }] } };
+  const old = toResponsesInput(message, source, new Set(["keep"]));
+  assert.deepEqual(old, [{ ...rawCall, arguments: "{}" }]);
+  const current = { ...message, toolCalls: [
+    { id: "keep", name: rawCall.name, arguments: normalizeArgs(invalid) },
+    { id: "added", name: "read_file", arguments: "}{ " },
+  ] };
+  for (const key of [source, "other"]) {
+    assert.deepEqual(toResponsesInput(current, key).map((c) => [c.call_id, c.arguments]), [["keep", "{}"], ["added", "{}"]]);
+  }
+  assert.equal(parseToolArgs(current.toolCalls[0].arguments).ok, false);
+  assert.equal(current.toolCalls[0].arguments, invalid);
+  assert.equal(rawCall.arguments, invalid);
+  rawCall.arguments = '{"path":"不可恢复的旧内容"}';
+  assert.equal(toResponsesInput(current, source)[0].arguments, "{}");
+  assert.deepEqual(toResponsesInput({ ...message, toolCalls: [] }, source), []);
+});

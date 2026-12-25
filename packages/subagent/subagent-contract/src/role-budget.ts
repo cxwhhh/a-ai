@@ -3,7 +3,8 @@ import type { Usage } from "../../../llm/src/types";
 const FILE_TOOLS = ["read_file", "read_document", "grep", "glob", "list_files"];
 export const WRITE_TOOLS = new Set(["write_file", "edit_file", "write_document"]);
 export const EXECUTION_TOOLS = new Set([...WRITE_TOOLS, "run_python", "run_command"]);
-export const DEFAULT_IDLE_TIMEOUT_MS = 30_000;
+export const DEFAULT_FIRST_TOKEN_TIMEOUT_MS = 90_000;
+export const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
 export const MIN_TASK_TIMEOUT_MS = 10 * 60_000;
 export const MAX_TASK_TIMEOUT_MS = 30 * 60_000;
 export const DEFAULT_TASK_TOKENS = 48_000;
@@ -44,6 +45,7 @@ export interface BudgetLimits {
   steps: number;
   tokens: number;
   timeoutMs: number;
+  firstTokenTimeoutMs: number;
   idleTimeoutMs: number;
   toolCalls: number;
 }
@@ -60,6 +62,7 @@ export function budgetLimits(role: SubagentRole, input: Partial<BudgetLimits>, c
     tokens: input.tokens === undefined ? defaultTokens : Math.min(input.tokens, MAX_TASK_TOKENS),
     timeoutMs: Math.max(MIN_TASK_TIMEOUT_MS, Math.min(input.timeoutMs ?? MIN_TASK_TIMEOUT_MS, MAX_TASK_TIMEOUT_MS)),
     toolCalls: Math.min(input.toolCalls ?? definition.toolCalls, definition.maxToolCalls),
+    firstTokenTimeoutMs: input.firstTokenTimeoutMs ?? DEFAULT_FIRST_TOKEN_TIMEOUT_MS,
     idleTimeoutMs: input.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
   };
 }

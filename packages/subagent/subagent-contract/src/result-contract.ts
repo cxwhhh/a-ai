@@ -83,10 +83,16 @@ export function savedToolExcerpts(messages: readonly StoredMessage[] = []) {
   return excerpts;
 }
 
+/** 仅识别整项否定词。“暂无证据”“待下游补充”仍然表示有待核对的内容。 */
+function emptyFinding(value: string) {
+  return /^(?:无|暂无|none|n\/a)[。.!！]?$/i.test(value.normalize("NFKC").trim());
+}
+
 /** 复核只读取分工自己标记的口径歧义和实际存在的证据节选。 */
-export function readReviewConcern(text: string, excerpts: ReadonlyMap<string, string>) {
+export function readReviewConcern(text: string, excerpts: ReadonlyMap<string, string>, verified = false) {
   const review = readResultBody(text)?.review;
   if (!review || typeof review !== "object" || !("reason" in review) || typeof review.reason !== "string" || !review.reason.trim()) return;
+  if (verified && emptyFinding(review.reason)) return;
   const ids: unknown[] = "evidenceIds" in review && Array.isArray(review.evidenceIds) ? review.evidenceIds : [];
   const cited = [...new Set(ids)].flatMap((id) => {
     const excerpt = typeof id === "string" ? excerpts.get(id) : undefined;
@@ -119,19 +125,15 @@ export function assessResult(text: string, criteria: string[], evidence: Evidenc
   });
   const facts: VerifiedFact[] = [];
   // 复杂分工仅转交受控事实。自由文本可能同时携带越界主张，尤其是模型未遵守输出格式时。
-  const unresolved = !factKeys.length && Array.isArray(body?.unresolved)
-    ? body.unresolved.filter((item): item is string => typeof item === "string" && !!item.trim()).slice(0, 8).map((item) => item.slice(0, 500))
-    : [];
+  const unresolved: string[] = [];
   const claims = Array.isArray(body?.facts) ? body.facts : [];
-  if (factKeys.length && Array.isArray(body?.unresolved) && body.unresolved.some((value) => typeof value === "string" && value.trim())) {
-    unresolved.push("子 Agent 报告仍有未完成事项，请回读证据和验收项");
-  }
   function claimKey(claim: unknown) {
     return claim && typeof claim === "object" && "key" in claim && typeof claim.key === "string" ? normalizeFactKey(claim.key) : "";
   }
   if (factKeys.length && claims.some((claim) => !factKeys.includes(claimKey(claim)))) {
     unresolved.push("子 Agent 返回了分工范围以外的事实，已过滤");
   }
+  const factKeySet = new Set(factKeys);
   for (const key of factKeys) {
     const results = claims.filter((claim) => claimKey(claim) === key);
     // 只填补本轮省略的已核验事实。模型给出新值或新引文时，仍按本轮的证据规则验收。
@@ -145,7 +147,14 @@ export function assessResult(text: string, criteria: string[], evidence: Evidenc
       continue;
     }
     const value = values.values().next().value;
-    const allowed = new Set(evidence.filter((item) => item.kind !== "tool" || item.factKey === key).map(({ id }) => id));
+    // 同一子任务读取的受控工具证据（其 factKey 属于本任务负责的 factKeys）
+    // 可同时支撑同一原文中的多条本任务事实，避免单文件多指标被迫重复读取而误判为 partial；
+    // 仍须逐条通过引文原文包含性与数值口径校验，跨任务隔离继续由外层 factKeys 归属边界保证。
+    const allowed = new Set(
+      evidence
+        .filter((item) => item.kind !== "tool" || (typeof item.factKey === "string" && factKeySet.has(item.factKey)))
+        .map(({ id }) => id),
+    );
     const proof = results.flatMap<{ quote: string; ids: string[] }>((claim) => {
       const quote = typeof claim.quote === "string" ? claim.quote.trim() : "";
       if (!quote || quote.length > 600 || !value || !matchesMeasurement(value, quote, key)) return [];
@@ -168,6 +177,14 @@ export function assessResult(text: string, criteria: string[], evidence: Evidenc
       check.evidenceIds = check.evidenceIds.filter((id) => verified.has(id));
       check.met &&= check.evidenceIds.length > 0;
     }
+  }
+  // 验收项的证据交集在上面才确定，不能只按模型自报的 met 或事实条数放行。
+  const verified = facts.length === factKeys.length && acceptance.every((item) => item.met) && !unresolved.length;
+  if (Array.isArray(body?.unresolved)) {
+    const pending = body.unresolved.filter((item): item is string =>
+      typeof item === "string" && !!item.trim() && !(verified && emptyFinding(item)));
+    if (factKeys.length && pending.length) unresolved.push("子 Agent 报告仍有未完成事项，请回读证据和验收项");
+    if (!factKeys.length) unresolved.push(...pending.slice(0, 8).map((item) => item.slice(0, 500)));
   }
   return { summary, acceptance, unresolved, facts };
 }

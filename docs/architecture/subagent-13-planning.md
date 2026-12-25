@@ -1,6 +1,8 @@
 # 13 · 从用户目标到任务图
 
-> 目标设计，尚未实现。基线 `b7a2098`，2026-12-24（日本）。[核心架构](subagent-11-core.md) · [状态机](subagent-12-state.md) · [契约与验收](../reference/subagent-design.md)
+> P0 目标设计。基线 `b7a2098`，2026-12-24（日本）。[核心架构](subagent-11-core.md) · [状态机](subagent-12-state.md) · [契约与验收](../reference/subagent-design.md)
+
+2026-12-25 · `7b764b5` 加本地修改。实际 PlanCompiler 解析现有 assignments、dependsOn、dependsOnIds、startWhen、fallbackKey 和写入声明，保留原协议上限与校验。工作流引擎在登记时检查具体授权和预算。下文六节点示例供规划讨论。任意输入分组、自动从自然语言生成任务图和跨批统一版本补丁没有作为新工具字段接入。first_success 和 quorum 仍是父轮等待方式。
 
 **先从最终验收倒推需要的输出，再根据缺少的输入连边，最后分配执行能力。** 任务数、同时能运行的任务数和当前在线 Agent 数是三个不同的量。一个目标可以有六项交付，只开两个模型槽，某些时刻一个槽都不占。
 

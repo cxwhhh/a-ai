@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage, ToolCall, Usage } from "../../../llm/src/types";
-import { requireModelEnd } from "../../../llm/src/stream";
+import { ModelStreamInterrupted, requireModelEnd } from "../../../llm/src/stream";
 import { logUsage } from "../../../application/usage/src/usage";
 import type { SubagentTraceKind, TraceToolResult } from "../../../conversation-trace/src/types";
 import { normalizeArgs, parseToolArgs } from "../../../agent-loop/src/args";
@@ -14,6 +14,7 @@ import { compactChildHistory, reviewCandidate } from "./child-maintenance";
 import { buildInitialMessages } from "./child-prompt";
 import { boundedContext, EXCERPT_CHARS, READ_EVIDENCE_SPEC, readEvidence, type selectContext } from "../../subagent-guardrails/src/context-boundary";
 import { beforeRepeatedTail, StreamRepetition, ToolRepetition } from "../../subagent-guardrails/src/loop-guard";
+import { beginRetryBackoff, beginVerification, inspectWorkflowTask, park, replaceStage, resumeAfterBackoff, type Lease } from "../../subagent-recovery/src/workflow-store";
 import { checkpointTask, getInterruptedWrites, isFileRevision, settleTask } from "../../subagent-recovery/src/ownership-claim";
 import type { FileWriteVerification, TaskFileWrite, TaskRecord } from "../../subagent-recovery/src/ownership-claim";
 import { emptyProgress, stopReason, waitForCleanup, type Blocker, type ProgressKind, type TaskWatchdog, type TerminalTaskStatus } from "../../subagent-contract/src/progress-blockers";
@@ -25,6 +26,7 @@ import { normalizeFactKey, SIGNAL_SPEC } from "../../subagent-contract/src/task-
 
 export interface RunSubagentTaskInput {
   record: TaskRecord;
+  lease?: Lease;
   ctx: ResearchContext;
   scope: CapabilityScope;
   inherited: ReturnType<typeof selectContext>;
@@ -39,6 +41,21 @@ export interface RunSubagentTaskInput {
   verifiedWrites?: readonly FileWriteVerification[];
   /** 阶段输入被替换时沿用已扣减的预算和统计，禁止通过重算重置资源。 */
   recompute?: { progress: TaskRecord["progress"]; budget: TokenBudget };
+}
+
+const STREAM_CHECKPOINT_INTERVAL_MS = 2_500;
+const RETRYABLE_HTTP_STATUSES = new Set([429, 500, 502, 503, 504]);
+const RETRYABLE_ERROR_CODES = new Set(["ECONNRESET", "ETIMEDOUT", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_BODY_TIMEOUT"]);
+
+/** 仅对明确的瞬时传输/限流故障退避重试；参数错误、鉴权失败或普通业务异常直接上报。 */
+function isRetryableModelError(error: unknown): boolean {
+  if (error instanceof ModelStreamInterrupted || (error instanceof Error && error.name === "FirstTokenTimeoutError")) return true;
+  if (!error || typeof error !== "object") return false;
+  const record = error as { status?: unknown; statusCode?: unknown; code?: unknown; cause?: { code?: unknown } };
+  const status = typeof record.status === "number" ? record.status : record.statusCode;
+  if (typeof status === "number" && RETRYABLE_HTTP_STATUSES.has(status)) return true;
+  const code = record.code ?? record.cause?.code;
+  return typeof code === "string" && RETRYABLE_ERROR_CODES.has(code);
 }
 
 /**
@@ -99,9 +116,20 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   const allowedTools = [...scopedToolSpecs(scope.specs, facts)];
   if (ctx.collaboration) allowedTools.push(SIGNAL_SPEC);
   const output = (text: string) => ctx.onOutput?.(text + "\n");
+  // 只登记真正的等待边界。令牌绑定本次尝试，唤醒不会创建第二个执行者。
+  // 同一轮多个只读协作调用可同时等待，最后一个回调才结束本次等待。
+  let activeLease = input.lease;
+  let parked = 0;
+  let wake: (() => void) | undefined;
+  const suspend = (kind: "approval" | "message" | "final_input") => {
+    if (!parked) wake = park(ctx, id, activeLease, kind);
+    parked++;
+    const resume = watchdog.pause();
+    return () => { try { if (!--parked && !signal.aborted) wake?.(); } finally { resume(); } };
+  };
   const confirm = async (call: ToolCall, request: ApprovalRequest) => {
     const approvalPolicy = scope.find(call.name)?.meta?.approvalPolicy;
-    const resume = watchdog.pause();
+    const resume = suspend("approval");
     try {
       if (ctx.confirm) {
         // 优先使用父轮审批通道通过 onPending 回调传入的真实 ApprovalNotice（含真实 UUID approvalId），
@@ -181,13 +209,13 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     // 已交给模型但尚未得到回复的用户补充，在创建新尝试时重新领取。
     const unansweredMessages = chat.messages.slice(historyLength).filter(({ role }) => role === "user").slice(answeredGuidance);
     if (!checkpointTask(ctx, id, { progress, evidence, messages: chat.messages, pendingMessages: chat.pending,
-      unansweredMessages, candidate: ctx.validateStage ? undefined : candidate, references, carried, ...writes() })) {
+      unansweredMessages, candidate: ctx.validateStage ? undefined : candidate, references, carried, ...writes() }, activeLease)) {
       throw new Error("子任务所属会话已关闭");
     }
     lastCheckpoint = Date.now();
   };
   chat.save = checkpoint;
-  const advance = (kind: ProgressKind) => {
+  const advance = (kind: ProgressKind, skipCheckpoint = false) => {
     if (signal.aborted) return;
     watchdog.progress();
     const now = Date.now();
@@ -195,8 +223,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     progress.lastProgressAt = now;
     progress.lastProgressKind = kind;
     if (kind === "text") progress.lastOutputAt = now;
-    // 首次进展即时可查，后续流片段合并存储。模型和工具边界继续保留完整快照。
-    if (first || now - lastCheckpoint >= 1_000) checkpoint();
+    // 首次进展即时可查，后续流片段按 2.5s 节流合并；调用方若紧接写入完整快照则跳过重复落盘。
+    if (!skipCheckpoint && (first || now - lastCheckpoint >= STREAM_CHECKPOINT_INTERVAL_MS)) checkpoint();
   };
   const { messages, referenceIndex, prefixCount } = buildInitialMessages({
     record, rolePrompt: ctx.collaboration ? rolePrompt + "\n可用 agent_signal 与 parent 联系，按需 receive 领取协作消息。分支和频道 " +
@@ -218,76 +246,124 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
 
   // 写入检查点记录意图；只有本轮已落盘或从上轮核验过的文件才算已有交付。
   const hasPartialResult = () => Boolean(evidence.length || summary || writtenPaths.size);
+  const workflowExpired = () => {
+    const deadline = activeLease ? inspectWorkflowTask(ctx, id)?.task.deadline : undefined;
+    return deadline !== undefined && Date.now() >= deadline;
+  };
   try {
     status = await runSteps();
-  } catch {
+  } catch (error) {
     if (signal.aborted) ({ status, blocker } = stopReason(signal, hasPartialResult()));
-    else {
+    else if (workflowExpired()) {
+      status = "timed-out";
+      blocker = { code: "timeout", detail: "子任务达到截止时间" };
+    } else if (error instanceof Error && error.name === "FirstTokenTimeoutError") {
+      status = "timed-out";
+      blocker = { code: "timeout", detail: error.message };
+    } else {
       status = hasPartialResult() ? "partial" : "failed";
       blocker = { code: "model", detail: "子任务执行中断，请查看对应轨迹或重试" };
     }
   }
 
-  let assessed = assess(summary);
-  if (firstCandidate !== undefined) {
-    const original = assess(firstCandidate);
-    // 只有补到新事实才合并省略项。否则空白或无效回答可能靠继承全部旧值消掉原有缺口。
-    const addsFact = assessed.facts.some(({ key }) => !original.facts.some((fact) => fact.key === key));
-    if (status === "completed" && !reviewed && addsFact) {
-      assessed = assessResult(summary, criteria, evidence, facts, excerpts, original);
-    } else if (status !== "completed" || original.facts.some(({ key }) => !assessed.facts.some((fact) => fact.key === key)) ||
-      original.acceptance.some(({ met }, index) => met && !assessed.acceptance[index].met)) {
-      assessed = original;
-      if (status === "completed") {
-        status = "partial";
-        blocker = { code: "acceptance", detail: "补证结果未保留原有的已验收内容" };
+  let assessed = assessResult("", criteria, [], facts);
+  let recomputeTarget: { lease?: Lease; inherited: ReturnType<typeof selectContext>; verifyFile?: (signal: AbortSignal) => Promise<boolean> } | undefined;
+  try {
+    if (status === "completed" && !signal.aborted) {
+      if (workflowExpired()) {
+        status = "timed-out";
+        blocker = { code: "timeout", detail: "子任务达到截止时间" };
+      } else beginVerification(ctx, id, activeLease);
+    }
+    assessed = assess(summary);
+    if (firstCandidate !== undefined) {
+      const original = assess(firstCandidate);
+      // 只有补到新事实才合并省略项。否则空白或无效回答可能靠继承全部旧值消掉原有缺口。
+      const addsFact = assessed.facts.some(({ key }) => !original.facts.some((fact) => fact.key === key));
+      if (status === "completed" && !reviewed && addsFact) {
+        assessed = assessResult(summary, criteria, evidence, facts, excerpts, original);
+      } else if (status !== "completed" || original.facts.some(({ key }) => !assessed.facts.some((fact) => fact.key === key)) ||
+        original.acceptance.some(({ met }, index) => met && !assessed.acceptance[index].met)) {
+        assessed = original;
+        if (status === "completed") {
+          status = "partial";
+          blocker = { code: "acceptance", detail: "补证结果未保留原有的已验收内容" };
+        }
       }
     }
-  }
-  if (status === "completed" && (assessed.acceptance.some((check) => !check.met) || assessed.unresolved.length)) {
-    status = "partial";
-    blocker = { code: "acceptance", detail: "仍有验收项缺少可核对的证据，或模型报告了未完成项" };
-  } else if (status === "completed" && !criteria.length && anyToolFailed) {
-    status = "partial";
-    blocker = { code: "tool", detail: "至少一次工具执行失败，调研结果可能不完整" };
-  }
-  // 模型可能在提醒后又漏填验收项。两种缺口同时保留，优先让调用方看到需要复测。
-  if (isImplementation && needsVerification() && (status === "completed" || status === "partial")) {
-    status = "partial";
-    progress.blockers.push({
-      code: "acceptance",
-      detail: executionFailed ? "最近一次执行未通过，仍需修复或重新验证"
-        : inheritedPending && !verification.length ? (hasRunner
-          ? "恢复后尚未运行可用的测试或验证工具，请复测当前版本"
-          : "恢复前的验证尚未通过，当前没有可用的验证工具")
-        : needsFirstCheck() ? "已修改文件但尚未运行可用的测试或验证工具"
-        : "测试之后还有文件改动，仍需重新验证",
-    });
-  }
-  // 阶段任务可以提前计算，但不能提前交付旧版本的推导结果。此处已离开模型流，不占模型额度。
-  if (ctx.validateStage) {
-    const resume = watchdog.pause();
-    let valid: Awaited<ReturnType<NonNullable<ResearchContext["validateStage"]>>> = false;
-    try { valid = !signal.aborted && await ctx.validateStage(signal); }
-    catch { /* 上游未保存终态或文件已不可读时保守作废 */ }
-    finally { resume(); }
-    if (signal.aborted) ({ status, blocker } = stopReason(signal, false));
-    else if (typeof valid === "object" && !input.recompute && progress.steps < limits.steps && !budget.exhausted()) {
-      // 丢弃旧输入产生的模型与工具消息。用户在计算期间的补充按原顺序重投，绝不交叉复用证据。
-      const guidance = chat.messages.splice(historyLength).filter((m) => m.role === "user");
-      chat.pending.unshift(...guidance);
-      watchdog.progress();
-      return runSubagentTask({ ...input, ctx: { ...ctx, validateStage: valid.verifyFile },
-        inherited: valid.inherited, recompute: { progress, budget } });
-    } else if (valid !== true) {
-      status = "blocked";
-      blocker = { code: "dependency", detail: "阶段输入已失效或上游未验收，请按最终版本重新规划" };
+    if (status === "completed" && (assessed.acceptance.some((check) => !check.met) || assessed.unresolved.length)) {
+      status = "partial";
+      blocker = { code: "acceptance", detail: "仍有验收项缺少可核对的证据，或模型报告了未完成项" };
+    } else if (status === "completed" && !criteria.length && anyToolFailed) {
+      status = "partial";
+      blocker = { code: "tool", detail: "至少一次工具执行失败，调研结果可能不完整" };
     }
-    if ((valid !== true || signal.aborted) && blocker) {
+    // 模型可能在提醒后又漏填验收项。两种缺口同时保留，优先让调用方看到需要复测。
+    if (isImplementation && needsVerification() && (status === "completed" || status === "partial")) {
+      status = "partial";
+      progress.blockers.push({
+        code: "acceptance",
+        detail: executionFailed ? "最近一次执行未通过，仍需修复或重新验证"
+          : inheritedPending && !verification.length ? (hasRunner
+            ? "恢复后尚未运行可用的测试或验证工具，请复测当前版本"
+            : "恢复前的验证尚未通过，当前没有可用的验证工具")
+          : needsFirstCheck() ? "已修改文件但尚未运行可用的测试或验证工具"
+          : "测试之后还有文件改动，仍需重新验证",
+      });
+    }
+    // 阶段任务可以提前计算，但不能提前交付旧版本的推导结果。此处已离开模型流，不占模型额度。
+    if (ctx.validateStage) {
+      const resume = signal.aborted ? () => {} : suspend("final_input");
+      let valid: Awaited<ReturnType<NonNullable<ResearchContext["validateStage"]>>> = false;
+      try { valid = !signal.aborted && await ctx.validateStage(signal); }
+      catch { /* 上游未保存终态或文件已不可读时保守作废 */ }
+      finally { resume(); }
+      if (signal.aborted) ({ status, blocker } = stopReason(signal, false));
+      else if (typeof valid === "object" && !input.recompute && progress.steps < limits.steps && !budget.exhausted()) {
+        if (workflowExpired()) {
+          status = "timed-out";
+          blocker = { code: "timeout", detail: "子任务达到截止时间" };
+        } else {
+          recomputeTarget = { lease: replaceStage(ctx, id, activeLease), inherited: valid.inherited, verifyFile: valid.verifyFile };
+        }
+      } else if (valid !== true) {
+        status = "blocked";
+        blocker = { code: "dependency", detail: "阶段输入已失效或上游未验收，请按最终版本重新规划" };
+      }
+      if (!recomputeTarget && (valid !== true || signal.aborted || status === "timed-out") && blocker) {
+        assessed = assessResult("", criteria, [], facts);
+        assessed.unresolved.push(blocker.detail);
+        assessed.summary = blocker.detail;
+      }
+    }
+  } catch {
+    if (signal.aborted) ({ status, blocker } = stopReason(signal, ctx.validateStage ? false : hasPartialResult()));
+    else if (workflowExpired()) {
+      status = "timed-out";
+      blocker = { code: "timeout", detail: "子任务达到截止时间" };
+    } else {
+      status = ctx.validateStage ? "blocked" : hasPartialResult() ? "partial" : "failed";
+      blocker = { code: ctx.validateStage ? "dependency" : "model", detail: "子任务收尾核验失败，请查看轨迹或重试" };
+    }
+    if (ctx.validateStage && blocker) {
       assessed = assessResult("", criteria, [], facts);
       assessed.unresolved.push(blocker.detail);
       assessed.summary = blocker.detail;
     }
+  }
+  if (recomputeTarget) {
+    // 丢弃旧输入产生的模型与工具消息。用户在计算期间的补充按原顺序重投，绝不交叉复用证据。
+    const guidance = chat.messages.splice(historyLength).filter((m) => m.role === "user");
+    chat.pending.unshift(...guidance);
+    watchdog.progress();
+    return runSubagentTask({ ...input, lease: recomputeTarget.lease, ctx: { ...ctx, validateStage: recomputeTarget.verifyFile },
+      inherited: recomputeTarget.inherited, recompute: { progress, budget } });
+  }
+  if (signal.aborted && (status === "completed" || signal.reason?.name === "AbortError" || signal.reason?.name === "TimeoutError")) {
+    ({ status, blocker } = stopReason(signal, ctx.validateStage ? false : hasPartialResult()));
+  } else if (status === "completed" && workflowExpired()) {
+    status = "timed-out";
+    blocker = { code: "timeout", detail: "子任务达到截止时间" };
   }
   if (blocker) progress.blockers.push(blocker);
   chat.save = undefined;
@@ -301,7 +377,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   const dialogue = guidance.length ? { messages: guidance, reply: latestReply || undefined, unanswered } : undefined;
   const result: TaskResult = { status, ...assessed, progress, evidence, dialogue, writtenPaths: writtenPaths.size ? [...writtenPaths] : undefined,
     verification: verification.length ? verification.slice(-8) : undefined };
-  if (!settleTask(ctx, id, result, chat.messages, writes())) throw new Error("子任务结算记录已失效");
+  if (!settleTask(ctx, id, result, chat.messages, writes(), activeLease, signal.reason?.name === "HostShutdown")) throw new Error("子任务结算记录已失效");
   return { ...record, status, progress, evidence, messages: chat.messages, result,
     writeAttempts: fileWrites.size ? [...fileWrites.keys()] : undefined, updatedAt: Date.now() };
 
@@ -362,7 +438,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         ready.push({
           role: "user",
           content: structured
-            ? "现在交付已有结果。用简短 JSON 逐项引用已读到的证据原文，每条结论只写必要字段，无法证实的项如实说明。"
+            ? "现在交付已有结果。用简短 JSON 逐项引用已读到的证据原文，每条结论只写必要字段，无法证实的项如实说明。" +
+              (closing && facts.length ? `\nfacts 仅允许这些 key：${JSON.stringify(facts)}。删除清单外的条目，保留清单内的值、引文、证据编号和验收项。` : "")
             : "现在直接交付最终结果。简洁总结已完成的工作、实际改动、验证结果与未解决的问题，不要再调用工具。",
         });
         attempt = prepareStep(0, structured ? 8_192 : isImplementation ? 4_096 : 2_048);
@@ -377,105 +454,181 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         return hasPartialResult() ? "partial" : "blocked";
       }
 
-      const t0 = Date.now();
-      const assistant: StoredMessage = { id: randomUUID(), role: "assistant", content: "", createdAt: t0 };
-      chat.messages.push(...chat.pending.splice(0), assistant);
+      const maxRetries = Math.max(0, Math.min(5, ctx.retryPolicy?.maxRetries ?? 2));
+      const baseDelayMs = Math.max(1, ctx.retryPolicy?.baseDelayMs ?? 500);
+      const maxDelayMs = Math.max(baseDelayMs, ctx.retryPolicy?.maxDelayMs ?? 4_000);
+      chat.messages.push(...chat.pending.splice(0));
       receivedGuidance += stepGuidance.length;
       messages.push(...stepGuidance);
       progress.steps = step;
-      checkpoint();
-      const request = { messages: prepared.messages, tools, maxOutputTokens: Math.min(reserved.output, window - prepared.tokens), signal };
-      const trace = ctx.trace;
-      const observed = trace?.recorder.request(ctx.provider, request, {
-        phase: "research", subagentKind: traceKind, step: trace.step, childStep: step, parentId: parentCallId, taskId: id,
-        referenceIndex,
-        agent: { stepBudget: limits.steps, contextWindow: window },
-      });
+
       const calls: ToolCall[] = [];
       let text = "";
       let reasoning = "";
       let raw: unknown;
-      let usage: Usage | undefined;
       let finishReason: string | undefined;
-      let readComplete = false;
-      const earlierSummary = summary;
-      const textRepetition = new StreamRepetition();
-      const reasoningRepetition = new StreamRepetition();
-      const argumentRepetitions = new Map<number, StreamRepetition>();
-      const stopTextLoop = (count: number) => {
-        summary = beforeRepeatedTail(text, count) || earlierSummary;
-        watchdog.stopLoop("repeated-output", "正文持续重复同一段内容，已停止子任务");
-      };
-      const stream = (observed?.stream ?? requireModelEnd(ctx.provider.stream(request), signal))[Symbol.asyncIterator]();
-      try {
-        while (true) {
-          const next = await abortable(stream.next(), signal);
-          if (next.done) {
-            readComplete = true;
-            const repeated = textRepetition.repeatedTail();
-            if (repeated) stopTextLoop(repeated);
-            else if (reasoningRepetition.repeatedTail()) watchdog.stopLoop("repeated-output", "模型推理持续重复，已停止子任务");
-            else if ([...argumentRepetitions.values()].some((item) => item.repeatedTail())) {
-              watchdog.stopLoop("repeated-output", "模型持续重复工具参数，已停止子任务");
-            }
-            break;
-          }
-          const chunk = next.value;
-          if (chunk.type === "text") {
-            text += chunk.delta;
-            const repeated = textRepetition.append(chunk.delta);
-            if (repeated) { stopTextLoop(repeated); break; }
-            if (chunk.delta.trim()) {
-              summary = text;
-              if (!criteria.length && !facts.length) assistant.content = text;
-              advance("text");
-            }
-          } else if (chunk.type === "reasoning") {
-            reasoning += chunk.delta;
-            assistant.reasoning = reasoning;
-            if (reasoningRepetition.append(chunk.delta)) {
-              watchdog.stopLoop("repeated-output", "模型推理持续重复，已停止子任务");
+      let retriesUsed = 0;
+      let retriedFirstToken = false;
+      let activeReserved = reserved;
+      let assistant!: StoredMessage;
+      const trace = ctx.trace;
+      let observedId: string | undefined;
+      for (;;) {
+        const t0 = Date.now();
+        assistant = { id: randomUUID(), role: "assistant", content: "", createdAt: t0 };
+        chat.messages.push(assistant);
+        checkpoint();
+        const request = { messages: prepared.messages, tools, maxOutputTokens: Math.min(activeReserved.output, window - prepared.tokens), signal };
+        const observed = trace?.recorder.request(ctx.provider, request, {
+          phase: "research", subagentKind: traceKind, step: trace.step, childStep: step, parentId: parentCallId, taskId: id,
+          referenceIndex,
+          agent: { stepBudget: limits.steps, contextWindow: window },
+        });
+        observedId = observed?.id;
+        calls.length = 0;
+        text = "";
+        reasoning = "";
+        raw = undefined;
+        let usage: Usage | undefined;
+        finishReason = undefined;
+        let readComplete = false;
+        let streamError: unknown;
+        let retrying = false;
+        let retryWaitMs = 0;
+        const earlierSummary = summary;
+        const textRepetition = new StreamRepetition();
+        const reasoningRepetition = new StreamRepetition();
+        const argumentRepetitions = new Map<number, StreamRepetition>();
+        const stopTextLoop = (count: number) => {
+          summary = beforeRepeatedTail(text, count) || earlierSummary;
+          watchdog.stopLoop("repeated-output", "正文持续重复同一段内容，已停止子任务");
+        };
+        const stream = (observed?.stream ?? requireModelEnd(ctx.provider.stream(request), signal))[Symbol.asyncIterator]();
+        try {
+          while (true) {
+            const next = await abortable(stream.next(), signal);
+            if (next.done) {
+              readComplete = true;
+              const repeated = textRepetition.repeatedTail();
+              if (repeated) stopTextLoop(repeated);
+              else if (reasoningRepetition.repeatedTail()) watchdog.stopLoop("repeated-output", "模型推理持续重复，已停止子任务");
+              else if ([...argumentRepetitions.values()].some((item) => item.repeatedTail())) {
+                watchdog.stopLoop("repeated-output", "模型持续重复工具参数，已停止子任务");
+              }
               break;
             }
-            if (chunk.delta.trim()) advance("reasoning");
-          } else if (chunk.type === "tool_call_delta") {
-            if (chunk.delta.trim()) {
-              let detector = argumentRepetitions.get(chunk.index);
-              if (!detector) {
-                if (argumentRepetitions.size >= 64) { finishReason = "length"; break; }
-                argumentRepetitions.set(chunk.index, detector = new StreamRepetition());
+            const chunk = next.value;
+            if (chunk.type === "text") {
+              text += chunk.delta;
+              const repeated = textRepetition.append(chunk.delta);
+              if (repeated) { stopTextLoop(repeated); break; }
+              if (chunk.delta.trim()) {
+                summary = text;
+                if (!criteria.length && !facts.length) assistant.content = text;
+                advance("text");
               }
-              if (detector.append(chunk.delta)) {
-                watchdog.stopLoop("repeated-output", "模型持续重复工具参数，已停止子任务");
+            } else if (chunk.type === "reasoning") {
+              reasoning += chunk.delta;
+              assistant.reasoning = reasoning;
+              if (reasoningRepetition.append(chunk.delta)) {
+                watchdog.stopLoop("repeated-output", "模型推理持续重复，已停止子任务");
                 break;
               }
+              if (chunk.delta.trim()) advance("reasoning");
+            } else if (chunk.type === "tool_call_delta") {
+              if (chunk.delta.trim()) {
+                let detector = argumentRepetitions.get(chunk.index);
+                if (!detector) {
+                  if (argumentRepetitions.size >= 64) { finishReason = "length"; break; }
+                  argumentRepetitions.set(chunk.index, detector = new StreamRepetition());
+                }
+                if (detector.append(chunk.delta)) {
+                  watchdog.stopLoop("repeated-output", "模型持续重复工具参数，已停止子任务");
+                  break;
+                }
+                advance("tool-call");
+              }
+            } else if (chunk.type === "tool_call") {
+              if (chunk.call.arguments.length > maxCallArgsChars) { finishReason = "length"; break; }
+              calls.push({ ...chunk.call, arguments: normalizeArgs(chunk.call.arguments) });
               advance("tool-call");
+            } else if (chunk.type === "raw") raw = chunk.raw;
+            else if (chunk.type === "done") { usage = chunk.usage; finishReason = chunk.finishReason; }
+            // 适配器可能不支持输出上限。限制本地接收，截断或超量的工具请求不会启动。
+            if (text.length + reasoning.length > maxTurnChars || calls.length > 64) {
+              finishReason = "length";
+              break;
             }
-          } else if (chunk.type === "tool_call") {
-            if (chunk.call.arguments.length > maxCallArgsChars) { finishReason = "length"; break; }
-            calls.push({ ...chunk.call, arguments: normalizeArgs(chunk.call.arguments) });
-            advance("tool-call");
-          } else if (chunk.type === "raw") raw = chunk.raw;
-          else if (chunk.type === "done") { usage = chunk.usage; finishReason = chunk.finishReason; }
-          // 适配器可能不支持输出上限。限制本地接收，截断或超量的工具请求不会启动。
-          if (text.length + reasoning.length > maxTurnChars || calls.length > 64) {
-            finishReason = "length";
-            break;
+          }
+        } catch (error) {
+          streamError = error;
+          const firstTimeout = error instanceof Error && error.name === "FirstTokenTimeoutError";
+          if ((!firstTimeout || !retriedFirstToken) && !signal.aborted && !calls.length && retriesUsed < maxRetries && isRetryableModelError(error) && !budget.exhausted()) {
+            const baseWait = Math.min(maxDelayMs, baseDelayMs * 2 ** retriesUsed);
+            const waitMs = baseWait + Math.floor(baseWait * 0.1 * Math.random());
+            const deadline = activeLease ? inspectWorkflowTask(ctx, id)?.task.deadline : undefined;
+            if (deadline === undefined || Date.now() + waitMs < deadline - 50) {
+              retryWaitMs = waitMs;
+              retriedFirstToken ||= firstTimeout;
+              retrying = true;
+            }
+          }
+          if (!retrying) throw error;
+        } finally {
+          // 优先等迭代器正常关闭，超过取消宽限则保留当前快照并结束等待。
+          if (!readComplete && stream.return) await waitForCleanup(stream.return(undefined).catch(() => {}), signal);
+          if (retrying) {
+            if (chat.messages.at(-1) === assistant) chat.messages.pop();
+            const measured = usage ?? { inputTokens: 0, outputTokens: 0, estimated: true };
+            activeReserved.settle(measured);
+            if (usage) {
+              progress.inputTokens += usage.inputTokens;
+              progress.outputTokens += usage.outputTokens;
+              progress.estimated ||= usage.estimated === true;
+              logUsage(ctx.userId, ctx.sessionId, "chat", usage, t0);
+            }
+            // 先保存清理后的快照（此时 activeLease 仍有效），再在下方迁入 retryable 退避等待。
+            checkpoint();
+          } else {
+            const estimated = estimateUsage("", text + reasoning + calls.map((call) => call.arguments).join(""));
+            const measured = usage ?? { ...estimated, inputTokens: prepared.tokens };
+            assistant.durationMs = Date.now() - t0;
+            assistant.usage = measured;
+            activeReserved.settle(measured);
+            progress.inputTokens += measured.inputTokens;
+            progress.outputTokens += measured.outputTokens;
+            progress.estimated ||= measured.estimated === true;
+            logUsage(ctx.userId, ctx.sessionId, "chat", measured, t0);
+            checkpoint();
           }
         }
-      } finally {
-        // 优先等迭代器正常关闭，超过取消宽限则保留当前快照并结束等待。
-        if (!readComplete && stream.return) await waitForCleanup(stream.return(undefined).catch(() => {}), signal);
-        const estimated = estimateUsage("", text + reasoning + calls.map((call) => call.arguments).join(""));
-        const measured = usage ?? { ...estimated, inputTokens: prepared.tokens };
-        assistant.durationMs = Date.now() - t0;
-        assistant.usage = measured;
-        reserved.settle(measured);
-        progress.inputTokens += measured.inputTokens;
-        progress.outputTokens += measured.outputTokens;
-        progress.estimated ||= measured.estimated === true;
-        logUsage(ctx.userId, ctx.sessionId, "chat", measured, t0);
-        checkpoint();
+        if (!retrying) break;
+        signal.throwIfAborted();
+        if (workflowExpired()) throw streamError;
+        if (activeLease && !beginRetryBackoff(ctx, id, activeLease, Date.now() + retryWaitMs)) {
+          throw streamError;
+        }
+        retriesUsed++;
+        const resumeWatchdog = watchdog.pause();
+        try {
+          await abortable(new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, retryWaitMs);
+            timer.unref?.();
+          }), signal);
+        } finally {
+          resumeWatchdog();
+        }
+        signal.throwIfAborted();
+        if (workflowExpired()) throw streamError;
+        if (activeLease) {
+          const nextLease = resumeAfterBackoff(ctx, id);
+          if (!nextLease) throw streamError;
+          activeLease = nextLease;
+        }
+        // 重试时重新预留本步 token 额度，确保预算账本精确一致。
+        const nextReserved = budget.reserve(prepared.tokens, Math.min(activeReserved.output, window - prepared.tokens));
+        if (!nextReserved) throw streamError;
+        activeReserved = nextReserved;
       }
       signal.throwIfAborted();
       if (finishReason === "length" && structured && !repairedOutput && step < limits.steps && budget.inputRoom >= 1_536) {
@@ -531,7 +684,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             continue;
           }
         }
-        const concern = structured ? readReviewConcern(text, excerpts) : undefined;
+        const concern = structured ? readReviewConcern(text, excerpts,
+          !assessment.unresolved.length && assessment.acceptance.every((item) => item.met)) : undefined;
         if (!concern && structured && !repairedOutput && step < limits.steps && assessment.unresolved.length &&
             evidence.length && budget.inputRoom >= 1_536) {
           repairedOutput = true;
@@ -595,7 +749,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         const remember = (response: ChildToolMessage, newResult = false) => {
           // 并行调用各自在返回时保存正文，另一个调用悬停时也能回读这条证据。
           chat.messages.push({ ...response, id: randomUUID() });
-          if (newResult) advance("tool-result");
+          if (newResult) advance("tool-result", true);
           checkpoint();
           return response;
         };
@@ -608,10 +762,12 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         const parsed = parseToolArgs(call.arguments);
         // 协作走独立信箱，不能冒充用户补充或生成工具证据。阶段事实仍要核对本分支的原文编号。
         if (call.name === SIGNAL_SPEC.name) {
-          const resume = watchdog.pause();
+          let resume: (() => void) | undefined;
           try {
             if (!ctx.collaboration || !tools?.includes(SIGNAL_SPEC)) throw new Error("本步未开放协作");
             if (!parsed.ok) throw new Error(parsed.error);
+            // 仅阻塞等待消息（receive）时将工作流置为 waiting(message)；其余动作仅暂停空闲看门狗。
+            resume = parsed.args.action === "receive" ? suspend("message") : watchdog.pause();
             let content = "已发布阶段事实，最终仍需交付并验收";
             if (parsed.args.action === "fact") {
               const [fact] = assessResult(JSON.stringify({ facts: [parsed.args] }), [], evidence, facts, excerpts).facts;
@@ -624,7 +780,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           } catch (error) {
             signal.throwIfAborted();
             return remember({ ...toolMessage, status: "denied", isError: true, content: (error as Error).message }, true);
-          } finally { resume(); }
+          } finally { resume?.(); }
         }
         if (call.name === READ_EVIDENCE_SPEC.name) {
           try {
@@ -664,13 +820,14 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         });
         const runsCode = call.name === "run_command" || call.name === "run_python";
         const resume = runsCode ? watchdog.pause() : undefined;
+        const changesBefore = changes;
         let result: TraceToolResult;
         let release: (() => void) | undefined;
         try {
           if (runsCode) release = await ctx.acquireCommand?.();
           signal.throwIfAborted();
-          result = trace && observed?.id
-            ? await trace.recorder.tool(call, { step: trace.step, childStep: step, parentId: observed.id, taskId: id }, signal, executeTool, (value) => { traceId = value; })
+          result = trace && observedId
+            ? await trace.recorder.tool(call, { step: trace.step, childStep: step, parentId: observedId, taskId: id }, signal, executeTool, (value) => { traceId = value; })
             : await executeTool();
         } finally { release?.(); resume?.(); }
         if (WRITE_TOOLS.has(call.name) && !result.isError) {
@@ -684,7 +841,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           const execution = codeOutcome(result.content);
           // 没有结构化退出码时，普通文本回执不能抵消上次验证失败。
           executionFailed = result.isError || !execution || execution.exitCode !== 0 || execution.timedOut;
-          lastCheckedChange = changes;
+          // 若本次命令通过 outputs 提交了新文件，不能同时将这批新文件标为“已验证”，须后续再运行测试。
+          if (changes === changesBefore) lastCheckedChange = changes;
           if (execution) verification.push({ command: call.name === "run_command" && parsed.ok
             ? String(parsed.args.command).slice(0, 240) : "run_python", ...execution });
         }

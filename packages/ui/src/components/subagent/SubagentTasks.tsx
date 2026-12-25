@@ -14,6 +14,32 @@ export const subagentStatusLabels: Record<TaskRecord["status"], string> = {
   blocked: "受阻", failed: "失败", "timed-out": "已超时", cancelled: "已取消", interrupted: "已中断",
 };
 export const subagentRoleLabels: Record<SubagentRole, string> = { research: "调研", review: "审阅", analysis: "分析", implementation: "执行与验证" };
+const WAIT_KIND_LABELS: Record<NonNullable<NonNullable<TaskRecord["workflow"]>["wait"]>["kind"], string> = {
+  capacity: "排队等模型配额",
+  approval: "等待审批",
+  message: "等待协作消息",
+  final_input: "等待上游定稿",
+  write_lock: "等待写锁",
+  user_input: "等待用户输入",
+};
+
+/** 优先透出工作流状态机的细粒度等待/核验状态，无工作流关联时回退原 9 状态标签。 */
+export function formatSubagentStatus(
+  status: TaskRecord["status"],
+  workflow?: TaskRecord["workflow"],
+  awaitingApproval?: boolean,
+) {
+  if (workflow && (status === "running" || status === "queued")) {
+    if (workflow.state === "waiting") {
+      if (workflow.wait) return WAIT_KIND_LABELS[workflow.wait.kind];
+      if (workflow.retryAt !== undefined) return "退避重试等待中";
+    }
+    if (workflow.state === "verifying") return "验收核对中";
+    if (workflow.state === "stopping") return "停止清理中";
+    if (workflow.state === "paused") return "已暂停";
+  }
+  return awaitingApproval ? "等待确认" : subagentStatusLabels[status];
+}
 const active = (task: TaskRecord) => task.status === "queued" || task.status === "running";
 const lines = (text: string) => text.split("\n").map((item) => item.trim()).filter(Boolean);
 
@@ -86,6 +112,7 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
   const visible = [...new Map([...older, ...(tasks ?? [])].map((item) => [item.id, item])).values()]
     .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
   const pending = visible.flatMap(({ pendingApproval }) => pendingApproval ? [pendingApproval] : []);
+  const attentionCount = visible.filter((item) => item.writeReviewPending || (item.assignment?.dispatch === "background" && item.status === "interrupted")).length;
   return <section className="session-trace" aria-label="子任务管理">
     <div className="trace-scope">
       <span className="trace-count">{tasks ? `${visible.length} 项子任务` : "子任务"}</span>
@@ -97,6 +124,9 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
       </button>
     </div>
     <div className="trace-statistics">
+      {attentionCount > 0 && <p className="trace-stats-note" role="status">
+        有 {attentionCount} 项中断或待核验文件锁定的子任务需要人工确认，请展开对应条目核对。
+      </p>}
       {pending[0] && <div className="subagent-approvals">
         <ApprovalCard key={pending[0].approvalId} {...pending[0]} more={pending.length - 1} />
       </div>}
@@ -124,11 +154,15 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
           <summary>
             <IChevron width={12} height={12} aria-hidden="true" />
             <span>{item.contract.name || item.contract.purpose || item.contract.task}</span>
-            <small>{subagentRoleLabels[item.role]} · {subagentStatusLabels[item.status]}</small>
+            <small>{subagentRoleLabels[item.role]} · {formatSubagentStatus(item.status, item.workflow, Boolean(item.pendingApproval))}</small>
           </summary>
           <div className="subagent-result">
-            <p className="trace-stats-note">{item.parentCallId ? "由父 Agent 委派" : "独立任务"} · {item.progress.steps}/{item.limits.steps} 步 · {item.progress.toolCalls} 次工具</p>
+            <p className="trace-stats-note">
+              {item.parentCallId ? "由父 Agent 委派" : "独立任务"} · {item.progress.steps}/{item.limits.steps} 步 · {item.progress.toolCalls} 次工具
+              {item.workflow && item.workflow.epoch > 0 ? ` · 第 ${item.workflow.epoch} 代` : ""}
+            </p>
             {item.interruptedFrom && <p className="trace-stats-note">{item.interruptedFrom === "queued" ? "等待上游时中断" : "执行期间中断"}</p>}
+            {item.writeReviewPending && <p className="trace-stats-note">中断后文件写入处于保护锁定状态，核对磁盘文件后可解除锁定。</p>}
             {item.contract.plan?.length ? <TraceSection title="执行计划">
               <ol>{item.contract.plan.map((step) => <li key={step}>{step}</li>)}</ol>
             </TraceSection> : null}
@@ -152,6 +186,10 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
             </TraceSection>}
             {active(item) && <button type="button" className="btn ghost" disabled={busy}
               onClick={() => void action(() => api.stopSubagentTask(sessionId, item.id))}>停止任务</button>}
+            {item.writeReviewPending && !archived && <button type="button" className="btn ghost" disabled={busy}
+              onClick={() => void action(async () => { await api.acknowledgeSubagentWrites(sessionId, item.id); })}>
+              已核对，解除文件锁定
+            </button>}
             {enabled && !active(item) && !archived && item.status !== "completed" && item.assignment?.mode !== "revision" &&
               !visible.some(({ retryOf }) => retryOf === item.id) && <button type="button" className="btn ghost" disabled={busy}
                 onClick={() => void action(async () => { await api.submitSubagentTask(sessionId, { retryTaskId: item.id }); })}>

@@ -8,7 +8,7 @@ import { api } from "../../lib/client";
 import { cx } from "../../utils/cx";
 import { IconPicker } from "../sidebar/IconPicker";
 import { ICards, IChart, IListRows, IThreads, IX } from "../shared/Icons";
-import { subagentStatusLabels } from "./SubagentTasks";
+import { formatSubagentStatus } from "./SubagentTasks";
 import { traceDuration } from "../trace/TraceDetailContent";
 import "./SubagentThreads.css";
 
@@ -74,7 +74,7 @@ export function SubagentThreadTrigger({ sessionId, expanded, onToggle }: {
       {page?.tasks.slice(0, 6).map((task) => <div key={task.id} className="out-row">
         <ThreadName task={task} />
         <span className={cx("chain-ms", task.awaitingApproval && "subagent-thread-approval")}>
-          {task.awaitingApproval ? "等待确认" : subagentStatusLabels[task.status]}
+          {formatSubagentStatus(task.status, task.workflow, task.awaitingApproval)}
         </span>
       </div>)}
       {(page?.nextBefore || (page?.tasks.length ?? 0) > 6) && <p className="panel-empty">点击查看全部线程</p>}
@@ -134,6 +134,9 @@ export function SubagentThreadOverview({ sessionId, layout, onLayout, onSelect, 
       <button type="button" className="icon-btn" aria-label="关闭线程汇总" onClick={onClose}><IX width={16} height={16} /></button>
     </header>
     <div className="viewer-body subagent-thread-groups">
+      {tasks.some((task) => task.writeReviewPending) && <p className="panel-empty" role="status">
+        有子 Agent 线程存在待人工核验的文件写入锁定，请打开对应线程核对磁盘文件后解除锁定。
+      </p>}
       {(actionError || error) && <p className="panel-empty" role="alert">{actionError || error}</p>}
       {!error && !tasks.length && <p className="panel-empty">{page ? "当前对话暂无子 Agent 线程" : "正在读取子 Agent…"}</p>}
       {groups.filter((group) => group.tasks.length).map((group) => <section key={group.label} className="subagent-thread-group" aria-label={group.label}>
@@ -144,8 +147,8 @@ export function SubagentThreadOverview({ sessionId, layout, onLayout, onSelect, 
             <span className="subagent-thread-entry-head">
               <ThreadName task={task} />
               <span className={cx("subagent-thread-status", task.awaitingApproval && "subagent-thread-approval")}
-                title={task.awaitingApproval ? "子任务正在等待操作确认" : subagentStatusLabels[task.status]}>
-                {task.awaitingApproval ? "等待确认" : active(task) ? subagentStatusLabels[task.status] : group.label}
+                title={task.awaitingApproval ? "子任务正在等待操作确认" : formatSubagentStatus(task.status, task.workflow)}>
+                {task.awaitingApproval ? "等待确认" : active(task) ? formatSubagentStatus(task.status, task.workflow) : task.writeReviewPending ? "待核验锁" : group.label}
               </span>
             </span>
             {showStats && task.metrics && <ThreadMetrics metrics={task.metrics} />}

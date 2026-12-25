@@ -19,6 +19,8 @@ export interface ModelEntry {
 
 /** 一个“连接” = 一个 OpenAI 兼容的 API 地址 + Key + 它下面可用的若干模型 */
 export interface Connection {
+  /** 同一连接下所有子模型共享的并发上限，未设置沿用服务端额度。 */
+  maxConcurrency?: number;
   id: string;
   name: string;
   preset: "deepseek" | "anthropic" | "custom";
@@ -210,8 +212,10 @@ export interface Settings {
    * 临时授权之外，ask 逐次询问，readonly 自动放行只读命令，auto 自动批准命令。规则拦截优先，删除工具和外部写请求另行审批。
    */
   commandApproval: "ask" | "readonly" | "auto";
-  /** 模型连接 */
+    /** 模型连接 */
   connections: Connection[];
+  /** 按子 Agent 角色或维护任务覆盖默认模型，留空则跟随主对话模型 */
+  subagentModels?: Partial<Record<SubagentModelRole, string>>;
   /** 在对话模型选择器中隐藏的模型厂商 */
   hiddenModelVendors: ModelVendorId[];
   /** 当前使用的模型："mock" 或 "连接id/模型名" */
@@ -220,6 +224,10 @@ export interface Settings {
   /** 设置格式的版本号，用来升级旧数据（见 normalizeSettings 里的 maxSteps） */
   version: number;
 }
+
+/** 支持按角色或维护任务（压缩/复核）独立配置专用模型。 */
+export const SUBAGENT_MODEL_ROLES = ["research", "review", "analysis", "implementation", "maintenance"] as const;
+export type SubagentModelRole = (typeof SUBAGENT_MODEL_ROLES)[number];
 
 export const CODE_FONTS = ["jetbrains", "fira", "plex", "source", "geist", "roboto", "cascadia", "consolas"] as const;
 export type CodeFont = (typeof CODE_FONTS)[number];
@@ -273,12 +281,39 @@ export function normalizeSettings(input: unknown): Settings {
     skillAutoEnable: typeof s.skillAutoEnable === "boolean" ? s.skillAutoEnable : d.skillAutoEnable,
     commandApproval: s.commandApproval === "ask" || s.commandApproval === "auto" ? s.commandApproval : "readonly",
     connections: Array.isArray(s.connections) ? s.connections.slice(0, 20).map(normalizeConnection).filter((c): c is Connection => !!c) : [],
+    ...(normalizeSubagentModels(s.subagentModels) ? { subagentModels: normalizeSubagentModels(s.subagentModels) } : {}),
     hiddenModelVendors: Array.isArray(s.hiddenModelVendors)
       ? [...new Set(s.hiddenModelVendors.filter((v): v is ModelVendorId => typeof v === "string" && VENDOR_ID_SET.has(v)))]
       : [],
     currentModel: typeof s.currentModel === "string" && s.currentModel ? s.currentModel : d.currentModel,
     reasoningEffort: REASONING_EFFORTS.find((effort) => effort === s.reasoningEffort) ?? "default",
     version: d.version,
+  };
+}
+
+function normalizeSubagentModels(raw: unknown): Partial<Record<SubagentModelRole, string>> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Partial<Record<SubagentModelRole, string>> = {};
+  for (const role of SUBAGENT_MODEL_ROLES) {
+    const value = (raw as Record<string, unknown>)[role];
+    if (typeof value === "string" && value.trim() && value.trim().length <= 180) out[role] = value.trim();
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** 解析指定子 Agent 角色的专用模型与窗口；若连接已删除或未配置，安全回退为 undefined（沿用主模型）。 */
+export function resolveSubagentModel(
+  s: Pick<Settings, "connections" | "subagentModels">,
+  role: SubagentModelRole,
+): { model: string; contextWindow: number } | undefined {
+  const model = s.subagentModels?.[role];
+  if (!model) return undefined;
+  const options = modelOptions({ connections: s.connections });
+  const matched = options.find((opt) => opt.value === model);
+  if (!matched) return undefined;
+  return {
+    model,
+    contextWindow: currentOption({ ...DEFAULT_SETTINGS, connections: s.connections, currentModel: model }).contextWindow,
   };
 }
 
@@ -308,6 +343,8 @@ function normalizeConnection(x: unknown): Connection | null {
     : [];
   return {
     id,
+    ...(typeof c.maxConcurrency === "number" && Number.isInteger(c.maxConcurrency) && c.maxConcurrency >= 1 && c.maxConcurrency <= 64
+      ? { maxConcurrency: c.maxConcurrency } : {}),
     name: typeof c.name === "string" && c.name.trim() ? c.name.trim().slice(0, 40) : PRESETS[preset].name,
     preset,
     baseUrl: typeof c.baseUrl === "string" ? c.baseUrl.trim().slice(0, 300) : "",

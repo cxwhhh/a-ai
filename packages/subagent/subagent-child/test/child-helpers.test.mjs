@@ -19,6 +19,9 @@ test("subagent-child：makePrompt 按微调、执行、只读续聊与调研正�
   assert.match(impl, /明确可写的文件为 \["src\/a\.ts"\]/);
   assert.match(impl, /1\. 改代码/);
   assert.match(impl, /只负责这些事实：fact:ok/);
+  assert.match(impl, /严禁新增、改名或输出其他分支的事实键/);
+  assert.ok(impl.includes('"facts":[{"key":"fact:ok"'));
+  assert.ok(makePrompt("核对", ["验收"], [], []).includes('"facts":[]'));
 
   const followup = makePrompt("只读回答", [], [], [], undefined, undefined, true);
   assert.match(followup, /本次续聊只读，不得修改文件或执行命令/);

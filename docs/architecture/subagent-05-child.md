@@ -45,3 +45,27 @@ launch 通过 ChildCapacity.bind 包装 provider，主推理、压缩与复核�
 fact 只交接通过 assessResult 的事实。文件提交从写入检查点取得 expectedHash。queueAfter 等待指定阶段输入，临时事实以 D1.1 进入独立证据表。文件通过当前读权限后核对哈希。消费者关闭协作出口，不能把未经验证的推导再发给其他分支。阶段候选不写入可恢复候选字段。
 
 模型流释放后暂停空闲计时，validateStage 等待上游终态。核对验收、事实值和原文，或核对最后确认写入的哈希、路径和当前磁盘。版本相同直接结算。可信新版本到达时，剩余预算足够才丢弃旧模型与工具消息、保留补充信息、重建证据及模型输入，沿用进度和 TokenBudget 重算一次。新文件还须再次检查。外部改动、未通过验收或预算不足时清空旧事实并阻塞，取消沿用停止原因。普通后继只等最终结算，避免递归扩散错误。
+
+## 2026-12-25 · 尝试与等待
+
+基线 `7b764b5` 加工作区修改。TaskScheduler.launch 绑定 lease（本次领取的执行凭据），child-runner 在检查点和结算时携带。审批、协作 `agent_signal(action="receive")`（仅在参数校验通过后调用 `suspend("message")`，其余动作仅暂停空闲看门狗）与阶段结果复核通过 suspend 记录等待。同轮并发接收共享第一次等待，最后一个调用退出时才唤醒。模型排队只有未即时分配额度才登记。触发取消后不再恢复执行，控制器、监听器、超时与空闲看门狗仍由原 finally 路径释放。
+
+模型生成候选后进入 verifying。等待最终输入时保存恢复位置，恢复时走 resume_check。收尾核验（`beginVerification`、`assess`、`validateStage` 与 `replaceStage`）统一受 `try/catch` 与 `workflowExpired()` 保护，避免定时器抖动导致 `Date.now() >= deadline` 而 `signal.aborted === false` 时抛错滞留 `running`；`finishWorkflow` 在 `stopping` 状态下保证取消优先于超时（必要时先 `TaskMachine.escalate`）。输入换版时 replaceStage 关闭旧尝试、增加代次，用先前已扣减的预算和进度重算，成功结果只发布最终代次。业务工具和命令行代码保持原样。
+
+## 2026-12-25 · P1/P2 退避重试、检查点节流与执行验证修正
+
+- **瞬时故障指数退避重试**：`child-runner.ts` 对 `429/500/502/503/504`、`ModelStreamInterrupted` 及网络断开错误码在尚无工具调用且未超时前执行有界退避重试（默认最多 2 次，500ms 起步、封顶 4000ms）。清理空 `assistant` 占位并先执行 `checkpoint()`（趁 `activeLease` 仍有效），随后调用 `beginRetryBackoff` 迁入 `waiting(retryAt)` 并释放尝试，退避睡醒后再调用 `resumeAfterBackoff` 递增 `epoch` 领取新 `Lease`。
+- **高频落盘节流**：流式输出进展检查点间隔从 1s 放宽至 2.5s；`remember()` 传入 `skipCheckpoint=true`，避免同一工具结果连续两次同步写 SQLite。
+- **维护请求超时与验证准确性**：`child-maintenance.ts` 将压缩/复核超时放宽至 45s/30s，优先使用 `maintenanceProvider` 并在容量绑定时延迟起算超时。`runsCode` 执行前后比对 `changesBefore`，若命令通过 `outputs` 提交了新文件，不更新 `lastCheckedChange`，强制后续仍须运行验证命令。
+
+## 2026-12-25 请求和任务的两级取消范围（`243ccba` 工作区）
+
+`TaskScheduler.launch` 建立任务总定时器并把两个阈值交给 `TaskWatchdog`。`ChildCapacity.bind` 获取槽位后暂停空闲时钟，为单次请求创建 `AbortController`，用 `AbortSignal.any` 合并任务、请求、首片与可选的维护时限。非空正文、推理、工具参数增量或完整工具调用结束首片等待。原始心跳和空白片段不计进展。定时器延迟执行时，迭代器还会检查单调时钟。压缩与复核沿用各自 45 秒和 30 秒的整次请求上限。
+
+`FirstTokenTimeoutError` 只影响本次模型请求。`abortable` 允许取消先于悬挂的 `next()` 返回，释放逻辑槽位并给驱动有限关闭时间。双重释放由幂等函数吸收。仅在没有工具调用、重试与令牌预算允许、截止前有时间时才进入 `retryable → retry_due`。每个推理步骤至多因首片超时重试一次，且受该步总重试次数限制。任务取消、总时限及流中停滞不走这条重试路径。
+
+## 2026-12-25 事实键边界与补证（`243ccba` 工作区）
+
+`makePrompt` 使用当前任务的第一个实际事实键演示 JSON，未分配事实时示例使用空数组。模型须按清单逐字使用已核验的键，忽略来源里与任务无关的额外字段。父轮 `DELEGATE_SPEC` 引导先等待或回读已有任务，禁止仅改键重复派发。
+
+进入 `closing` 收尾且存在分工键时，`runSteps` 在最后一条交付指令附上本分支的允许键列表，随后再估计输入和预留令牌。原来的事实归属、引文和验收检查保持生效。补正后重新验收成功才能完成，持续越界时只保留合规事实，任务仍为 partial。

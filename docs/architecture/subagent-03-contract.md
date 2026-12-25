@@ -29,8 +29,14 @@ stopReason：重复输出/工具循环 → 有部分结果则 partial，否则 b
 
 ## 结果验收
 
-`assessResult` 从结构化正文读取 checks/facts；逐验收项按 index 匹配，只有声明 met 且有有效证据 ID 才通过；事实模式仅允许当前 factKeys；同键多值冲突拒绝；value 长度、quote 长度、measurement 匹配及原文包含性验证；工具证据必须属于该 factKey；必要时允许回用 carried。事实模式 summary 只包含通过的键值，验收项证据还要来自已核验事实。`unresolved` 记录冲突、缺失、越界或未完信息。
+`assessResult` 从结构化正文读取 checks/facts；逐验收项按 index 匹配，只有声明 met 且有有效证据 ID 才通过；事实模式仅允许当前 factKeys；同键多值冲突拒绝；value 长度、quote 长度、measurement 匹配及原文包含性验证；工具证据的 `factKey` 须属于本任务负责的 `factKeys`（同任务单次读取的受控工具证据可复用支撑多条本任务事实，域外或无标签工具证据及越界声明事实仍被严格拒绝）；必要时允许回用 carried。事实模式 summary 只包含通过的键值，验收项证据还要来自已核验事实。`unresolved` 记录冲突、缺失、越界或未完信息。
 
 已验收是程序规则意义上的证据一致性，不保证来源真实性。`reviewCandidate` 可请求模型复核歧义，也不替代独立事实查证。`child-runner` 还会基于脚本回执、修改后是否重新验证、用户未答补充等条件将 completed 降为 partial。
 
 关键类型、完整字段及可选性参见 [数据字典](../reference/subagent.md)。
+
+## 2026-12-25 首片预算与证据验收（`243ccba` 工作区）
+
+`budgetLimits` 为新任务生成独立的首片和流中阈值。工作流从历史 JSON 读取时仅补齐不存在的字段。显式的 `idleTimeoutMs` 控制流中和工具阶段，首片由 `firstTokenTimeoutMs` 单独设置。
+
+`assessResult` 先校验每条事实的值、引文和来源，再把验收证据与已通过的事实证据取交集。仅在所有要求满足且无其他校验错误时，才对 `unresolved` 和 `review.reason` 忽略整项否定词。`emptyFinding` 使用 NFKC（统一全角等兼容字符）、去首尾空白、忽略大小写和有限的句末标点。真实冲突、“待下游补充”和“暂无证据”仍保留。执行和中断恢复都向 `readReviewConcern` 传入当前验收结果。

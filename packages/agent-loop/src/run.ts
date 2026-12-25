@@ -154,6 +154,8 @@ async function* executeTurn(opts: {
   /** 当前模型的上下文长度（token），决定什么时候压缩历史。默认 128k */
   contextWindow?: number;
   subagents?: SubagentOrchestrator;
+  /** 按子 Agent 角色/维护任务解析专用模型，由应用入口从设置注入。 */
+  resolveSubagentProvider?: import("../../subagent/subagent-recovery/src/runtime-types").ResearchContext["resolveProvider"];
   /** 产品入口明确传入普通会话的设置或项目默认；底层直接调用仍可委派。 */
   multiAgent?: boolean;
 }, parentDelegation: ParentDelegation, selection: ToolSelectionTracker): AsyncGenerator<AgentEvent, Extract<AgentEvent, { type: "done" }> | void> {
@@ -613,6 +615,7 @@ async function* executeTurn(opts: {
               interruptedInputId: canRecoverDelegation ? interruptedInputId : undefined,
               projectRules: opts.projectRules,
               origin: { ...subagentOrigin, parentCallId: `${assistant.id}:${call.id}` },
+              resolveProvider: opts.resolveSubagentProvider,
               trace: opts.conversationTrace && { recorder: opts.conversationTrace, step: step + 1 },
             })
             : execTool(call, session, ctx);
@@ -989,7 +992,7 @@ interface ExecCtx {
 
 /** 委派结果沿用主工具消息格式；实时进度归属发起委派的工具调用。 */
 async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session, options: Pick<Parameters<typeof runSubagentTool>[1],
-  "orchestrator" | "parent" | "origin" | "trace" | "contextWindow" | "projectRules" | "interruptedInputId">): Promise<StoredMessage> {
+  "orchestrator" | "parent" | "origin" | "trace" | "contextWindow" | "projectRules" | "interruptedInputId" | "resolveProvider">): Promise<StoredMessage> {
   const startedAt = Date.now();
   const r = await runSubagentTool(call, {
     ...options,

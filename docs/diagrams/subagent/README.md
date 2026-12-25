@@ -22,7 +22,11 @@ SVG 可无损放大；PNG 为 3600 像素宽。图内字段与调用来自本版
 
 图 09 与图 10 对应 `adfd6e1` 加 2026-12-24 工作区的异步协作实现。旧图中的整批收件箱适用于默认同步模式。图 10 详列恢复、阶段核对和动态调度。
 
-## 目标设计，尚未接入运行时
+## 14 · 已实现的工作流路径
+
+[SVG](14-runtime.svg) · [PNG](14-runtime.png) · 3600 × 2520 · 2026-12-25，`7b764b5` 加工作区修改。图 14 更新图 02 的类与文件边界，按计划、调度、等待、提交、恢复划分职责。对应[运行机制](../../architecture/subagent-11-core.md#runtime)。
+
+## 11 至 13 · P0 目标设计与示例
 
 基于 `b7a2098` 的 2026-12-24 设计提案。图 12 仅展示主要路径，完整条件以[转换表](../../architecture/subagent-12-state.md)为准。
 
@@ -31,3 +35,77 @@ SVG 可无损放大；PNG 为 3600 像素宽。图内字段与调用来自本版
 | 11 核心架构 | [SVG](11-core.svg) | [PNG](11-core.png) | 3600 × 2520 |
 | 12 任务状态机 | [SVG](12-state.svg) | [PNG](12-state.png) | 3600 × 2520 |
 | 13 任务拆解 | [SVG](13-planning.svg) | [PNG](13-planning.png) | 3600 × 2520 |
+
+## 15 · 请求计时和反馈（2026-12-25，`243ccba` 工作区）
+
+```mermaid
+flowchart LR
+  subgraph I["Stage I  领取容量"]
+    Q(等待连接槽位) --> G(取得额度)
+  end
+  subgraph II["Stage II  模型请求"]
+    G --> T(首片 90 秒)
+    T -->|有效片段| S(流中空闲 45 秒)
+    T -->|首片超时| R{本步可重试}
+    R -->|至多一次| Q
+  end
+  subgraph III["Stage III  结算"]
+    R -->|否| E(超时)
+    S -->|停滞| E
+    S -->|正常完成| V(核验证据)
+    F(连接并发反馈) -.-> G
+  end
+  T -.-> F
+  S -.-> F
+  classDef input fill:#475569,color:white
+  classDef model fill:#4F46E5,color:white
+  classDef check fill:#D97706,color:white
+  classDef run fill:#0D9488,color:white
+  classDef result fill:#7C3AED,color:white
+  classDef risk fill:#E11D48,color:white
+  class Q input
+  class T,S model
+  class R check
+  class G,F run
+  class V result
+  class E risk
+  style I stroke-dasharray:5 4
+  style II stroke-dasharray:5 4
+  style III stroke-dasharray:5 4
+```
+
+图中展示普通子模型请求的默认值。任务总时限与取消信号贯穿所有阶段。虚线表示连接级反馈，实线表示执行顺序。
+
+## 16 · 非法参数的历史回放路径（2026-12-25，`243ccba` 工作区）
+
+```mermaid
+flowchart LR
+  subgraph A["Stage I  入站校验"]
+    I(工具调用) --> C{参数可解析}
+    C -->|否| E(拒绝执行并反馈位置)
+    C -->|是| V(权限与契约校验)
+  end
+  subgraph B["Stage II  回执与回放"]
+    E --> H(保存原文和错误回执)
+    H -.-> O(构造出站副本)
+    O --> R(非法参数用空对象占位)
+    R --> N(下一轮模型请求)
+  end
+  N -->|新的调用| I
+  classDef src fill:#475569,color:white
+  classDef check fill:#D97706,color:white
+  classDef error fill:#E11D48,color:white
+  classDef data fill:#7C3AED,color:white
+  classDef run fill:#0D9488,color:white
+  classDef model fill:#4F46E5,color:white
+  class I src
+  class C check
+  class E error
+  class H data
+  class O,R,V run
+  class N model
+  style A stroke-dasharray:5 4
+  style B stroke-dasharray:5 4
+```
+
+虚线表示只读取历史。回放副本不进入工具执行入口。

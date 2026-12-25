@@ -123,6 +123,68 @@ CREATE TABLE IF NOT EXISTS subagent_tasks (
 CREATE INDEX IF NOT EXISTS subagent_tasks_session ON subagent_tasks(session_id, created_at);
 CREATE INDEX IF NOT EXISTS subagent_tasks_retry ON subagent_tasks(session_id, retry_of) WHERE retry_of IS NOT NULL;
 
+-- 工作流只接管新登记的行。复用兼容 ID，旧会话和信箱外键无需迁移或回填。
+CREATE TABLE IF NOT EXISTS workflows (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL DEFAULT 1,
+  seq INTEGER NOT NULL DEFAULT 0,
+  deadline INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'active',
+  background INTEGER NOT NULL,
+  handed_off INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX IF NOT EXISTS workflows_session ON workflows(session_id);
+CREATE TABLE IF NOT EXISTS workflow_tasks (
+  id TEXT PRIMARY KEY REFERENCES subagent_tasks(id) ON DELETE CASCADE,
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  snapshot TEXT NOT NULL
+) STRICT;
+CREATE INDEX IF NOT EXISTS workflow_members ON workflow_tasks(workflow_id);
+CREATE TABLE IF NOT EXISTS workflow_plans (
+  task_id TEXT NOT NULL REFERENCES workflow_tasks(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL,
+  contract TEXT NOT NULL,
+  PRIMARY KEY(task_id, revision)
+) STRICT;
+CREATE TABLE IF NOT EXISTS workflow_attempts (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES workflow_tasks(id) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL,
+  revision INTEGER NOT NULL,
+  executor TEXT NOT NULL,
+  inputs TEXT NOT NULL,
+  state TEXT NOT NULL,
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  usage TEXT,
+  UNIQUE(task_id, epoch)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS workflow_active ON workflow_attempts(task_id) WHERE ended_at IS NULL;
+CREATE TABLE IF NOT EXISTS workflow_events (
+  workflow_id TEXT NOT NULL REFERENCES workflows(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL,
+  task_id TEXT NOT NULL REFERENCES workflow_tasks(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  epoch INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  wait_id TEXT,
+  wait_kind TEXT,
+  revision INTEGER NOT NULL,
+  PRIMARY KEY(workflow_id, seq),
+  UNIQUE(task_id, version)
+) STRICT;
+CREATE TABLE IF NOT EXISTS workflow_outputs (
+  task_id TEXT NOT NULL REFERENCES workflow_tasks(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  attempt_id TEXT NOT NULL REFERENCES workflow_attempts(id) ON DELETE CASCADE,
+  digest TEXT NOT NULL,
+  result TEXT NOT NULL,
+  PRIMARY KEY(task_id, version)
+) STRICT;
+
 -- 父端使用 NULL，分支使用真实任务 ID。会话删除时按外键同步清理，消息不能充当用户授权。
 CREATE TABLE IF NOT EXISTS subagent_mail (
   id TEXT PRIMARY KEY,

@@ -2,7 +2,7 @@
 
 > 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
-下方保留 21 个历史文件的基线索引。新增 capacity.ts、task-board.ts 和 mail.ts，当前共 24 个实现文件。最新签名和宿主调用见文末。
+下方保留 21 个历史文件的基线索引。新增 capacity.ts、task-board.ts 和 mail.ts，当时共 24 个实现文件。最新签名和宿主调用见文末。
 
 ## 01. `src/subagent.ts`
 
@@ -107,7 +107,7 @@
 [subagent-child/src/child-prompt.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-child/src/child-prompt.ts) · **提示词**
 
 - 主要符号：`makePrompt`、`buildInitialMessages`
-- 职责：构建角色/契约/范围/事实/证据与恢复历史，返回消息和 referenceIndex/prefixCount。
+- 职责：构建角色/契约/范围/事实/证据与恢复历史，返回消息和 referenceIndex/prefixCount。`makePrompt` 明确提示：同一份已读取的受控工具证据包含本任务负责的多条事实时，可直接复用证据编号并分别给出准确原文，无需为切换 `factKey` 重复读取同一文件。
 
 ## 16. `subagent-child/src/child-runner.ts`
 
@@ -161,7 +161,7 @@
 | [ownership-claim.ts](../../packages/subagent/subagent-recovery/src/ownership-claim.ts) · registerTask / read | 比较去重键指向的记录、契约指纹、目标与编号，读取快照 | 同步 SQLite 操作，冲突抛出 409 |
 | [child-runner.ts](../../packages/subagent/subagent-child/src/child-runner.ts) · needsVerification / snapshotReferences | 两个同步闭包分别返回待验证标记、预览和引文列表 | 由 checkpoint 写入快照，原文 Map 只留在任务中 |
 | [context-boundary.ts](../../packages/subagent/subagent-guardrails/src/context-boundary.ts) · selectContext / readEvidence | 显式引用生成预览、证据和原文 Map，按编号和偏移或关键字同步分页 | 缺失引用、越权、越界返回错误。受工具步数和令牌预算约束 |
-| [result-contract.ts](../../packages/subagent/subagent-contract/src/result-contract.ts) · assessResult | 执行器用首份验收结果作为 carried，返回重新核对的事实、验收项和缺口 | 不访问数据库，不从旧值覆盖显式无效引文 |
+| [result-contract.ts](../../packages/subagent/subagent-contract/src/result-contract.ts) · assessResult | 执行器用首份验收结果作为 carried，返回重新核对的事实、验收项和缺口；同任务内 `factKey` 属于 `contract.factKeys` 的受控工具证据可复用支撑多条本任务事实 | 不访问数据库，不从旧值覆盖显式无效引文，继续拒绝域外/无标签工具证据与越界事实 |
 
 对应回归见 [recovery-boundaries.test.mjs](../../packages/subagent/test/recovery-boundaries.test.mjs) 和 [brute-force-round5.test.mjs](../../packages/subagent/test/brute-force-round5.test.mjs)。
 
@@ -174,7 +174,7 @@
 | src/subagent.ts 与 subagent-contract/src/task-contract.ts | 门面新增 MANAGE_SPEC、delegationService。SIGNAL_SPEC 仅供子执行器。DELEGATE_SPEC 增加分工字段 | 工具说明由父轮及分支按权限注入 |
 | subagent-orchestration/src/delegation-policy.ts | parseDelegationPlan(raw) 同步返回 dispatch、external、channels、scheduling 与原计划。ParentDelegation.ownBackground(group, finished) 跟踪子组，close(detach?: boolean) 异步释放 | 非法类型、频道、依赖和未声明的后台写在启动前拒绝。正常移交才允许后台组继续 |
 | 同目录 orchestrator.ts | constructor(limits?: Partial<CapacityLimits>)。startPlan 返回 plan/assignments，attachBackground(ctx,parent,id) 和 addDependency(ctx,parent,id,source) 同步返回 void。queueAfter 等待追加边，launch 绑定容量和协作回调 | 复用原事务、权限和写锁，跨会话或已领取后不能改边 |
-| 同目录 capacity.ts | ChildCapacity.bind(ctx,signal,watchdog,priority=0): ResearchContext。acquire(keys,signal,watchdog,priority=0) 返回释放函数的 Promise，pump() 同步分配 | 取消从 Set 移除或归还 Map 计数。普通、压缩、复核模型流共用包装器 |
+| 同目录 capacity.ts | ChildCapacity.bind(ctx,signal,watchdog,priority=0,onWait?): ResearchContext。acquire(keys,signal,watchdog,priority=0,onWait?,maxConcurrency?) 返回释放函数的 Promise，pump() 同步分配 | 取消从 Set 移除或归还 Map 计数。普通、压缩、复核模型流共用包装器 |
 | 同目录 task-board.ts | TaskBoard.bind、validate、attach、upstream、checkEdge 同步校验和索引。endpoint(record) 产生协作接口。post/send 入队，until(ready,ms,signal) 异步等待，notify 派发，inspect(ids,args,signal) 返回查询快照，drain() 返回未读终态摘要 | 单父轮游标，先查后订阅，条件无解立即返回。消息等待回溯查环，异常释放监听 |
 | 同目录 tool-adapter.ts | delegationService(injected?) 返回同一注入或备用服务。runSubagentTool 异步分派 manage(args,ctx,service) 生成单条回执 | 越权拒绝，等待超时不取消，取消请求与最终结算分开 |
 | subagent-recovery/src/ownership-claim.ts 与 runtime-types.ts | registerTask 对比调度元数据。updateQueuedPlan(owner,record,ids,task?) 条件写库。RunningTask.replan 同步更新等待集合 | 更新失败抛 409，拒绝旧契约重放 |
@@ -190,7 +190,7 @@
 | 同目录 capacity.ts | resizeModelCapacity → resize(changes) 同步调额。bind 包装流，feedback(key,error?) 收缩或恢复，ceiling(key) 返回上限 | 非正整数抛 RangeError，缩容不取消在途流，释放时清理闲置租户 |
 | subagent-recovery/src/mail.ts | TaskBoard 调用 postLetter(owner,sender,recipient,kind,text,replyTo?) 返回 ID，receiveLetter(owner,id,recipient) 登记收取。manage 调 mailHistory(owner,id) 返回有序行 | 同步 SQLite。身份不符或重复答复拒绝，历史查询不登记已读 |
 | subagent-recovery/src/ownership-claim.ts | completedWriteHash(owner,id,path) 返回最终版本或 undefined。backgroundGroups() 返回可恢复组迭代器，reclaimBackground(owner,prior,fingerprint) 返回原 ID 新句柄所用记录，releaseBackground(id) 标记停机 | 条件更新，重新领取失败回滚。主动取消、耗尽预算或不安全写入不重放 |
-| ../runtime/src/background.ts、bootstrap.ts | backgroundContext(owner) 异步装配上下文。启动调用 restoreBackground(resolve) 返回 resumed、deferred 两个 ID 数组。退出调用 close(true) 等待收尾 | 权限重查、过期过滤、按组隔离失败，服务启动不等待模型完成 |
+| ../runtime/src/background.ts、bootstrap.ts | backgroundContext(owner) 异步装配上下文（含独立 `trace` 记录器与 `commandApproval`）。启动调用 restoreBackground(resolve) 返回 resumed、deferred 两个 ID 数组。退出调用 close(true) 等待收尾 | 权限重查、过期过滤、按分支/子图隔离失败，服务启动不等待模型完成 |
 | subagent-child/src/child-runner.ts | runSubagentTask(input) 异步返回 TaskRecord。阶段换版时递归一次并携带 recompute | 不重置步骤、工具、token 或超时，丢弃陈旧推导 |
 
 ## 共享路径解析依赖（2026-12-25，429cc15 本地集成）
@@ -202,3 +202,36 @@
 ## 子任务审批入口（2026-12-25，main@5fec41a 本地改动）
 
 `packages/agent-loop/src/run.ts` 的 `ExecCtx.confirm(callId, tool, req, signal?, onPending?, approvalPolicy?)` 返回 `Promise<boolean>`。主工具使用登记名，委派回调使用实际子调用的 `child:工具名`，继续转发取消信号和待审批通知。子任务从 scope.find 取得策略，经 `subagent-recovery/src/runtime-types.ts` 的 ResearchContext.confirm 末尾可选参数 `approvalPolicy?: ToolMeta["approvalPolicy"]` 传递。主轮使用派发时取得的元数据。`packages/subagent/subagent-child/src/child-runner.ts` 的独立入口没有父轮回调时使用同样的工具名规则。结束时清理通知并恢复计时。授权以同账号、同会话、同作用域工具为单位，同会话不同子任务可复用同名子工具的临时许可。参见[授权与控制接口](terminal-runtime.md)和 `packages/permissions/test/approvals.test.mjs`。
+
+## 2026-12-25 · 工作流函数索引
+
+`7b764b5` 加本轮工作区修改。当前 30 个 TypeScript 实现文件，旧索引中的 orchestrator.ts 方法以本节为准。相对路径从 packages/subagent 开始。
+
+| 文件与入口 | 输入、输出、调用及资源边界 |
+| --- | --- |
+| subagent-contract/src/task-machine.ts | TaskMachine.initial(deadline) → MachineTask。reduce(task,event,facts) 与 escalate(task,intent) 同步返回新快照，非法事件抛错。compareProjection(task,status) 返回匹配与阶段可知性 |
+| subagent-orchestration/src/plan-compiler.ts | parseDelegationPlan 校验契约、任务键、输出、依赖、阶段与备用来源。PlanCompiler.compile(input,disabled,resolve) 同步返回 plan、external、readOnly，失败不派发。delegation-policy.ts 保留解析导出和 ParentDelegation，ownBackground 接收移交回调，close(true) 调用 |
+| subagent-orchestration/src/orchestrator.ts、workflow-engine.ts | 兼容类继承 WorkflowEngine。构造参数为可选容量、模式、旁路订阅。start、continueTask、startPlan 同步返回句柄，single、registerAssignments、admit 在事务内登记。replan 修改排队计划。recoverTasks 和 restoreBackground 异步重建依赖（按分支隔离故障，detached 保留 trace 且收紧审批为 ask）。routedContext 按角色解析专用模型并写入指纹与 providerId。reconcileWriteReview 人工解除 external_effect 写锁。pruneHistory 委托清理过期终态工作流冗余事件与旧计划。cancel 先登记停止，close 等待运行项释放 |
+| subagent-orchestration/src/task-scheduler.ts、capacity.ts | queueAfter(prepared,upstream,ctx,parent) → Assignment。按直接上游完成事件唤醒，改图中止旧控制器。launch(prepared,ctx,parent?) 绑定凭据、超时、聊天、容量、角色路由/维护模型和子执行器。ChildCapacity.bind 可接收 onWait，真正排队时才登记，领取和取消释放等待；`withStreamTimeout` / `isCapacityBound` 让压缩与复核超时在获取容量额度后再起算。finally 清理看门狗、定时器与运行表 |
+| subagent-orchestration/src/shadow.ts | observeShadow(assignment,report?) 订阅现有 finished，传出 ShadowReport，失败不干扰原任务 |
+| subagent-recovery/src/workflow-store.ts | inspectWorkflowTask(owner,id) → Cursor 或 undefined。readWorkflowEvents(owner,workflowId,after=0,taskId?: string) 每页最多 200 行。enroll、claimQueued、revisePlan、finishWorkflow、interruptWorkflow、reclaimWorkflow、restoreAccepted 在登记、改图、结算、恢复事务中调用。move 计算转换，save 对比版本和序号再追加事件 |
+| 同上 | leaseFor 与 ownsAttempt 获取和核对凭据。park 返回一次唤醒闭包。beginVerification、replaceStage、requestCancel、handOff 分别登记候选、换版、取消和移交。同步事务失败回滚，无网络 I/O |
+| subagent-recovery/src/ownership-claim.ts、subagent-orchestration/src/write-lock.ts | updateQueuedPlan 返回下一任务版本，startQueuedTask 校验预期版本和阶段准入。checkpointTask、settleTask 接收可选 Lease。settleInterrupted 与失主处理同事务。pendingWriteReviews(owner) 仅锁定 `state='blocked'` 且 `blocker='external_effect'`（或失主 `running`）且无 `retry:<id>` 的路径，WriteLockCoordinator 在父写与批次准入时检查。reconcileWriteReview(owner, id) 通过 `reconciled_cancel` 或 `abandoned` 解除锁定并清除 blocker/stopIntent；`inspectWorkflowTasks` 批量投影 `TaskWorkflowView`；`pruneWorkflowHistory` 仅裁剪过期终态工作流历史；`beginRetryBackoff` / `resumeAfterBackoff` 支撑瞬时故障指数退避与代次递增；HTTP `GET ?workflowId=&after=` 返回增量事件，`PATCH ?taskId=<id>` 支持 `{ acknowledgeWrites: true }` |
+| packages/protocol/src/lib/settings.ts、packages/llm/src/index.ts | `SUBAGENT_MODEL_ROLES` 与 `resolveSubagentModel` 校验角色模型覆盖并在连接缺失时回退；`makeSubagentResolver` 为聊天、独立接口和后台恢复统一装配 `resolveProvider` |
+| subagent-child/src/child-runner.ts | runSubagentTask(input) → Promise&lt;TaskRecord&gt;。suspend 记录审批、消息和最终输入等待。换版最多重算一次并沿用原预算，信号取消后不唤醒已停止的执行者 |
+
+验证入口见[测试索引](subagent-tests.md)。工具实现、终端和前端接口未随此次改动重写。
+
+## 2026-12-25 增补（`243ccba` 工作区）
+
+- `budgetLimits(role,input,contextWindow)` 同步补齐双阈值。`ChildCapacity.connectionLimit(maxConcurrency?)` 计算上限，`feedback(key,maxConcurrency,sample)` 用 busy、slow、fast、error 调整内存配额。`bind` 返回的异步流在领取额度后起算首片时限，`finally` 清定时器并释放配额。
+- `assessResult` 在证据过滤后调用 `emptyFinding(value: string)`。`readReviewConcern(text,excerpts,verified=false)` 返回待复核歧义或 undefined。`ParentDelegation.validate(records,statusOf?)` 冲突时调用 `readTaskStatus(owner,id): TaskStatus | undefined`，按会话和用户只读状态列，拒绝重复登记并提示可用入口。
+- `packages/agent-loop/src/args.ts` 中 `parseToolArgs(raw)` 解析失败后用 `repairObject` 同步得到修复文本和原文偏移数组。`syntaxOffset` 优先用解析器位置，再尝试 V8 的错误片段，不能定位时回退到末尾。报错窗口左右各最多 80 个 UTF-16 码元。`normalizeArgs` 仅回写成功修复的参数。
+- `packages/ui/src/lib/client.ts` 中 `workflowEvents(id,workflowId,after,signal,taskId?)` 异步读取事件与下一游标。路由把 taskId 传入 `readWorkflowEvents` 的第 4 个参数。条件由固定 SQL 片段与绑定参数构成。
+- `evals/checks.mjs` 中 `hasAnswerNumber(answer,expected)` 比较完整数字。`checkTraceSelection(filename,sessionId)` 只读 SQLite，按 rowid 逐条解压请求并检查统计归属，成功返回 null，失败返回诊断，finally 关闭数据库。`run.mjs` 用可取消定时器在相邻执行间等待。
+
+## 2026-12-25 回放与压测判分接口（`243ccba` 工作区）
+
+- `packages/llm/src/providers/openai-compatible.ts` 导出同步纯函数 `replayArguments(raw: string): string`。复用 `isCompleteJson` 验证，合法字符串保持字节表示，非法值返回 `"{}"`。调用方为本文件的 `toOpenAI` 和 `openai-responses.ts` 的 `toResponsesInput`，不用于执行工具或解析入站流。
+- `makePrompt` 由 `buildInitialMessages` 调用，使用传入的事实键生成结构化样例。`runSubagentTask` 的内部 `runSteps` 在收尾时追加允许键提示，不增加模型轮数和权限。
+- `evals/checks.mjs` 的 `hasAnswerJson(answer, expected)` 返回指定属性是否逐项相等，非法 JSON 返回 false。`checkSubagentTasks(tasks, checks, add)` 将数量上下界、全量完成和指定状态逐项提交给 `grade` 的回调，沿用独立判分。

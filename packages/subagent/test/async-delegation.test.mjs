@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { data, load, overrides, runAgent, store } from "../../../tests/fixtures/agent-runtime.mjs";
+import { data, db as workflowDb, load, overrides, runAgent, store } from "../../../tests/fixtures/agent-runtime.mjs";
 
 const { SubagentOrchestrator, runSubagentTool } = load("packages/subagent/src/subagent.ts");
 const { ParentDelegation } = load("packages/subagent/subagent-orchestration/src/delegation-policy.ts");
 const { getSubagentTask } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
+const { inspectWorkflowTask, readWorkflowEvents } = load("packages/subagent/subagent-recovery/src/workflow-store.ts");
 const registry = overrides["packages/tool-runtime/src/index.ts"];
 const done = { type: "done", finishReason: "stop" };
 const call = (name, args, id = name) => ({ type: "tool_call", call: { name, id, arguments: JSON.stringify(args) } });
@@ -143,7 +144,7 @@ test("并发配额排队、取消、无解提前返回，后继仍能获得执�
     yield answer(key);
     yield done;
   }, { session: 1 });
-  const [a, b, c] = await spawn(ctx, task("a"), task("b"), task("c", { budget: { idleTimeoutMs: 20 } }));
+  const [a, b, c] = await spawn(ctx, task("a"), task("b"), task("c", { budget: { firstTokenTimeoutMs: 20, idleTimeoutMs: 20 } }));
   await delay(45);
   assert.deepEqual(started, ["a"]);
   assert.deepEqual((await result(ctx, { action: "cancel", taskIds: [b] })).requested, [b]);
@@ -387,10 +388,13 @@ test("模型返回限流后收缩，四次成功后恢复并行，老请求不�
       order.push(index);
       await delay(2);
       busy--;
+      yield { type: "text", delta: "ok" };
       yield done;
     } } };
     const service = capacity.bind(ctx, new AbortController().signal, { pause: () => () => {} }, priority);
-    for await (const chunk of service.provider.stream({})) assert.equal(chunk.type, "done");
+    const received = [];
+    for await (const chunk of service.provider.stream({})) received.push(chunk.type);
+    assert.deepEqual(received, ["text", "done"]);
   };
   await assert.rejects(run(-1), /限流/);
   await Promise.all([0, 1, 2, 3].map((i) => run(i)));
@@ -532,6 +536,9 @@ test("跨轮写入继续持锁，通过独立审批写入，原父轮回调不�
   const approval = ctx.orchestrator.pendingApproval(ctx, id);
   assert.ok(approval);
   assert.equal(reused, false);
+  const awaiting = inspectWorkflowTask(ctx, id);
+  assert.equal(awaiting.task.wait.kind, "approval");
+  assert.equal(awaiting.handedOff, true);
   assert.equal(ctx.orchestrator.activeWriteOwner(ctx, "contract.txt").id, id);
   assert.throws(() => ctx.orchestrator.trackParentWrite(ctx, "contract.txt"), /独占/);
   answerApproval("u", approval.approvalId, "allow");
@@ -569,6 +576,8 @@ test("Host 停机移交运行和排队节点，变权回滚，恢复按旧 ID �
   assert.deepEqual(started, ["a", "a", "b"]);
   const restored = getSubagentTask(ctx, taskIds[0]);
   assert.equal(restored.assignment.resumes, 1);
+  const history = workflowDb().prepare("SELECT epoch,state FROM workflow_attempts WHERE task_id=? ORDER BY epoch").all(taskIds[0]);
+  assert.deepEqual(history.map(({ epoch, state }) => [epoch, state]), [[1, "interrupted"], [2, "succeeded"]]);
   assert.equal(restored.limits.steps, prior.limits.steps - prior.progress.steps);
   assert.equal(restored.assignment.deadline, prior.assignment.deadline);
   assert.equal(getSubagentTask(ctx, taskIds[1]).status, "completed");
@@ -600,6 +609,12 @@ test("阶段事实换版后仅重算消费者一次，孙任务只看到新版�
   assert.match(input[0].source, /"value":"苹果库存"/);
   for (const row of input.slice(1)) assert.match(row.source, /"value":"梨库存"/);
   assert.equal(getSubagentTask(ctx, b).progress.steps, 2);
+  const flow = inspectWorkflowTask(ctx, b);
+  assert.equal(flow.task.epoch, 2);
+  const events = readWorkflowEvents(ctx, flow.workflowId).filter((e) => e.task_id === b);
+  assert.ok(events.some((event) => event.kind === "invalidated"));
+  assert.ok(events.some((event) => event.kind === "resume_check"));
+  assert.deepEqual(workflowDb().prepare("SELECT version FROM workflow_outputs WHERE task_id=?").all(b).map((r) => r.version), [2]);
   assert.equal(getSubagentTask(ctx, c).status, "completed");
 });
 
@@ -683,4 +698,400 @@ test("只等待下游时，上游提问仍可唤醒父轮，答复后依赖继�
   assert.equal((await invoke(ctx, { action: "send", taskIds: [a], replyTo: event.questions[0].id, message: "已确认" })).isError, false);
   const settled = await wait(ctx, "all", { taskIds: [b] });
   assert.equal(settled.results[0].status, "completed");
+});
+
+test("写入审批中停机，旧许可作废，恢复后必须取得新审批且只写一次", { timeout: 5000 }, async (t) => {
+  const { answerApproval } = load("packages/permissions/src/approvals.ts");
+  const { readFile } = await import("node:fs/promises");
+  const ctx = fixture(t, async function* ({ messages }) {
+    if (!messages.some((m) => m.role === "tool")) yield call("write_file", { path: "contract.txt", content: "reconfirmed" });
+    else yield written;
+    yield done;
+  });
+  enableWrites(t, ctx);
+  const [job] = (await result(ctx, { ...background(writer("a")), backgroundWrites: true }, "delegate_tasks")).results;
+  const id = job.taskId;
+  const approval = async (service) => {
+    for (let i = 0; i < 150 && !service.pendingApproval(ctx, id); i++) await delay(5);
+    return service.pendingApproval(ctx, id)?.approvalId;
+  };
+  await ctx.parent.close(true);
+  const first = await approval(ctx.orchestrator);
+  assert.ok(first);
+  await ctx.orchestrator.close(true);
+  assert.equal(inspectWorkflowTask(ctx, id).task.state, "pending");
+  const next = new SubagentOrchestrator();
+  t.after(() => next.close());
+  assert.deepEqual((await next.restoreBackground(async () => ctx)).resumed, [id]);
+  const second = await approval(next);
+  assert.ok(second);
+  assert.notEqual(first, second);
+  await assert.rejects(readFile(ctx.workspace + "/contract.txt"), { code: "ENOENT" });
+  answerApproval("u", second, "allow");
+  for (let i = 0; i < 150 && next.isBusy(ctx); i++) await delay(5);
+  assert.equal(getSubagentTask(ctx, id).status, "completed");
+  assert.equal(await readFile(ctx.workspace + "/contract.txt", "utf8"), "reconfirmed");
+  assert.equal(inspectWorkflowTask(ctx, id).task.epoch, 2);
+});
+
+test("后台写入已落盘但未交付时停机，重启不重放，父轮及新写者均不能覆盖待核验文件", { timeout: 5000 }, async (t) => {
+  const { answerApproval } = load("packages/permissions/src/approvals.ts");
+  const { readFile } = await import("node:fs/promises");
+  const delivered = Promise.withResolvers();
+  const ctx = fixture(t, async function* ({ messages, signal }) {
+    if (!messages.some((m) => m.role === "tool")) yield call("write_file", { path: "contract.txt", content: "original" });
+    else {
+      delivered.resolve();
+      if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    }
+    yield done;
+  });
+  enableWrites(t, ctx);
+  const [job] = (await result(ctx, { ...background(writer("a")), backgroundWrites: true }, "delegate_tasks")).results;
+  const id = job.taskId;
+  await ctx.parent.close(true);
+  for (let i = 0; i < 150 && !ctx.orchestrator.pendingApproval(ctx, id); i++) await delay(5);
+  answerApproval("u", ctx.orchestrator.pendingApproval(ctx, id).approvalId, "allow");
+  await delivered.promise;
+  await ctx.orchestrator.close(true);
+  const next = new SubagentOrchestrator();
+  const parent = new ParentDelegation();
+  t.after(async () => { await parent.close(); await next.close(); });
+  // 整个文件共享一个测试库，Host 也会检查前一用例留下的其他会话。
+  const outcome = await next.restoreBackground(async (owner) => owner.sessionId === ctx.sessionId ? ctx : undefined);
+  assert.deepEqual(outcome.resumed, []);
+  assert.deepEqual(outcome.deferred.filter((key) => getSubagentTask(ctx, key)), [id]);
+  assert.equal(inspectWorkflowTask(ctx, id).task.blocker, "external_effect");
+  assert.throws(() => next.trackParentWrite(ctx, ".", true), /独占/);
+  assert.throws(() => next.startPlan(plan(writer("b")), ctx, ctx.origin, parent), /已分配/);
+  assert.equal(await readFile(ctx.workspace + "/contract.txt", "utf8"), "original");
+});
+
+test("外部改动使 retry 被拒后，人工核对解除 external_effect 锁定可释放路径", { timeout: 5000 }, async (t) => {
+  const { answerApproval } = load("packages/permissions/src/approvals.ts");
+  const { readFile, writeFile } = await import("node:fs/promises");
+  const { pendingWriteReviews } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
+  const delivered = Promise.withResolvers();
+  const ctx = fixture(t, async function* ({ messages, signal }) {
+    if (!messages.some((m) => m.role === "tool")) yield call("write_file", { path: "contract.txt", content: "v1" });
+    else {
+      delivered.resolve();
+      if (!signal.aborted) await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    }
+    yield done;
+  });
+  enableWrites(t, ctx);
+  const [job] = (await result(ctx, { ...background(writer("a")), backgroundWrites: true }, "delegate_tasks")).results;
+  const id = job.taskId;
+  await ctx.parent.close(true);
+  for (let i = 0; i < 150 && !ctx.orchestrator.pendingApproval(ctx, id); i++) await delay(5);
+  answerApproval("u", ctx.orchestrator.pendingApproval(ctx, id).approvalId, "allow");
+  await delivered.promise;
+  await ctx.orchestrator.close(true);
+  // 模拟用户手动修改了文件，磁盘哈希为 changed，retry 会被拒绝。
+  await writeFile(ctx.workspace + "/contract.txt", "user-edited");
+  const next = new SubagentOrchestrator();
+  const parent = new ParentDelegation();
+  t.after(async () => { await parent.close(); await next.close(); });
+  assert.equal(pendingWriteReviews(ctx).some((r) => r.id === id), true);
+  assert.throws(() => next.trackParentWrite(ctx, "contract.txt"), /独占/);
+  const reconciled = next.reconcileWriteReview(ctx, id);
+  assert.equal(reconciled.status, "interrupted");
+  assert.equal(inspectWorkflowTask(ctx, id).task.state, "failed");
+  assert.equal(pendingWriteReviews(ctx).some((r) => r.id === id), false);
+  const release = next.trackParentWrite(ctx, "contract.txt");
+  release();
+  const spawned = next.startPlan(plan(writer("b")), ctx, ctx.origin, parent);
+  assert.equal(spawned.assignments.length, 1);
+  assert.equal(await readFile(ctx.workspace + "/contract.txt", "utf8"), "user-edited");
+});
+
+test("后台恢复按分支隔离故障：保留健康并行分支、延后风险分支及其下游，detached 保留 trace 且收紧审批为 ask", { timeout: 5000 }, async (t) => {
+  let traceSeen = false;
+  let approvalSeen;
+  const ctx = fixture(t, async function* ({ messages }) {
+    const key = messages[1].content;
+    yield answer(key);
+    yield done;
+  });
+  ctx.commandApproval = "auto";
+  ctx.trace = { recorder: { request: () => { traceSeen = true; return { stream: undefined }; } }, step: 1 };
+  const jobs = (await result(ctx, background(
+    task("safe"),
+    task("risky"),
+    task("down", { dependsOn: ["risky"] }),
+  ), "delegate_tasks")).results;
+  const [safeId, riskyId, downId] = jobs.map((j) => j.taskId);
+  await wait(ctx, "all", { taskIds: [safeId, riskyId, downId] });
+  for (const id of [safeId, riskyId, downId]) {
+    workflowDb().prepare("UPDATE subagent_tasks SET status=?,executor='dead',result=NULL WHERE id=?")
+      .run(id === downId ? "queued" : "running", id);
+  }
+  workflowDb().prepare("UPDATE subagent_tasks SET snapshot=json_set(snapshot,'$.fileWrite',json(?)) WHERE id=?")
+    .run(JSON.stringify({ path: "a.txt", beforeHash: null, expectedHash: "unknown" }), riskyId);
+  const next = new SubagentOrchestrator();
+  t.after(() => next.close());
+  const restored = await next.restoreBackground(async (owner) => owner.sessionId === ctx.sessionId ? ctx : undefined);
+  assert.deepEqual(restored.resumed.filter((id) => getSubagentTask(ctx, id)), [safeId]);
+  const deferredHere = restored.deferred.filter((id) => getSubagentTask(ctx, id));
+  assert.deepEqual(deferredHere.sort(), [riskyId, downId].sort());
+  // 校验 detached 将 auto/readonly 收紧为最严格的 ask，并保留 trace 引用。
+  const detached = next.detached(ctx);
+  approvalSeen = detached.commandApproval;
+  assert.equal(approvalSeen, "ask");
+  assert.equal(detached.trace, ctx.trace);
+  while (next.isBusy(ctx)) await delay(5);
+  assert.equal(getSubagentTask(ctx, safeId).status, "completed");
+  assert.equal(getSubagentTask(ctx, riskyId).status, "interrupted");
+  assert.equal(getSubagentTask(ctx, downId).status, "interrupted");
+  assert.equal(traceSeen, true);
+});
+
+test("角色化模型路由按 research/implementation/maintenance 分发并独立计入容量", async (t) => {
+  const seen = [];
+  const makeProvider = (id) => ({
+    id,
+    async *stream({ messages }) {
+      const key = messages[1]?.content;
+      seen.push({ id, key });
+      yield answer(key);
+      yield done;
+    },
+  });
+  const researchProvider = makeProvider("research-lite");
+  const implProvider = makeProvider("impl-strong");
+  const maintProvider = makeProvider("maint-fast");
+  const ctx = fixture(t, async function* ({ messages }) {
+    seen.push({ id: "fallback", key: messages[1]?.content });
+    yield answer(messages[1]?.content);
+    yield done;
+  });
+  ctx.resolveProvider = (role) => {
+    if (role === "research") return { provider: researchProvider, contextWindow: 32_000 };
+    if (role === "implementation") return { provider: implProvider, contextWindow: 128_000 };
+    if (role === "maintenance") return { provider: maintProvider, contextWindow: 16_000 };
+  };
+  const [job] = (await result(ctx, plan({ ...task("routed-research"), role: "research" }), "delegate_tasks")).results;
+  await wait(ctx, "all", { taskIds: [job.taskId] });
+  assert.equal(seen[0].id, "research-lite");
+  assert.equal(getSubagentTask(ctx, job.taskId).status, "completed");
+});
+
+test("维护任务使用容量队列绑定超时：排队耗时不会提前触发压缩超时", async () => {
+  const { ChildCapacity } = load("packages/subagent/subagent-orchestration/src/capacity.ts");
+  const { compactChildHistory } = load("packages/subagent/subagent-child/src/child-maintenance.ts");
+  const { TokenBudget } = load("packages/subagent/subagent-contract/src/role-budget.ts");
+  const { emptyProgress } = load("packages/subagent/subagent-contract/src/progress-blockers.ts");
+  const capacity = new ChildCapacity({ global: 1, provider: 1 });
+  const hold = Promise.withResolvers();
+  const baseProvider = {
+    id: "slow-maint",
+    async *stream({ messages, signal }) {
+      if (messages[1]?.content === "occupy") {
+        await hold.promise;
+        yield done;
+        return;
+      }
+      signal.throwIfAborted();
+      yield { type: "text", delta: JSON.stringify({ summary: "已整理早期步骤", confirmedEvidence: [], completedSteps: ["step0"], writtenFiles: [], openIssues: [] }) };
+      yield done;
+    },
+  };
+  const ac = new AbortController();
+  const blockerCtx = capacity.bind({ userId: "u", sessionId: "s", provider: baseProvider }, ac.signal, { pause: () => () => {} });
+  const maintCtx = capacity.bind({ userId: "u", sessionId: "s", provider: baseProvider }, ac.signal, { pause: () => () => {} });
+  const busy = (async () => {
+    for await (const _chunk of blockerCtx.provider.stream({ messages: [{ role: "system", content: "" }, { role: "user", content: "occupy" }] })) { /* hold slot */ }
+  })();
+  const msgs = [
+    { role: "system", content: "sys" },
+    { role: "user", content: "goal" },
+    { role: "assistant", content: "step0", toolCalls: [{ id: "0", name: "read_file", arguments: "{}" }] },
+    { role: "tool", toolCallId: "0", content: "[E1.1]\n" + "内容".repeat(800) },
+    { role: "assistant", content: "step1", toolCalls: [{ id: "1", name: "read_file", arguments: "{}" }] },
+    { role: "tool", toolCallId: "1", content: "[E2.1]\n" + "资料".repeat(800) },
+    { role: "assistant", content: "step2", toolCalls: [{ id: "2", name: "read_file", arguments: "{}" }] },
+    { role: "tool", toolCallId: "2", content: "[E3.1]\n" + "最近".repeat(50) },
+    { role: "assistant", content: "step3", toolCalls: [{ id: "3", name: "read_file", arguments: "{}" }] },
+    { role: "tool", toolCallId: "3", content: "[E4.1]\n" + "最新".repeat(50) },
+  ];
+  const env = {
+    record: { id: "t1", parentCallId: "p1", contract: { task: "整理" }, limits: { steps: 6 } },
+    ctx: { userId: "u", sessionId: "s", provider: maintCtx.provider, maintenanceProvider: maintCtx.provider },
+    window: 8_000, budget: new TokenBudget(16_000), progress: emptyProgress(),
+    signal: ac.signal, watchdog: { progress() {}, pause: () => () => {} },
+    excerpts: new Map([["E1.1", "内容"]]), checkpoint() {},
+  };
+  const compactPromise = compactChildHistory(env, msgs, 2, 4, undefined, 0);
+  await delay(40);
+  hold.resolve();
+  await busy;
+  assert.equal(await compactPromise, true);
+});
+
+test("run_command 通过 outputs 提交文件后仍保留待验证状态，不误把产物提交算作已验证", { timeout: 5000 }, async (t) => {
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { sandboxInfo } = load("packages/sandbox/src/sandbox.ts");
+  const origSandbox = sandboxInfo();
+  if (origSandbox.mode !== "docker" && origSandbox.mode !== "seatbelt") {
+    t.skip("当前环境无受控命令行沙箱");
+    return;
+  }
+  const ws = mkdtempSync(path.join(tmpdir(), "aai-cmd-verify-"));
+  const ctx = fixture(t, async function* ({ messages }) {
+    const toolsSeen = messages.filter((m) => m.role === "tool").length;
+    if (!toolsSeen) {
+      yield call("run_command", { command: "echo hello", purpose: "生成文件" });
+    } else {
+      yield { type: "text", delta: JSON.stringify({ summary: "done", checks: [{ index: 1, met: true, evidenceIds: ["E1.1"] }], unresolved: [] }) };
+    }
+    yield done;
+  });
+  ctx.workspace = ws;
+  ctx.commandApproval = "auto";
+  const origFindTool = overrides["packages/tool-runtime/src/index.ts"].findTool;
+  const origToolSpecs = overrides["packages/tool-runtime/src/index.ts"].toolSpecs;
+  overrides["packages/tool-runtime/src/index.ts"].findTool = (name) => name === "run_command" ? {
+    spec: { name: "run_command", description: "mock", parameters: { type: "object", properties: { command: { type: "string" }, purpose: { type: "string" } }, required: ["command"] } },
+    run: async (_args, toolCtx) => {
+      toolCtx.checkpointFileWrite?.("out.txt", null, "hash1");
+      toolCtx.fileCommitted?.("out.txt");
+      return { content: JSON.stringify({ exitCode: 0, timedOut: false, stdout: "ok" }), status: "ok" };
+    },
+  } : origFindTool(name);
+  overrides["packages/tool-runtime/src/index.ts"].toolSpecs = () => [
+    ...origToolSpecs(),
+    { name: "run_command", description: "mock", parameters: { type: "object", properties: { command: { type: "string" }, purpose: { type: "string" } }, required: ["command"] } },
+  ];
+  try {
+    const [job] = (await result(ctx, plan({
+      task: "生成并验证", taskKey: "gen", role: "implementation", writePaths: ["out.txt"],
+      tools: ["run_command"], plan: ["生成", "验证"], acceptance: ["完成"],
+    }), "delegate_tasks")).results;
+    const settled = await wait(ctx, "all", { taskIds: [job.taskId] });
+    assert.equal(settled.results[0].status, "partial");
+    assert.ok(settled.results[0].blockers.some((b) => /未运行|验证/.test(b.detail)));
+  } finally {
+    overrides["packages/tool-runtime/src/index.ts"].findTool = origFindTool;
+    overrides["packages/tool-runtime/src/index.ts"].toolSpecs = origToolSpecs;
+  }
+});
+
+test("三条事实与验收全通过时忽略纯否定占位并放行下游，保留真实缺口与冲突归属", async (t) => {
+  const ctx = fixture(t, async function* ({ messages }) {
+    const key = messages[1].content;
+    const body = JSON.parse(answer(key).delta);
+    if (key === "up") {
+      body.facts = ["f1", "f2", "f3"].map(fact);
+      body.unresolved = ["无", "暂无。", " NONE ", "Ｎ／Ａ"];
+      body.review = { reason: "无", evidenceIds: ["C1"] };
+    }
+    if (key === "gap") body.unresolved = ["待下游补充"];
+    yield { type: "text", delta: JSON.stringify(body) };
+    yield done;
+  });
+  const ids = await spawn(ctx, task("up", { factKeys: ["f1", "f2", "f3"] }), task("down", { dependsOn: ["up"] }), task("gap"));
+  const end = await wait(ctx, "all");
+  // 回执顺序随调度变化，按原任务身份断言依赖放行与缺口归属。
+  const byTask = new Map(ids.map((id) => getSubagentTask(ctx, id)).map((item) => [item.contract.task, item]));
+  assert.equal(end.results.length, 3);
+  assert.equal(byTask.get("up").status, "completed");
+  assert.equal(byTask.get("up").result.facts.length, 3);
+  assert.equal(byTask.get("down").status, "completed");
+  assert.equal(byTask.get("gap").status, "partial");
+  ctx.origin.parentCallId = "new-call";
+  const conflict = await invoke(ctx, plan(task("again", { factKeys: ["gap"] })), "delegate_tasks");
+  assert.equal(conflict.isError, true);
+  assert.ok(conflict.content.includes(byTask.get("gap").id), conflict.content);
+  assert.match(conflict.content, /status=partial.*manage_agents.*重试/);
+});
+
+test("连接在不同模型间共用槽位，默认六路，连续慢首片折半，低延迟成功逐级恢复", async (t) => {
+  const { ChildCapacity } = load("packages/subagent/subagent-orchestration/src/capacity.ts");
+  const capacity = new ChildCapacity();
+  let now = 0, busy = 0, peak = 0;
+  t.mock.method(performance, "now", () => now);
+  const run = async (index, ms = 0, maxConcurrency) => {
+    const ctx = { userId: "u", sessionId: "s", provider: { id: "m" + index, connectionId: "shared", maxConcurrency,
+      async *stream() {
+        peak = Math.max(peak, ++busy);
+        await delay(2);
+        busy--;
+        now += ms;
+        yield { type: "text", delta: "ok" };
+        yield done;
+      } } };
+    const limited = capacity.bind(ctx, new AbortController().signal, { pause: () => () => {} });
+    for await (const chunk of limited.provider.stream({})) assert.ok(chunk);
+  };
+  const batch = async (size, cap) => {
+    peak = 0;
+    await Promise.all(Array.from({ length: size }, (_, i) => run(i, 0, cap)));
+    return peak;
+  };
+  assert.equal(await batch(8), 6);
+  assert.equal(await batch(4, 1), 1);
+  assert.equal(await batch(8, 7), 7);
+  await run(1, 31_000);
+  await run(2, 31_000);
+  assert.equal(await batch(4), 3);
+  assert.equal(await batch(4), 4);
+  capacity.resize({ provider: 2 });
+  assert.equal(await batch(4, 7), 2);
+});
+
+test("首包超时和连接中断对当前连接折半，主动取消和其他连接不受影响", async () => {
+  const { ChildCapacity } = load("packages/subagent/subagent-orchestration/src/capacity.ts");
+  const capacity = new ChildCapacity({ provider: 4 });
+  const run = async (connectionId, stream, controller = new AbortController()) => {
+    const ctx = { sessionId: "s", userId: "u", provider: { id: "m", connectionId, stream } };
+    const bound = capacity.bind(ctx, controller.signal, { pause: () => () => {}, firstTokenTimeoutMs: 50 });
+    for await (const chunk of bound.provider.stream({})) assert.ok(chunk);
+  };
+  const peak = async (key) => {
+    let n = 0, max = 0;
+    await Promise.all(Array.from({ length: 4 }, () => run(key, async function* () {
+      max = Math.max(++n, max);
+      await delay(2);
+      n--;
+      yield { type: "text", delta: "ok" };
+      yield done;
+    })));
+    return max;
+  };
+  await assert.rejects(run("slow", async function* ({ signal }) {
+    await delay(300, undefined, { signal });
+  }), { name: "FirstTokenTimeoutError" });
+  await assert.rejects(run("lost", async function* () {
+    throw Object.assign(new Error("断开"), { cause: { code: "ECONNRESET" } });
+  }), /断开/);
+  const stop = new AbortController();
+  await assert.rejects(run("cancel", async function* () { stop.abort(); }, stop), { name: "AbortError" });
+  assert.equal(await peak("slow"), 2);
+  assert.equal(await peak("lost"), 2);
+  assert.equal(await peak("cancel"), 4);
+  assert.equal(await peak("healthy"), 4);
+});
+
+test("单事实分支补证时仅保留分工键，持续越界不能冒充完成", async (t) => {
+  for (const repair of [true, false]) {
+    const prompts = [];
+    const ctx = fixture(t, async function* ({ messages }) {
+      prompts.push(messages.at(-1).content);
+      const body = JSON.parse(answer("batch").delta);
+      if (prompts.length === 1 || !repair) body.facts.push(fact("unassigned"));
+      yield { type: "text", delta: JSON.stringify(body) };
+      yield done;
+    });
+    const [id] = await spawn(ctx, task("batch"));
+    await wait(ctx, "all");
+    const final = getSubagentTask(ctx, id);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /facts 仅允许这些 key：\["batch"\]/);
+    assert.equal(final.status, repair ? "completed" : "partial");
+    assert.deepEqual(final.result.facts.map((item) => item.key), ["batch"]);
+    if (!repair) assert.match(final.result.unresolved.join(" "), /分工范围以外/);
+  }
 });

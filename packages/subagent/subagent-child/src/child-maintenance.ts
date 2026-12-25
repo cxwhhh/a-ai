@@ -9,10 +9,19 @@ import { waitForCleanup, type TaskProgress, type TaskWatchdog } from "../../suba
 import { readReviewDecision, type assessResult, type readReviewConcern } from "../../subagent-contract/src/result-contract";
 import type { TokenBudget } from "../../subagent-contract/src/role-budget";
 import { abortable, type ResearchContext } from "../../subagent-recovery/src/runtime-types";
+import { isCapacityBound, withStreamTimeout } from "../../subagent-orchestration/src/capacity";
 
 const MAX_REVIEW_CHARS = 4_000;
-const REVIEW_TIMEOUT_MS = 10_000;
-const CHILD_COMPACT_TIMEOUT_MS = 15_000;
+const REVIEW_TIMEOUT_MS = 30_000;
+const CHILD_COMPACT_TIMEOUT_MS = 45_000;
+
+/** 维护请求（压缩/复核）优先走专用轻量模型；受容量队列包装时在拿到额度后才起算超时。 */
+function prepareMaintenanceCall(ctx: ResearchContext, baseSignal: AbortSignal, timeoutMs: number) {
+  const provider = ctx.maintenanceProvider ?? ctx.provider;
+  const bound = isCapacityBound(provider);
+  const requestSignal = bound ? baseSignal : AbortSignal.any([baseSignal, AbortSignal.timeout(timeoutMs)]);
+  return { provider, bound, requestSignal };
+}
 
 export interface ChildMaintenanceContext {
   record: TaskRecord;
@@ -75,15 +84,16 @@ export async function compactChildHistory(
     ? budget.reserve(preparedTokens, Math.min(maxCompactOutput, window - preparedTokens), keep)
     : null;
   if (!reserved) return false;
-  const compactSignal = AbortSignal.any([signal, AbortSignal.timeout(CHILD_COMPACT_TIMEOUT_MS)]);
+  const { provider, bound, requestSignal: compactSignal } = prepareMaintenanceCall(ctx, signal, CHILD_COMPACT_TIMEOUT_MS);
   const request = { messages: compactMessages, maxOutputTokens: Math.min(reserved.output, maxCompactOutput), signal: compactSignal };
-  const observed = ctx.trace?.recorder.request(ctx.provider, request, {
+  if (bound) withStreamTimeout(request, CHILD_COMPACT_TIMEOUT_MS);
+  const observed = ctx.trace?.recorder.request(provider, request, {
     phase: "compact", subagentKind: "compact", step: ctx.trace.step, childStep: step, parentId: parentCallId, taskId: id,
     referenceIndex: null,
     agent: { stepBudget: limits.steps, contextWindow: window },
   });
   const startedAt = Date.now();
-  const stream = (observed?.stream ?? requireModelEnd(ctx.provider.stream(request), compactSignal))[Symbol.asyncIterator]();
+  const stream = (observed?.stream ?? requireModelEnd(provider.stream(request), compactSignal))[Symbol.asyncIterator]();
   let text = "";
   let reasoning = "";
   let usage: Usage | undefined;
@@ -153,9 +163,10 @@ export async function reviewCandidate(
   const prepared = boundedContext(reviewMessages, undefined, Math.min(window - 128, budget.inputRoom));
   const reserved = prepared.tokens <= window - 128 ? budget.reserve(prepared.tokens, Math.min(256, window - prepared.tokens)) : null;
   if (!reserved) return;
-  const reviewSignal = AbortSignal.any([signal, AbortSignal.timeout(REVIEW_TIMEOUT_MS)]);
+  const { provider, bound, requestSignal: reviewSignal } = prepareMaintenanceCall(ctx, signal, REVIEW_TIMEOUT_MS);
   const request = { messages: prepared.messages, maxOutputTokens: Math.min(reserved.output, 256), signal: reviewSignal };
-  const observed = ctx.trace?.recorder.request(ctx.provider, request, {
+  if (bound) withStreamTimeout(request, REVIEW_TIMEOUT_MS);
+  const observed = ctx.trace?.recorder.request(provider, request, {
     phase: "research", subagentKind: "review-check", step: ctx.trace.step, childStep: step, parentId: parentCallId, taskId: id,
     referenceIndex: null,
     agent: { stepBudget: limits.steps, contextWindow: window },
@@ -163,7 +174,7 @@ export async function reviewCandidate(
   const startedAt = Date.now();
   progress.steps = step;
   checkpoint();
-  const stream = (observed?.stream ?? requireModelEnd(ctx.provider.stream(request), reviewSignal))[Symbol.asyncIterator]();
+  const stream = (observed?.stream ?? requireModelEnd(provider.stream(request), reviewSignal))[Symbol.asyncIterator]();
   let text = "";
   let reasoning = "";
   let usage: Usage | undefined;

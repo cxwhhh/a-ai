@@ -27,6 +27,9 @@ export interface PreparedWriteTarget {
 export class WriteLockCoordinator {
   private readonly parentWrites = new Map<string, Map<string, { exact: number; tree: number }>>();
 
+  constructor(private readonly pendingReviews: (owner: TaskOwner) =>
+    { id: string; name: string; writePaths: string[] }[] = () => []) {}
+
   /** 查询指定路径（或目录及其子文件）是否正被本会话的活跃子任务独占写入。 */
   activeWriteOwner(running: ReadonlyMap<string, RunningTask>, owner: TaskOwner, filePath: string, includeDescendants = false) {
     const target = pathKey(filePath);
@@ -38,6 +41,11 @@ export class WriteLockCoordinator {
             return owned === target || (includeDescendants && (!prefix || owned.startsWith(prefix)));
           })) {
         return { id, name: task.name };
+      }
+    }
+    for (const { id, name, writePaths } of this.pendingReviews(owner)) {
+      if (writePaths.some((file) => pathKey(file) === target || (includeDescendants && pathKey(file).startsWith(prefix)))) {
+        return { id, name };
       }
     }
     return undefined;
@@ -95,6 +103,11 @@ export class WriteLockCoordinator {
     dependencies?: readonly (readonly number[])[],
   ): T[] {
     const runningOwner = new Map<string, string>();
+    if (prepared.some((item) => item.created && item.scope.writablePaths.length)) {
+      for (const { id, writePaths } of this.pendingReviews(owner)) {
+        for (const path of writePaths) runningOwner.set(pathKey(path), id);
+      }
+    }
     for (const [id, task] of running) {
       if (task.sessionId === owner.sessionId && task.userId === owner.userId) {
         for (const path of task.writePaths) runningOwner.set(pathKey(path), id);

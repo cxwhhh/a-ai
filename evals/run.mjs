@@ -14,6 +14,8 @@
  *   --model      临时切换模型（值和设置里一样：mock 或 “连接id/模型名”），跑完改回去
  *   --only       只跑这些题号，逗号分隔；--category 只跑这些分类
  *   --repeat     每道题跑几次（模型有随机性，3 次以上更能看出稳定性），默认 1
+ *   --cooldown-ms 相邻题次间等待的毫秒数，默认 0，重复测试也生效
+ *   --trace-db 使用 --base 且题目检查工具统计时，指定该实例可读的本地 a.db
  *   --timeout    每道题最多等几秒，默认 300
  *   --compare    和哪次结果对比（results 里的文件名），默认和上一次
  *   --baseline   将本次报告保留为基线；--keep-reports 设置保留最近几轮（默认 10）
@@ -23,6 +25,8 @@
  * 跑的时候会临时把账号设置改成：关闭长期记忆（题目之间互不影响）、终端命令不用确认（没人点确认）。
  * 跑完恢复原样。报告交给 Storage Manager，旧 evals/results 仍可用于对比。
  */
+import { setTimeout as delay } from "node:timers/promises";
+import { checkTraceSelection, hasAnswerJson, hasAnswerNumber, checkSubagentTasks } from "./checks.mjs";
 import { promises as fs } from "node:fs";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -56,6 +60,9 @@ const MODEL = opt("model", "");
 const ONLY = list(opt("only"));
 const CATS = list(opt("category"));
 const REPEAT = Math.max(1, Number(opt("repeat", 1)) || 1);
+const COOLDOWN = Number(opt("cooldown-ms", argv.includes("--cooldown-ms") ? NaN : 0));
+if (!Number.isSafeInteger(COOLDOWN) || COOLDOWN < 0 || COOLDOWN > 2_147_483_647) throw new Error("--cooldown-ms 必须为 0 到 2147483647 的整数");
+let traceDb = opt("trace-db", "");
 const TIMEOUT = Math.max(10, Number(opt("timeout", 300)) || 300) * 1000;
 const COMPARE = opt("compare", "");
 const LABEL = opt("label", "");
@@ -99,8 +106,8 @@ async function signIn() {
  * 发一条消息，读完整个 SSE 流。
  * 遇到命令确认就自动“允许”：测评时没人点按钮（设置里也已改成 auto，这里是兜底）。
  */
-async function chat(sessionId, message, signal) {
-  const res = await api("POST", "/api/chat", { sessionId, message }, { signal });
+async function chat(sessionId, message, signal, multiAgent = false, onSession = undefined) {
+  const res = await api("POST", "/api/chat", { sessionId, message, ...(multiAgent ? { multiAgent: true } : {}) }, { signal });
   if (!res.ok || !res.body) throw new Error(`POST /api/chat → ${res.status}`);
   const out = { sessionId, errors: [], approvals: 0 };
   const dec = new TextDecoder();
@@ -114,7 +121,10 @@ async function chat(sessionId, message, signal) {
       const data = frame.split(/\r?\n/).filter((line) => line.startsWith("data:")).map((line) => line.slice(5).replace(/^ /, "")).join("\n");
       if (!data) continue;
       const ev = JSON.parse(data);
-      if (ev.type === "session") out.sessionId = ev.session.id;
+      if (ev.type === "session") {
+        out.sessionId = ev.session.id;
+        onSession?.(ev.session.id);
+      }
       else if (ev.type === "error") out.errors.push(ev.message);
       else if (ev.type === "approval") {
         out.approvals++;
@@ -248,21 +258,19 @@ async function grade(checks, m, ctx, setup) {
   const out = [];
   const add = (ok, what) => out.push({ ok: !!ok, what });
   const a = norm(m.answer);
+  if (checks.answerNumber !== undefined) {
+    for (const value of [checks.answerNumber].flat()) add(hasAnswerNumber(m.answer, value), `回答含完整数字 ${value}`);
+  }
+  if (checks.traceSelection) {
+    const failure = checkTraceSelection(traceDb, m.sessionId);
+    add(!failure, failure ?? "每轮仅末次主请求含工具选用统计，模型请求快照不含该字段");
+  }
   if (checks.answerAll) for (const s of checks.answerAll) add(a.includes(norm(s)), `回答包含「${s}」`);
   if (checks.answerAny) add(checks.answerAny.some((s) => a.includes(norm(s))), `回答包含其一：${checks.answerAny.join(" / ")}`);
   if (checks.answerNone) for (const s of checks.answerNone) add(!a.includes(norm(s)), `回答不含「${s}」`);
   if (checks.answerRegex) add(new RegExp(checks.answerRegex, "i").test(m.answer), `回答匹配 /${checks.answerRegex}/`);
   if (checks.maxAnswerChars) add([...stripMd(m.answer)].length <= checks.maxAnswerChars, `回答不超过 ${checks.maxAnswerChars} 字（实际 ${[...stripMd(m.answer)].length}）`);
-  if (checks.answerJson) {
-    let ok = false;
-    try {
-      const v = JSON.parse(m.answer.replace(/^```(?:json)?\s*|\s*```$/g, ""));
-      ok = Object.entries(checks.answerJson).every(([k, x]) => JSON.stringify(v[k]) === JSON.stringify(x));
-    } catch {
-      /* 不是合法 JSON */
-    }
-    add(ok, "回答是要求的 JSON");
-  }
+  if (checks.answerJson) add(hasAnswerJson(m.answer, checks.answerJson), "回答是要求的 JSON");
   if (checks.asksUser) add(m.askedUser || /[？?]\s*$|[？?]/.test(m.answer), "先向用户提问（ask_user 或回答里提问）");
   if (checks.mustUse) for (const t of checks.mustUse) add(m.tools[t], `用了 ${t}`);
   if (checks.mustUseAny) add(checks.mustUseAny.some((t) => m.tools[t]), `用了其一：${checks.mustUseAny.join(" / ")}`);
@@ -274,6 +282,12 @@ async function grade(checks, m, ctx, setup) {
     add(got.length > 0 && got.every((g) => g === st.status), `${st.tool} 的状态是 ${st.status}（实际 ${got.join("、") || "没有调用"}）`);
   }
   if (checks.maxSteps !== undefined) add(m.steps <= checks.maxSteps, `步数 ≤ ${checks.maxSteps}（实际 ${m.steps}）`);
+  if (checks.subagentTasks) {
+    const res = await api("GET", `/api/sessions/${encodeURIComponent(m.sessionId)}/agent/subagents`);
+    const data = res.ok ? await res.json().catch(() => ({})) : {};
+    const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+    checkSubagentTasks(tasks, checks.subagentTasks, add);
+  }
   for (const f of checks.files ?? []) {
     const p = fill(f.path, ctx);
     const file = await readFile(m.sessionId, p);
@@ -312,10 +326,11 @@ async function runCase(c, runId, round) {
   const r = { id: c.id, category: c.category, title: c.title, round, pass: false, score: 0, checks: [], error: "" };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), TIMEOUT);
+  let sessionId;
   try {
-    let sessionId;
     if (Object.keys(c.files ?? {}).length) {
       sessionId = (await json("POST", "/api/sessions", {})).id;
+      r.sessionId = sessionId;
       ctx.files = await upload(sessionId, c.files, `eval-${runId}-${c.id}${REPEAT > 1 ? `-${round}` : ""}`);
     }
     const turns = c.turns ?? [c.prompt];
@@ -324,7 +339,10 @@ async function runCase(c, runId, round) {
       // 和界面上传附件一样：路径附在第一条消息末尾
       const paths = Object.values(ctx.files);
       if (i === 0 && paths.length) msg += `\n\n<附件>\n${paths.join("\n")}\n</附件>`;
-      const res = await chat(sessionId, msg, AbortSignal.any([ac.signal, controller.signal]));
+      const res = await chat(sessionId, msg, AbortSignal.any([ac.signal, controller.signal]), i === 0 && c.multiAgent === true, (id) => {
+        sessionId = id;
+        r.sessionId = id;
+      });
       sessionId = res.sessionId;
       r.sessionId = sessionId;
       if (res.errors.length) r.error = res.errors.join("；");
@@ -337,6 +355,30 @@ async function runCase(c, runId, round) {
     r.pass = !r.error && passed === r.checks.length;
   } catch (e) {
     r.error = ac.signal.aborted ? `超时（${TIMEOUT / 1000} 秒）` : e instanceof Error ? e.message : String(e);
+    if (sessionId) {
+      // 超时或中断时尽量补抓会话与子任务快照，保留诊断上下文但不掩盖原始错误。
+      try {
+        const session = await json("GET", `/api/sessions/${encodeURIComponent(sessionId)}`);
+        Object.assign(r, measure(session));
+      } catch { /* 忽略诊断拉取失败，保留原始错误。 */ }
+      try {
+        const subRes = await api("GET", `/api/sessions/${encodeURIComponent(sessionId)}/agent/subagents`);
+        if (subRes.ok) {
+          const data = await subRes.json().catch(() => ({}));
+          const tasks = Array.isArray(data.tasks) ? data.tasks : [];
+          r.subagents = tasks.map((t) => ({
+            id: t.id,
+            name: t.name,
+            role: t.role,
+            status: t.status,
+            workflowState: t.workflow?.state,
+            steps: t.progress?.steps,
+            toolCalls: t.progress?.toolCalls,
+            blocker: t.progress?.blockers?.at(-1)?.detail,
+          }));
+        }
+      } catch { /* 忽略诊断拉取失败，保留原始错误。 */ }
+    }
   } finally {
     clearTimeout(timer);
   }
@@ -467,6 +509,10 @@ async function main(isolated) {
   const { cases: all } = JSON.parse(await fs.readFile(CASES, "utf8"));
   const cases = all.filter((c) => (!ONLY || ONLY.includes(c.id)) && (!CATS || CATS.includes(c.category)));
   if (!cases.length) throw new Error("没有符合条件的题目");
+  // 远程实例不一定有可读的本地数据库。开始付费的模型调用之前先核对轨迹检查的必要输入。
+  if (!isolated && cases.some((c) => c.checks?.traceSelection) && (!traceDb || !existsSync(traceDb))) {
+    throw new Error("题目包含 traceSelection，请用 --trace-db 指定该测评实例的本地 a.db");
+  }
 
   console.log(`A.ai 测评 → ${BASE}　账号 ${USER}：${await signIn()}`);
   const { settings: original } = await json("GET", "/api/settings");
@@ -487,6 +533,10 @@ async function main(isolated) {
     if (/mock/i.test(info.model)) console.log("⚠️  当前是 Mock 模型：只能验证测评流程。");
     evaluation: for (const c of cases)
       for (let k = 1; k <= REPEAT; k++) {
+        if (rows.length && COOLDOWN) {
+          try { await delay(COOLDOWN, undefined, { signal: controller.signal }); }
+          catch (error) { if (!controller.signal.aborted) throw error; }
+        }
         if (controller.signal.aborted) break evaluation;
         process.stdout.write(`  ${c.id} ${c.title}${REPEAT > 1 ? ` #${k}` : ""} … `);
         const r = await runCase(c, runId, k);
@@ -495,7 +545,12 @@ async function main(isolated) {
           `${r.pass ? "✅" : "❌"} ${Math.round(r.score * 100)}%  ${r.steps ?? 0} 步 · ${r.toolCalls ?? 0} 次工具${r.toolErrors ? ` · ${r.toolErrors} 次出错` : ""} · ${Math.round(((r.inputTokens ?? 0) + (r.outputTokens ?? 0)) / 100) / 10}k token · ${(r.durationMs / 1000).toFixed(1)}s`,
         );
         for (const x of r.checks.filter((x) => !x.ok)) console.log(`      ✗ ${x.what}`);
-        if (r.error) console.log(`      ✗ ${r.error}`);
+        if (r.error) {
+          console.log(`      ✗ ${r.error}`);
+          for (const t of r.subagents ?? []) {
+            console.log(`      ↳ 子任务 ${t.name || t.id} (${t.role}): status=${t.status}${t.workflowState ? `, workflow=${t.workflowState}` : ""}, steps=${t.steps ?? 0}, tools=${t.toolCalls ?? 0}${t.blocker ? `, blocker=${t.blocker}` : ""}`);
+          }
+        }
       }
   } finally {
     await restore();
@@ -509,6 +564,7 @@ async function main(isolated) {
     base: BASE,
     model: info.model,
     repeat: REPEAT,
+    cooldownMs: COOLDOWN,
     cases: cases.map((c) => c.id),
     summary: summarize(rows),
     byCase: byCase(rows),
@@ -547,6 +603,7 @@ async function evaluate() {
     if (scope) {
       server = await startEvaluationServer(existsSync(bundledEntry) ? bundledEntry : path.resolve("dist/server/server.mjs"), scope, BASE_DATA);
       BASE = server.origin;
+      traceDb = path.join(scope.directory, "a.db");
     } else console.log("使用现有测评实例，实例数据随其管理员策略保留。");
     passed = await main(Boolean(scope));
     process.exitCode = controller.signal.aborted ? 130 : passed ? 0 : 1;

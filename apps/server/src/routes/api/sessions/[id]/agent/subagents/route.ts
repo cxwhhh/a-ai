@@ -12,8 +12,10 @@ import { workspaceOf } from "../../../../../../../../../packages/tools/src/files
 import { openSessionWorkspace } from "../../../../../../../../../packages/workspace/src/session-workspace";
 import { resolvePath } from "../../../../../../../../../packages/workspace/src/access";
 import { readFileHash } from "../../../../../../../../../packages/workspace/src/file-fingerprint";
+import { makeSubagentResolver } from "../../../../../../../../../packages/llm/src/index";
+import { inspectWorkflowTasks, readWorkflowEvents } from "../../../../../../../../../packages/subagent/subagent-recovery/src/workflow-store";
 import { canAccessTasks, getInterruptedWrite, getInterruptedWrites, getSubagentTask, isFileRevision, listRunningDelegations, listSubagentTasks,
-  listSubagentThreads, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
+  listSubagentThreads, pendingWriteReviews, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
 import { SubagentRequestError } from "../../../../../../../../../packages/subagent/subagent-contract/src/task-contract";
 import { RETRYABLE_TASK_STATUSES } from "../../../../../../../../../packages/subagent/subagent-contract/src/progress-blockers";
 import { verifyTaskWrites } from "../../../../../../../../../packages/subagent/subagent-recovery/src/write-verification";
@@ -59,30 +61,52 @@ export async function GET(req: Request, { params, runtime }: RouteContext) {
   const owner = { sessionId: (await params).id, userId: user.id };
   if (!canAccessTasks(owner)) return notFound();
   const query = new URL(req.url).searchParams;
+  const workflowId = query.get("workflowId");
+  if (workflowId) {
+    const rawAfter = query.get("after");
+    const after = rawAfter === null ? 0 : Number(rawAfter);
+    if (!Number.isSafeInteger(after) || after < 0) return json({ error: "游标 after 必须是非负整数" }, 400);
+    const taskId = query.get("taskId")?.trim();
+    if (taskId === "") return json({ error: "任务 ID 不能为空" }, 400);
+    const events = readWorkflowEvents(owner, workflowId, after, taskId);
+    return json({ events, nextAfter: events.length ? Number(events.at(-1)!.seq) : after });
+  }
   const id = query.get("taskId");
   if (id) {
     const task = getSubagentTask(owner, id);
     if (!task) return notFound();
+    const reviewPending = new Set(pendingWriteReviews(owner).map(({ id: pendingId }) => pendingId));
+    const workflow = inspectWorkflowTasks(owner, [id]).get(id);
     const [revisionVerification, writeVerifications] = await Promise.all([
       verifyRevision(owner, task, req.signal),
       verifyWrites(owner, task, req.signal),
     ]);
     return json({ task: { ...task, pendingApproval: runtime?.subagents?.pendingApproval(owner, id),
-      revisionVerification, writeVerifications } });
+      revisionVerification, writeVerifications, writeReviewPending: reviewPending.has(id), workflow } });
   }
   const runId = query.get("runId");
   if (runId) return json({ tasks: listRunningDelegations(owner, runId) });
   try {
     const before = query.get("before") ?? undefined;
     const threadMode = query.get("threads");
-    const tasks = threadMode === "active" || threadMode === "1"
-      ? listSubagentThreads(owner, before, threadMode === "active").map((thread) => ({
+    const reviewPending = new Set(pendingWriteReviews(owner).map(({ id: pendingId }) => pendingId));
+    if (threadMode === "active" || threadMode === "1") {
+      const threads = listSubagentThreads(owner, before, threadMode === "active");
+      const workflows = inspectWorkflowTasks(owner, threads.map((t) => t.id));
+      const tasks = threads.map((thread) => ({
         ...thread,
         awaitingApproval: Boolean(runtime?.subagents?.pendingApproval(owner, thread.id)),
-      }))
-      : listSubagentTasks(owner, before)
+        writeReviewPending: reviewPending.has(thread.id),
+        workflow: workflows.get(thread.id),
+      }));
+      return json({ tasks, nextBefore: tasks.length === 50 ? tasks.at(-1)?.id : undefined });
+    }
+    const rawTasks = listSubagentTasks(owner, before);
+    const workflows = inspectWorkflowTasks(owner, rawTasks.map((t) => t.id));
+    const tasks = rawTasks
       .map(({ messages: _messages, pendingMessages: _pending, unansweredMessages: _unanswered, ...task }) =>
-        ({ ...task, pendingApproval: runtime?.subagents?.pendingApproval(owner, task.id) }));
+        ({ ...task, pendingApproval: runtime?.subagents?.pendingApproval(owner, task.id),
+          writeReviewPending: reviewPending.has(task.id), workflow: workflows.get(task.id) }));
     return json({ tasks, nextBefore: tasks.length === 50 ? tasks.at(-1)?.id : undefined });
   } catch (error) {
     return requestFailure(error);
@@ -141,6 +165,7 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
   try {
     const context = {
       ...owner, session, disabled, workspace, projectRules, provider: runtime.models(settings),
+      resolveProvider: makeSubagentResolver(settings, runtime.models),
       commandApproval: settings.commandApproval,
       contextWindow: currentOption(settings).contextWindow,
       trace: { recorder: createConversationTrace({ sessionId: session.id, runId, inputId, ...selection }), step: 1 },
@@ -162,7 +187,7 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
   }
 }
 
-/** 恢复的是子线程的对话状态，模型收到实际消息后再运行。 */
+/** 恢复子线程对话状态，或在人工核对写入后显式解除 external_effect 文件锁定。 */
 export async function PATCH(req: Request, { params, runtime }: RouteContext) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
@@ -171,12 +196,23 @@ export async function PATCH(req: Request, { params, runtime }: RouteContext) {
   if (!id) return json({ error: "需要 taskId" }, 400);
   if (!getSubagentTask(owner, id)) return notFound();
   const body: unknown = await req.json().catch(() => null);
-  if (!body || typeof body !== "object" || !("active" in body) || body.active !== true || Object.keys(body).length !== 1) {
-    return json({ error: "恢复子 Agent 对话需要 active=true" }, 400);
+  const record = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
+  const acknowledgeWrites = record && Object.keys(record).length === 1 && record.acknowledgeWrites === true;
+  const resumeChat = record && Object.keys(record).length === 1 && record.active === true;
+  if (!acknowledgeWrites && !resumeChat) {
+    return json({ error: "请传入 active=true 或 acknowledgeWrites=true" }, 400);
   }
   const session = runtime.agentSessions.get(owner.sessionId, owner.userId);
   if (!session) return notFound();
   if (runtime.agentSessions.isArchived(owner.sessionId, owner.userId)) return json({ error: "对话或项目已归档，请先恢复" }, 409);
+  if (acknowledgeWrites) {
+    try {
+      const task = runtime.subagents.reconcileWriteReview(owner, id);
+      return task ? json({ task: { ...task, writeReviewPending: false } }) : notFound();
+    } catch (error) {
+      return requestFailure(error);
+    }
+  }
   if (!session.projectId && !session.multiAgent) return json({ error: "请先开启多agent智能体模式" }, 409);
   const task = setSubagentChatActive(owner, id, true);
   return task ? json({ task }) : json({ error: "子 Agent 已开始新的轮次，请重新打开线程" }, 409);

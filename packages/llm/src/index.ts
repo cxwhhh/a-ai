@@ -3,7 +3,7 @@ import { MockProvider } from "./providers/mock";
 import { OpenAICompatibleProvider } from "./providers/openai-compatible";
 import { AnthropicProvider } from "./providers/anthropic";
 import { OpenAIResponsesProvider } from "./providers/openai-responses";
-import { openAIReasoningProtocol, reasoningOptions, type Settings } from "../../protocol/src/lib/settings";
+import { openAIReasoningProtocol, reasoningOptions, resolveSubagentModel, type Settings, type SubagentModelRole } from "../../protocol/src/lib/settings";
 
 export * from "./types";
 
@@ -26,16 +26,37 @@ export function getProvider(s: Pick<Settings, "connections" | "currentModel"> & 
   if (!reasoningOptions(s, s.currentModel).includes(selection)) throw new Error("该模型不支持所选思考强度");
   const effort = selection === "default" ? undefined : selection;
   const options = { baseUrl: c.baseUrl, apiKey: c.apiKey, model, label: `${c.name} · ${model}`, effort };
+  const configured = (provider: LLMProvider) => Object.assign(provider, { connectionId: c.id, maxConcurrency: c.maxConcurrency });
   // Claude 用 Anthropic 自己的协议（官方 SDK），不走 OpenAI 兼容
-  if (c.preset === "anthropic") return new AnthropicProvider(options);
+  if (c.preset === "anthropic") return configured(new AnthropicProvider(options));
   const protocol = openAIReasoningProtocol(c, model);
-  if (protocol === "openai-responses") return new OpenAIResponsesProvider({ ...options, source: s.currentModel });
+  if (protocol === "openai-responses") return configured(new OpenAIResponsesProvider({ ...options, source: s.currentModel }));
   // 只有原生 DeepSeek 需要显式开启思考并回传思考正文。标准 OpenAI 档位用 reasoning_effort。
   const deepSeekEffort = c.preset === "deepseek" && effort !== undefined;
-  return new OpenAICompatibleProvider({
+  return configured(new OpenAICompatibleProvider({
     ...options,
     sendReasoning: c.sendReasoning || deepSeekEffort,
     thinking: deepSeekEffort ? "enabled" : c.thinking === "default" ? undefined : c.thinking,
     completionTokenLimit: protocol === "openai-compatible",
-  });
+  }));
+}
+
+/** 构造按子 Agent 角色/维护任务解析模型的函数；连接缺失或鉴权字段不完整时返回 undefined，安全回退主模型。 */
+export function makeSubagentResolver(
+  settings: Pick<Settings, "connections" | "subagentModels">,
+  models: (s: Pick<Settings, "connections" | "currentModel"> & Partial<Pick<Settings, "reasoningEffort">>) => LLMProvider = getProvider,
+) {
+  if (!settings.subagentModels) return undefined;
+  return (role: SubagentModelRole): { provider: LLMProvider; contextWindow?: number } | undefined => {
+    const resolved = resolveSubagentModel(settings, role);
+    if (!resolved) return undefined;
+    try {
+      return {
+        provider: models({ connections: settings.connections, currentModel: resolved.model, reasoningEffort: "default" }),
+        contextWindow: resolved.contextWindow,
+      };
+    } catch {
+      return undefined;
+    }
+  };
 }

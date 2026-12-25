@@ -99,6 +99,9 @@ export type StreamChunk =
   | { type: "done"; finishReason?: "stop" | "tool_calls" | "length" | string; usage?: Usage };
 
 export interface LLMProvider {
+  /** 本地配额标识，不进入模型请求。 */
+  readonly connectionId?: string;
+  readonly maxConcurrency?: number;
   /** 显示用的名字，例如 "mock" / "deepseek-chat" */
   readonly id: string;
   /** 可选。旧适配器只有 stream 时，轨迹仍能记录 A.ai 发起的请求。 */

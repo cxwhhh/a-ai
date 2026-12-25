@@ -59,3 +59,12 @@ assignment 与依赖写入原 contract JSON。updateQueuedPlan 只修改当前�
 2. backgroundContext 根据真实归属重读归档状态、多 Agent 开关、模型选择、工作区、项目规则和不可用工具。按当前授权和旧工具交集重新准入。已新建尝试、主动暂停、模型标识变化、指纹不一致或有写入与命令执行风险的工作不自动接管。
 3. 依赖按深度优先访问。已验收来源直接复用，待恢复节点由 reclaimBackground 比较执行器、指纹、期限和中断状态。扣减已记录步数、工具数、输入输出 token，每个任务最多接管三次。组内领取和文件锁预检在同一 SQLite 事务，失败回滚。跨组独立处理。提交后创建新信号、Promise 和剩余时限计时器，按拓扑顺序重新排队或执行。
 4. 生产 Host 释放时 close(true) 对停机前仍未主动取消的后台任务执行 releaseBackground。已取消、已完成和前台工作不进入重新领取。硬退出由下一进程识别旧 executor。仅适用于单 Host 独占数据库，未实现多副本租约。任务原 ID 和下游引用保留，重启不会恢复 JS 调用栈或重放已发生的外部操作。
+
+## 2026-12-25 · 工作流与兼容投影
+
+基线 `7b764b5` 加工作区修改。兼容投影是旧接口读取的九状态记录。SQLite 事务同时更新 subagent_tasks 和工作流表，旧任务没有关联行时继续使用原路径。新旧记录均通过 sessions 核对归属。工作流查询不调用 settleInterrupted。新表及主键见[数据字典](../reference/subagent.md)。
+
+1. 正常父轮 close(true) 才持久移交未完成后台组。取消、未移交或已过期的任务不会自动重新执行。优雅停机时中断快照与执行代次在同一事务内更新。异常退出后，原 worker 的记录在下一次扫描时核对。`restoreBackground` 在上下文有效时按拓扑顺序逐分支/子图评估与事务准备，单分支风险或预算耗尽只将该分支及其下游写入 `deferred`，不连坐同组健康并行分支；`detached` 保留只写 SQLite 的 `trace`，并将 `commandApproval` 固定收紧为 `"ask"`；`backgroundContext` 为恢复的后台任务创建独立的 Trace 记录器。
+2. 首次文件调用停在审批且找不到写入检查点时可重新请求审批。旧审批 ID 不可复用。已有文件写入检查点、脚本或其他不确定调用会阻断自动接管。`pendingWriteReviews` 仅对 `state='blocked'` 且 `blocker='external_effect'`（或失主 `running`）且尚未创建 `retry:<id>` 的 implementation 文件保留路径保护，父任务和新写者均须避让。原记录的显式重试需要所有已知路径核验通过。若用户人工核对并改动磁盘文件导致重试被 409 拒绝，可通过 `PATCH /api/sessions/:id/agent/subagents?taskId=<id>`（`{ acknowledgeWrites: true }`）触发 `reconcileWriteReview`：按 `stopIntent` 走 `reconciled_cancel` 或 `abandoned` 退出 `blocked` 并清除 `blocker` 与 `stopIntent`，保留历史终态并释放写锁。该保护无法阻止外部程序修改磁盘。
+3. 恢复按原 ID、剩余预算、期限和最新权限重新领取。若旧投影显示中断但正式结果仍在，restoreAccepted 核对摘要、契约与权限后修复结果，不重新执行。事务完成后才启动新尝试。边界为单服务进程，不能同时运行两个 Host 争用同一库。
+4. 2026-12-25 P1 新增：`inspectWorkflowTasks` 批量投影 `TaskWorkflowView` 并由 HTTP 列表/详情/线程接口透出；`GET ?workflowId=&after=&taskId=` 支持按任务增量读取，省略 taskId 时读取整个工作流。限定用户与会话后先过滤再取 200 行，沿用全局 seq。空页返回原游标，空白 taskId 返回 400。`finishWorkflow` 与 `interruptWorkflow` 补齐 `waiting(retryAt)` 退避态的 `cancel_backoff` / `deadline_backoff` / `pause_backoff` 路径。`pruneWorkflowHistory` 仅裁剪超过保留期且已进入终态的工作流冗余事件（默认保留最新 20 条）与旧计划版本，保留所有活跃工作流、`workflow_outputs` 与 `subagent_tasks`。

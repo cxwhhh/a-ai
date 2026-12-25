@@ -50,3 +50,9 @@
 ## 运行中父模型的决策入口
 
 父模型主动 wait 时，即使只选下游，其他分支提出需要答复的问题也能解除等待。所选分支的新增提问在 reports，其余在 questions，回复使用 taskIds 与 replyTo。提前尝试收尾时 collectOutstanding(false) 在首个结果或待处理消息到达时返回，步骤入口调用 takeDecisions 合并通知。单批序列化预算 12000 字符，超出的整条通知留待后续步骤。最后一步才等待剩余普通分支全部结算。后台组独立存活，历史消息不会自行发起新主模型轮次。
+
+## 2026-12-25 非法工具参数的历史回放（`243ccba` 工作区）
+
+父轮 `packages/agent-loop/src/run.ts` 和子执行器 `child-runner.ts` 在收到工具调用后使用 `normalizeArgs`。能安全修复的参数沿用已有规范化逻辑，无法修复的原文仍用于执行校验、历史和诊断。`tool-adapter.ts` 解析失败时拒绝委派并生成带偏移的工具错误回执。仅凭后续请求中的空对象，不能判定上一次工具调用没有参数或已执行成功。
+
+下一次请求由 `packages/llm/src/providers/openai-compatible.ts` 的 `toOpenAI` 或 `openai-responses.ts` 的 `toResponsesInput` 序列化。两者只在出站历史副本上调用 `replayArguments`，以原始调用 ID 关联先前的错误回执。Responses 先按当前调用列表或已答复 ID 过滤历史块，优先使用当前参数，避免原始块恢复已裁剪的内容。仅有原始块、追加调用和跨模型重建也使用同一校验。模型可依据工具错误回执发出新的调用，新的入站参数仍须经过完整解析、分工校验和权限检查。

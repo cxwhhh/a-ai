@@ -49,7 +49,8 @@ export const RESEARCH_SPEC: ToolSpec = withPurpose({
           toolCalls: { type: "integer", description: "工具调用次数上限：只读角色默认 16（最高 24），执行角色默认 36（最高 48）。" },
           tokens: { type: "integer", description: `整项累计输入和输出额度。省略时使用模型上下文长度与 ${DEFAULT_TASK_TOKENS} 中的较大值（执行角色按双倍窗口预留，最高 ${MAX_TASK_TOKENS}）。手动值上限 ${MAX_TASK_TOKENS}。` },
           timeoutMs: { type: "integer", description: `单项总时限，单位为毫秒，范围 ${MIN_TASK_TIMEOUT_MS}–${MAX_TASK_TIMEOUT_MS}，省略时用 ${MIN_TASK_TIMEOUT_MS}。` },
-          idleTimeoutMs: { type: "integer", description: "单个子任务持续无有效进展的毫秒数。默认 30000。" },
+          firstTokenTimeoutMs: { type: "integer", description: "取得模型额度后等待首个有效片段的毫秒数。默认 90000。" },
+          idleTimeoutMs: { type: "integer", description: "流中或工具执行持续无有效进展的毫秒数。默认 45000。" },
         },
       },
       idempotencyKey: { type: "string", description: "同一会话和来源下去重。重用时任务内容需要相同。" },
@@ -126,7 +127,7 @@ export function parseTaskContract(input: unknown): TaskContract {
     const roleDef = ROLES[contract.role ?? "research"];
     const limits = {
       steps: [1, roleDef.steps], tokens: [512, MAX_TASK_TOKENS], timeoutMs: [MIN_TASK_TIMEOUT_MS, MAX_TASK_TIMEOUT_MS],
-      toolCalls: [0, roleDef.maxToolCalls], idleTimeoutMs: [10, 180_000],
+      toolCalls: [0, roleDef.maxToolCalls], firstTokenTimeoutMs: [10, 180_000], idleTimeoutMs: [10, 180_000],
     } as const;
     const budget: Partial<BudgetLimits> = {};
     for (const [key, value] of Object.entries(raw.budget)) {
@@ -149,7 +150,7 @@ export function normalizeFactKey(key: string) {
 
 export const DELEGATE_SPEC: ToolSpec = withPurpose({
   name: "delegate_tasks",
-  description: "按独立交付物分工。优先 dispatch=async 后继续自己的工作，用 manage_agents 等待，再用本工具追加分工。每个事实指定唯一负责人。",
+  description: "按独立交付物分工。优先 dispatch=async 后继续自己的工作，用 manage_agents 等待或回读结果。仅对尚未分配的工作追加分工，禁止换键重复委派同一交付物。每个事实指定唯一负责人。",
   parameters: {
     type: "object",
     properties: {

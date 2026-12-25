@@ -14,6 +14,12 @@ import { canSafelyRecoverWrites } from "./write-verification";
  */
 export interface ResearchContext extends TaskOwner {
   provider: LLMProvider;
+  /** 可选的子 Agent 维护任务（压缩与收尾复核）专用模型，由调度器在绑定容量后注入。 */
+  maintenanceProvider?: LLMProvider;
+  /** 按子 Agent 角色或维护任务动态解析模型与上下文窗口，留空则沿用 provider。 */
+  resolveProvider?(role: import("../../subagent-contract/src/role-budget").SubagentRole | "maintenance"): { provider: LLMProvider; contextWindow?: number } | undefined;
+  /** 瞬时模型错误（429/5xx/流中断）的指数退避重试参数，默认最多 2 次、500ms 起步、封顶 4000ms。 */
+  retryPolicy?: { maxRetries?: number; baseDelayMs?: number; maxDelayMs?: number };
   workspace: string;
   signal?: AbortSignal;
   disabled: Record<string, string>;
