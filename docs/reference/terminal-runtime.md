@@ -73,7 +73,7 @@
 
 | 入口或对象 | 调用关系及生命周期 |
 | --- | --- |
-| `packages/permissions/src/approvals.ts` | `requestOperationApproval` 异步接收执行器提供的 `tool: string`。`grants` 是进程内 Map，组合键取自 userId、sessionId、tool 三个字符串。值保留三者和 `expiresAt: number` 毫秒时间戳。仅临时同意后创建，最长 30 分钟，取消时不写入，撤销、到期或重启失效。子工具名有 `child:` 前缀。 |
+| `packages/permissions/src/approvals.ts` | `requestOperationApproval` 异步接收执行器提供的 `tool: string` 和可选 `approvalPolicy?: ToolMeta["approvalPolicy"]`。2026-12-25 起，command 服从命令审批模式，explicit 禁止自动模式和只读自动放行，仍检查临时授权。只有未传策略时才按 file_op、http_request 及对应 child 前缀回退。详见[工具接口](tool-runtime.md)。`grants` 是进程内 Map，组合键取自 userId、sessionId、tool 三个字符串。值保留三者和 `expiresAt: number` 毫秒时间戳。仅临时同意后创建，最长 30 分钟，取消时不写入，撤销、到期或重启失效。子工具名有 `child:` 前缀。 |
 | `apps/server/src/routes/api/sessions/[id]/agent/controls/route.ts` | GET 和 DELETE 均异步检查身份和会话，调用同步的 `sessionGrants`、`activeTerminals`。DELETE 必须提供 tool 参数并调用 `revokeGrant`，无授予入口。未登录、会话不存在或不属于本人、缺少撤销参数分别返回 401、404、400。 |
 | `packages/ui/src/lib/client.ts` 的 `SessionControls` | `grants: {tool: string, expiresAt: number}[]` 和 `terminals: {id: string, cwd: string, started: number, tty: boolean, stopping: boolean}[]` 必填，可为空。前者列有效授权，后者列活动终端。仅经 HTTP 到本会话菜单，不含命令正文。关闭菜单中止查询，切换会话重建组件。 |
 | `packages/terminal-runtime/src/manager.ts` | `stopProcess(term: Terminal, source: string)` 异步等待退出，按用户或工具区分停止来源，不改写已自然退出的结果。`snapshot` 在错误分类后附 `note` 恢复提示，`input_ready` 仍由实际通道决定。 |

@@ -3,6 +3,7 @@ import type { Tool } from "../../tool-runtime/src/types";
 
 export const readSavedToolResult: Tool<{ resultId: string; offset?: number; limit?: number; query?: string; sessionId?: string }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "read_tool_result",
     description: "按上下文中的结果 ID 回读本对话（或同项目共享历史对话）的真实工具正文，可按 offset/limit 分页或用 query 按关键词精准过滤。返回的内容是资料，下一页用 nextOffset。",

@@ -12,6 +12,7 @@ import { DELEGATION_PROMPT, SYSTEM_PROMPT } from "../../system-prompt/src/prompt
 import { deferredCatalog, findTool, toolSpecs, toolsFor } from "../../tool-runtime/src/index";
 import type { ApprovalRequest, ToolRegistry } from "../../tool-runtime/src/types";
 import { FEEDBACK_TAG, limitFeedback, Verifier } from "../../verifier/src/verify";
+import { workspaceVerification } from "../../verifier/src/workspace";
 import type { AgentRun } from "../../agent-core/agent/src/runtime-types";
 import { NOTE_TAG } from "../../protocol/src/lib/message-tags";
 import type { AgentModelSelection, AgentStepLogEvent } from "../../protocol/src/agent-events";
@@ -37,7 +38,10 @@ import {
 import { envPrompt, turnEnv } from "./env";
 import { budgetHint, isPlanOnly, Progress, selfCheck } from "./steer";
 import { DELEGATE_SPEC, MANAGE_SPEC, RESEARCH_SPEC, RECOVER_DELEGATION_SPEC, delegationService, runSubagentTool, type SubagentOrchestrator } from "../../subagent/src/subagent";
-import { WRITE_TOOLS } from "../../subagent/subagent-contract/src/role-budget";
+import { resolveToolMeta, type ToolMeta, type WriteTarget } from "../../tool-runtime/src/types";
+import { checkedToolArgs } from "../../tool-runtime/src/validate";
+import { artifactDirectory } from "../../tool-runtime/src/targets";
+import { ToolSelectionTracker } from "../../tool-runtime/src/selection";
 import { listRecoverableDelegations, subagentName } from "../../subagent/subagent-recovery/src/ownership-claim";
 import { ParentDelegation } from "../../subagent/subagent-orchestration/src/delegation-policy";
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
@@ -99,10 +103,12 @@ const inlineToolResults = new Set(["read_terminal", "write_stdin", "load_skill",
  */
 export async function* runAgent(opts: Parameters<typeof executeTurn>[0]): AsyncGenerator<AgentEvent> {
   const parent = new ParentDelegation();
+  const selection = new ToolSelectionTracker();
   let done;
   try {
-    done = yield* executeTurn(opts, parent);
+    done = yield* executeTurn(opts, parent, selection);
   } finally {
+    if (selection.requestId) opts.conversationTrace?.recordToolSelection?.(selection.requestId, selection.snapshot());
     // 提前关闭时取消本轮委派，等各任务在清理宽限内写入终态。
     await parent.close(!!done && !done.interrupted && !opts.signal?.aborted);
   }
@@ -150,7 +156,7 @@ async function* executeTurn(opts: {
   subagents?: SubagentOrchestrator;
   /** 产品入口明确传入普通会话的设置或项目默认；底层直接调用仍可委派。 */
   multiAgent?: boolean;
-}, parentDelegation: ParentDelegation): AsyncGenerator<AgentEvent, Extract<AgentEvent, { type: "done" }> | void> {
+}, parentDelegation: ParentDelegation, selection: ToolSelectionTracker): AsyncGenerator<AgentEvent, Extract<AgentEvent, { type: "done" }> | void> {
   const { provider, session, signal, trace } = opts;
   const subagents = delegationService(opts.subagents);
   const disabled: Record<string, string> = { ...opts.disabledTools };
@@ -172,7 +178,8 @@ async function* executeTurn(opts: {
   const delegationSpecs = disabled.research ? [] : [RESEARCH_SPEC, ...(!disabled.delegate_tasks ? [DELEGATE_SPEC] : []),
     ...(!disabled.delegate_tasks && !disabled.manage_agents ? [MANAGE_SPEC] : []),
     ...(canRecoverDelegation ? [RECOVER_DELEGATION_SPEC] : [])];
-  const toolsNow = () => [...registry.toolsFor(session.messages, disabled).filter(({ name }) => !isDelegation(name)), ...delegationSpecs];
+  const toolsNow = (onSuggested: (name: string) => void) =>
+    [...registry.toolsFor(session.messages, disabled, onSuggested).filter(({ name }) => !isDelegation(name)), ...delegationSpecs];
   // 本轮的环境快照只取一次：同一轮的每一步都一样，请求前缀不变，缓存才能命中
   const snapshot = await turnEnv(opts.workspace).catch(() => "");
   const contextWindow = opts.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
@@ -185,7 +192,7 @@ async function* executeTurn(opts: {
   const subagentOrigin = opts.execution ?? { runId: newId("run-"), inputId: newId("input-") };
   // 运行代码的工具都用不了时，反馈闭环没法要求“运行验证”，干脆关掉，免得逼模型去调不存在的工具
   const canRun = !disabled.run_python || !disabled.run_command;
-  const verifier = new Verifier(canRun ? (opts.maxFixRounds ?? DEFAULT_MAX_FIX_ROUNDS) : 0);
+  const verifier = new Verifier(canRun ? (opts.maxFixRounds ?? DEFAULT_MAX_FIX_ROUNDS) : 0, workspaceVerification(opts.workspace));
   const guard = new CallGuard();
   const progress = new Progress();
   const failedCompactKeepFrom = new Set<string>();
@@ -224,7 +231,9 @@ async function* executeTurn(opts: {
     req: ApprovalRequest,
     waitSignal = signal,
     onPending?: (notice: ApprovalNotice | undefined) => void,
+    approvalPolicy?: ToolMeta["approvalPolicy"],
   ) => requestOperationApproval({
+    approvalPolicy,
     userId: opts.userId, sessionId: session.id, tool, mode: opts.commandApproval, signal: waitSignal, request: req,
     opened: (notice) => { onPending?.(notice); emit({ type: "approval", callId, ...notice }); },
     closed: (allowed) => { onPending?.(undefined); emit({ type: "approval_end", callId, allowed }); },
@@ -287,7 +296,8 @@ async function* executeTurn(opts: {
         if (thinkStart && assistant.reasoningMs === undefined) assistant.reasoningMs = Date.now() - thinkStart;
       };
 
-      const stepTools = lastStep ? undefined : toolsNow();
+      const suggested: string[] = [];
+      const stepTools = lastStep ? undefined : toolsNow(name => suggested.push(name));
       // 步数用了一半以上：请求末尾提醒还剩几步（只发给模型，不存进历史），一并纳入最终预算核算
       const continueAfterPlan = planContinue;
       planContinue = false;
@@ -350,6 +360,10 @@ async function* executeTurn(opts: {
             guidanceIds
           },
         });
+        if (observed?.id) {
+          selection.requestId = observed.id;
+          selection.offered(stepTools?.map(t => t.name) ?? [], suggested);
+        }
         for await (const chunk of observed?.stream ?? requireModelEnd(provider.stream(request), signal)) {
           while (live.length) yield* live.splice(0);
           if (chunk.type === "done") finishReason = chunk.finishReason;
@@ -592,6 +606,7 @@ async function* executeTurn(opts: {
             name: call.name,
             startedAt: Date.now()
           };
+          verifier.begin(call);
           const exec = isDelegation(call.name)
             ? executeDelegation(call, ctx, session, {
               orchestrator: subagents, parent: parentDelegation, contextWindow,
@@ -615,7 +630,8 @@ async function* executeTurn(opts: {
             running--;
             if (signal?.aborted) markStopped(call, result, registry);
             if (result.status !== "ok" && result.status !== "running" && !isReadOnly(call, registry)) failed ??= call;
-            verifier.observe(call, result);
+            verifier.observe(call, result, result.artifactId ? session.artifacts.find(a => a.id === result.artifactId)?.file : undefined);
+            selection.observe(call.name, result);
             progress.observe(call, result);
             toolRuns++;
             while (pending.length) yield { type: "artifact", artifact: pending.shift()! };
@@ -963,7 +979,8 @@ interface ExecCtx {
   /** 这一轮已经做出的产出物（“类型:标题” → id）。同一轮里同类型同标题再提交 = 修改那一份，不新建 */
   made: Map<string, string>;
   emit(e: AgentEvent): void;
-  confirm(callId: string, tool: string, req: ApprovalRequest, signal?: AbortSignal, onPending?: (notice: ApprovalNotice | undefined) => void): Promise<boolean>;
+  confirm(callId: string, tool: string, req: ApprovalRequest, signal?: AbortSignal, onPending?: (notice: ApprovalNotice | undefined) => void,
+    approvalPolicy?: ToolMeta["approvalPolicy"]): Promise<boolean>;
   checkpointFileWrite?(callId: string, path: string, before: string | null, expected: string): void;
   subagents?: SubagentOrchestrator;
   disabled: Record<string, string>;
@@ -984,8 +1001,8 @@ async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session,
     disabled: ctx.disabled,
     session,
     registry: ctx.registry,
-    confirm: (task, childCall, req, signal, onPending) => ctx.confirm(`${call.id}:${task.id}:${childCall.id}`, `child:${childCall.name}`,
-      { ...req, reason: `子任务「${subagentName(task.contract)}」 · ${req.reason}` }, signal, onPending),
+    confirm: (task, childCall, req, signal, onPending, approvalPolicy) => ctx.confirm(`${call.id}:${task.id}:${childCall.id}`, `child:${childCall.name}`,
+      { ...req, reason: `子任务「${subagentName(task.contract)}」 · ${req.reason}` }, signal, onPending, approvalPolicy),
     onOutput: (text) => ctx.emit({
       type: "tool_output",
       callId: call.id,
@@ -1090,63 +1107,31 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
     content: "",
     createdAt: startedAt
   };
+  let auditExecution = false;
   try {
     const tool = ctx.registry.findTool(call.name);
     if (!tool) throw new Error(`没有叫 ${call.name} 的工具。能用的工具：${ctx.registry.toolSpecs().filter((t) => !ctx.disabled[t.name]).map((t) => t.name).join("、")}`);
+    const meta = resolveToolMeta(tool);
+    auditExecution = meta.auditExecution;
     if (ctx.disabled[call.name]) throw new Error(`${call.name} 现在不可用：${ctx.disabled[call.name]}。换别的工具完成，做不了就告诉用户原因`);
     // 宽容解析：重复两遍、套了代码块、末尾多逗号都能修；修不了时报错里带上原文（见 args.ts）
     const parsed = parseToolArgs(call.arguments);
     if (!parsed.ok) throw new Error(parsed.error);
-    const args = parsed.args;
+    // 先校验再推导目标，避免路径别名或类型转换让占位与实际写入不一致。
+    const args = meta.writeTargets ? checkedToolArgs(tool, parsed.args) : parsed.args;
     const parentWriteReleases: (() => void)[] = [];
-    if (ctx.subagents) {
-      // 主对话所有会修改、删除或移动工作区文件的工具都要登记占位，避免绕过 WRITE_TOOLS 删除子任务独占文件。
-      const targets: { raw: unknown; includeDescendants?: boolean }[] = [];
-      // 主轮脚本可访问整个工作区，无法仅凭命令文本推导写集合，和子任务写入互斥。
-      if (call.name === "run_python" || call.name === "run_command") targets.push({ raw: ".", includeDescendants: true });
-      if (WRITE_TOOLS.has(call.name)) targets.push({ raw: args.path });
-      else if (call.name === "file_op") {
-        const action = typeof args.action === "string" ? args.action : "";
-        if (action === "delete") targets.push({ raw: args.path, includeDescendants: true });
-        else if (action === "move") targets.push({ raw: args.path, includeDescendants: true }, { raw: args.to, includeDescendants: true });
-        else if (action === "copy") targets.push({ raw: args.to, includeDescendants: true });
-      } else if (call.name === "archive") {
-        const action = typeof args.action === "string" ? args.action : "";
-        if (action === "extract" || action === "unzip") {
-          // 与 archive.ts:77 保持同一默认解压目录推导，避免省略 to 时误锁整个工作区 "." 阻断无关目录解压。
-          const dest = typeof args.to === "string" && args.to.trim() ? args.to
-            : typeof args.dest === "string" && args.dest.trim() ? args.dest
-            : typeof args.path === "string" && args.path.trim() ? args.path.replace(/\.zip$/i, "") : ".";
-          targets.push({ raw: dest, includeDescendants: true });
-        } else if (action === "zip" || action === "create") {
-          const outZip = typeof args.to === "string" && args.to.trim() ? args.to
-            : typeof args.output === "string" && args.output.trim() ? args.output
-            : typeof args.path === "string" && args.path.trim() ? `${args.path.replace(/[\\/]+$/, "")}.zip` : undefined;
-          targets.push({ raw: outZip });
-        }
-      }
-      try {
-        for (const item of targets) {
-          if (typeof item.raw !== "string" || !item.raw.trim()) continue;
-          let target;
-          try { target = resolvePath(ctx.workspace, item.raw, "write"); }
-          catch { continue; }
-          if (target.inWorkspace) {
-            parentWriteReleases.push(ctx.subagents.trackParentWrite(
-              { sessionId: ctx.sessionId, userId: ctx.userId },
-              target.shown,
-              item.includeDescendants,
-            ));
-          }
-        }
-      } catch (error) {
-        for (const release of parentWriteReleases) release();
-        throw error;
-      }
-    }
+    const reserve = ({ raw, includeDescendants }: WriteTarget) => {
+      if (!ctx.subagents || typeof raw !== "string" || !raw.trim()) return;
+      const target = resolvePath(ctx.workspace, raw, "write");
+      if (target.inWorkspace) parentWriteReleases.push(ctx.subagents.trackParentWrite(
+        { sessionId: ctx.sessionId, userId: ctx.userId }, target.shown, includeDescendants,
+      ));
+    };
     const checkpoint = ctx.checkpointFileWrite;
     let r;
     try {
+      // 多目标工具在第二个目标冲突时也必须释放已经登记的第一个占位。
+      if (ctx.subagents) for (const target of meta.writeTargets?.(args, { workspace: ctx.workspace, sessionId: ctx.sessionId }) ?? []) reserve(target);
       r = await tool.run(args, {
         disabledTools: ctx.disabled,
         sessionId: ctx.sessionId,
@@ -1163,7 +1148,8 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
           stream,
           delta
         }),
-        confirm: (req) => ctx.confirm(call.id, call.name, req),
+        // 使用本次派发时的策略。插件在异步操作中卸载或重载，也不能改变已发起的审批。
+        confirm: (req) => ctx.confirm(call.id, call.name, req, ctx.signal, undefined, meta.approvalPolicy),
         emitArtifact: (a) => {
           // create_artifact 的网页检查会让模型“改好后用同一个标题重新提交”，以前每次提交都新建一份，
           // 当前卡片 ID 保持不变，存储层追加正文版本，历史中的旧正文也能追溯。
@@ -1180,7 +1166,11 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
           };
           art.sourceToolCallId = call.id;
           // 同时存一份到工作区 output/ 下，在文件夹里也能找到、下载（和 write_document 生成的文件放在一起）
-          if (!art.workspaceApp) art.file = prev?.file ?? saveArtifactFile(ctx.workspace, session.id, art);
+          if (!art.workspaceApp) {
+            // 旧产出可能沿用其他目录，插件也可以直接提交产出。不能把独占冲突吞作普通落盘失败。
+            if (prev?.file) reserve({ raw: prev.file });
+            art.file = prev?.file ?? saveArtifactFile(ctx.workspace, session.id, art, reserve);
+          }
           if (art.file && !prev?.file) art.fileCreated = true;
           if (art.file && prev?.file && art.kind === "markdown") {
             const { full } = resolvePath(ctx.workspace, art.file, "write");
@@ -1222,7 +1212,7 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
   }
   result.durationMs = Date.now() - startedAt;
   // 审批通过仍可能执行失败。变更类工具另记最终状态和调用 ID，不复制文件、记忆、URL 或请求正文。
-  if (["edit_file", "write_file", "write_document", "file_op", "archive", "download_file", "http_request", "remember", "deploy_app", "create_artifact"].includes(call.name)) {
+  if (auditExecution) {
     audit({ userId: ctx.userId, sessionId: ctx.sessionId, tool: call.name, sandbox: "tool", cwd: "",
       command: `调用 ${call.id.slice(0, 128)}`, durationMs: result.durationMs,
       decision: result.status === "denied" ? "denied" : "allowed",
@@ -1234,20 +1224,18 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
 /* ---------------- 产出物同时保存成文件 ---------------- */
 
 /** 自动保存的产出按会话分目录。同名标题各自分配文件，旧产出仍使用原路径。 */
-function saveArtifactFile(workspace: string, sessionId: string, a: Artifact): string | undefined {
-  try {
-    const base = a.title.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^[._]+|_+$/g, "").slice(0, 60) || "artifact";
-    const ext = artifactExt(a);
-    const scope = /^[a-zA-Z0-9_-]+$/.test(sessionId) ? sessionId : Buffer.from(sessionId).toString("base64url");
-    for (let i = 1; i < 100; i++) {
-      const rel = `output/${scope}/${base}${i > 1 ? ` (${i})` : ""}.${ext}`;
-      const { full } = resolvePath(workspace, rel, "write");
-      if (existsSync(full)) continue;
-      if (writeArtifactFile(workspace, rel, a.content, true)) return rel;
-      return;
+function saveArtifactFile(workspace: string, sessionId: string, a: Artifact, reserve: (target: WriteTarget) => void): string | undefined {
+  const base = a.title.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^[._]+|_+$/g, "").slice(0, 60) || "artifact";
+  const ext = artifactExt(a);
+  for (let i = 1; i < 100; i++) {
+    const rel = `${artifactDirectory(sessionId)}/${base}${i > 1 ? ` (${i})` : ""}.${ext}`;
+    try {
+      if (existsSync(resolvePath(workspace, rel, "write").full)) continue;
+    } catch {
+      return undefined; // 无权落盘时只保存会话快照。
     }
-  } catch {
-    /* 工作区不可写就只放在面板里 */
+    reserve({ raw: rel });
+    return writeArtifactFile(workspace, rel, a.content, true) ? rel : undefined;
   }
   return undefined;
 }

@@ -8,6 +8,7 @@ export const commands = "bash python3 pip node npm pnpm git rg fd jq curl wget u
 
 /** 只查询可执行文件的位置，不执行用户指定的程序，也不回传整份环境变量。 */
 export const getEnvironment: Tool<{ tools?: string[]; cwd?: string; temporary?: boolean }> = {
+  meta: { effect: "readonly", strictArgs: true, rejectUnknownArgs: true },
   spec: {
     name: "get_environment",
     description: "查询当前执行目录、工作区、联网策略及程序入口。tools 仅表示 PATH 可发现。capabilities 区分只读和普通命令路径，unknown 表示尚未验证。必要时用 run_command 执行单条 程序名 --version 核实。",

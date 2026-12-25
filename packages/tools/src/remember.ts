@@ -14,6 +14,7 @@ type Args = {
 };
 
 export const remember: Tool<Args> = {
+  meta: { effect: "external_write", deferredBrief: "用户明确要求记住的偏好，以后的对话都会用到" },
   spec: {
     name: "remember",
     description:

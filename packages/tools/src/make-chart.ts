@@ -1,3 +1,4 @@
+import { artifactTarget } from "../../tool-runtime/src/targets";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { resolvePath } from "../../workspace/src/access";
@@ -33,7 +34,18 @@ const FONT = `font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft 
 const INK = "#111113";
 const OUTLINE = `stroke="${INK}" stroke-width="1" vector-effect="non-scaling-stroke"`;
 
+/** 图表写锁和实际文件共用名称清洗与后缀规则。 */
+export function resolveChartOutputPath(args: { path?: unknown; title?: unknown }): string {
+  const name = String(args.path ?? "").trim() || `charts/${String(args.title || "chart").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60)}.svg`;
+  return name.endsWith(".svg") ? name : name + ".svg";
+}
+
 export const makeChart: Tool<Args> = {
+  meta: {
+    effect: "workspace_write",
+    deferredBrief: "把算好的数据画成柱状图、折线图、饼图（SVG）",
+    writeTargets: (args, ctx) => [{ raw: resolveChartOutputPath(args) }, artifactTarget(ctx.sessionId)],
+  },
   spec: {
     name: "make_chart",
     description:
@@ -90,8 +102,7 @@ export const makeChart: Tool<Args> = {
     const type = args.type === "bar" || args.type === "pie" ? args.type : "line";
     const svg = type === "pie" ? pie(labels, series[0], args.title) : xy(type, labels, series, args);
 
-    const name = String(args.path ?? "").trim() || `charts/${(args.title || "chart").replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 60)}.svg`;
-    const dst = resolvePath(ctx.workspace, name.endsWith(".svg") ? name : name + ".svg", "write");
+    const dst = resolvePath(ctx.workspace, resolveChartOutputPath(args), "write");
     await fs.mkdir(/*turbopackIgnore: true*/ path.dirname(dst.full), { recursive: true });
     await fs.writeFile(/*turbopackIgnore: true*/ dst.full, svg, "utf8");
     const a = ctx.emitArtifact({

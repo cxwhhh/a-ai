@@ -3,6 +3,7 @@ import type { Tool } from "../../tool-runtime/src/types";
 
 export const searchSavedHistory: Tool<{ query: string; limit?: number; scope?: HistoryScope }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "search_history",
     description: "按主题、文件名、标识符或关键实体搜索旧段落。默认检索本对话（scope=session）；项目开启“对话互相可见”时可传 scope=project 检索同项目其他对话。返回简短卡片和 segmentId，再按需调用 read_history_execution。",
@@ -28,6 +29,7 @@ export const searchSavedHistory: Tool<{ query: string; limit?: number; scope?: H
 
 export const readSavedHistoryExecution: Tool<{ segmentId: string; offset?: number; limit?: number; sessionId?: string }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "read_history_execution",
     description: "按 segmentId 分页读取历史段落的工具调用清单。若段落来自同项目其他对话（search_history scope=project），一并传入该卡片的 sessionId。用 read_tool_result 按需读取对应正文；不要为查历史而重跑工具。",

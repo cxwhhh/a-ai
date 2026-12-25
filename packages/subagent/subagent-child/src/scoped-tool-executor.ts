@@ -3,7 +3,7 @@ import type { TraceToolResult } from "../../../conversation-trace/src/types";
 import { parseToolArgs } from "../../../agent-loop/src/args";
 import { inferStatus } from "../../../protocol/src/lib/shared";
 import type { ApprovalRequest } from "../../../tool-runtime/src/types";
-import { checkArgs } from "../../../tool-runtime/src/validate";
+import { checkedToolArgs } from "../../../tool-runtime/src/validate";
 import { resolvePath } from "../../../workspace/src/access";
 import { readFileHash } from "../../../workspace/src/file-fingerprint";
 import { FILE_TOOLS, resolveRevisionFile, type CapabilityScope } from "../../subagent-guardrails/src/capability-scope";
@@ -61,7 +61,7 @@ export async function executeScopedTool(
   let args;
   try {
     const { factKey: _factKey, ...toolArgs } = parsed.args;
-    args = checkArgs(tool.spec, toolArgs, { strict: WRITE_TOOLS.has(call.name) || call.name === "run_python" || call.name === "run_command" });
+    args = checkedToolArgs(tool, toolArgs);
   } catch (error) {
     return { content: String(error), isError: true, status: "error", errorKind: "args" };
   }

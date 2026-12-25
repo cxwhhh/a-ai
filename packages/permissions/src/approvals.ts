@@ -22,6 +22,8 @@ export async function requestOperationApproval(options: {
   userId: string; sessionId: string; mode?: "auto" | "readonly" | "ask"; signal?: AbortSignal;
   /** 来自执行器的实际工具名，不能从模型参数或审批文案推断。 */
   tool: string;
+  /** 老调用方未提供策略时沿用原有敏感工具判断。 */
+  approvalPolicy?: "command" | "explicit";
   request: Omit<ApprovalNotice, "approvalId"> & { readonly: boolean };
   opened(notice: ApprovalNotice): void;
   closed(allowed: boolean): void;
@@ -35,7 +37,9 @@ export async function requestOperationApproval(options: {
   };
   if (signal?.aborted) return false;
   // 命令策略不代替删除、外部写请求的独立授权。子任务使用独立作用域。
-  const sensitive = /^(?:child:)?(?:file_op|http_request)$/.test(tool);
+  const sensitive = options.approvalPolicy === undefined
+    ? /^(?:child:)?(?:file_op|http_request)$/.test(tool)
+    : options.approvalPolicy === "explicit";
   if (!sensitive && options.mode === "auto") return record(true, "自动模式");
   if (!sensitive && (options.mode ?? "readonly") === "readonly" && request.readonly) return record(true, "只读自动");
   if ((grants.get(key)?.expiresAt ?? 0) > Date.now()) return record(true, "临时授权");

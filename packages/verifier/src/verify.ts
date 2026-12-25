@@ -1,3 +1,5 @@
+import path from "node:path";
+import { hashFileBytes } from "../../workspace/src/file-fingerprint";
 import type { ToolCall } from "../../llm/src/types";
 import type { Feedback, StoredMessage } from "../../protocol/src/lib/shared";
 
@@ -12,6 +14,62 @@ interface Run {
   error: string;
   /** 已经因为这次失败发过反馈了：模型看完反馈后选择不再运行，就尊重它的判断 */
   flagged: boolean;
+}
+
+export interface UnverifiedEntry {
+  displayPath: string;
+  canonicalPath: string;
+  contentHash: string | null;
+  inlineCode?: string;
+  writtenByCallId: string;
+}
+
+export interface VerificationEvidence {
+  targetPath: string;
+  verifiedHash: string | null;
+  verifierCallId: string;
+  commandOrTool: string;
+  cwd: string;
+  scope: "exact-path" | "inline-code" | "test-suite";
+  verifiedAt: number;
+}
+
+export interface VerificationDeps {
+  normalizePath?: (p: string, cwd?: string) => string;
+  /** 真实工作区的文件不可读时返回 null，此时不得宣称核验成功。 */
+  hashFile?: (canonicalPath: string) => string | null;
+}
+
+export interface VerificationSnapshot {
+  readonly verified: readonly Readonly<VerificationEvidence>[];
+  readonly unverified: readonly string[];
+  readonly pending: readonly string[];
+}
+
+type Versions = Map<string, UnverifiedEntry>;
+type Execution = { command: string; cwd: string; versions: Versions; callId: string };
+
+/** 只识别单条解释器调用。输出文本、脚本参数、复合命令和 Python 字符串不是执行证据。 */
+function pythonTargets(command: string) {
+  if (/[;&|\n\r`$<>]/.test(command)) return;
+  const words = command.trim().match(/"[^"]*"|'[^']*'|[^\s'"]+/g);
+  if (!words || words.join(" ") !== command.trim().replace(/\s+/g, " ")) return;
+  const args = words.map(w => /^['"]/.test(w) ? w.slice(1, -1) : w);
+  if (args.some(arg => !arg || arg.trim() !== arg)) return;
+  const program = args.shift();
+  if (/^python(?:3(?:\.\d+)?)?$/.test(program ?? "")) {
+    while (/^-(?:[BEOIsSuqv]+|Xdev)$/.test(args[0])) args.shift();
+    if (args[0] === "-m" && args[1] === "pytest") args.splice(0, 2);
+    else {
+      if (args[0] === "--") args.shift();
+      if (!args[0] || args[0].startsWith("-") || !/\.py$/i.test(args[0])) return;
+      return { suite: false, paths: [args[0]] };
+    }
+  } else if (program !== "pytest") return;
+  // 不从筛选、收集或带值的未知选项猜测覆盖范围。
+  if (args.some(arg => arg.startsWith("-") && !/^-(?:[qvsx]+|-disable-warnings)$/.test(arg))) return;
+  const paths = args.filter(arg => !arg.startsWith("-"));
+  return { suite: true, paths: paths.length ? paths : ["."] };
 }
 
 /**
@@ -31,44 +89,120 @@ interface Run {
  */
 export class Verifier {
   private lastRun: Run | null = null;
-  /** 一次构建成功不能覆盖另一项测试的失败。后台验证只在收到终态时结算。 */
   private checks = new Map<string, Run>();
-  private pending = new Map<string, string>();
-  /** 写了但还没验证的代码：path 或标题 → 代码内容 */
-  private unverified = new Map<string, string>();
-  /** 运行成功过的代码（用来判断产出里的代码是否就是验证过的那份） */
-  private passed: string[] = [];
+  private pending = new Map<string, Execution>();
+  private starting = new Map<string, Versions>();
+  private entries: Versions = new Map();
+  private unverified: Versions = new Map();
+  private evidences = new Map<string, VerificationEvidence>();
+  private passed = new Map<string, { callId: string; cwd: string; at: number }>();
   private nudged = false;
   rounds = 0;
 
-  constructor(readonly maxRounds: number) {}
+  constructor(readonly maxRounds: number, private readonly deps: VerificationDeps = {}) {}
 
-  /** 每个工具执行完调用一次 */
-  observe(call: ToolCall, result: StoredMessage) {
+  private path(raw: string, cwd = ".") {
+    if (this.deps.normalizePath) return this.deps.normalizePath(raw, cwd);
+    const p = raw.replace(/\\/g, "/");
+    return path.posix.normalize(path.posix.isAbsolute(p) ? p : path.posix.join(cwd, p)).replace(/\/$/, "") || ".";
+  }
+
+  /** 外部编辑也会让旧证据失效。重新读取的版本不能沿用之前的内联正文。 */
+  private refresh() {
+    if (!this.deps.hashFile) return;
+    for (const [key, entry] of this.entries) {
+      if (key.startsWith("\0artifact:")) continue;
+      const contentHash = this.deps.hashFile(key);
+      if (contentHash === entry.contentHash) continue;
+      this.mark({ ...entry, contentHash, inlineCode: undefined });
+    }
+  }
+
+  private mark(entry: UnverifiedEntry) {
+    const key = entry.canonicalPath;
+    this.entries.set(key, entry);
+    this.unverified.set(key, entry);
+    this.evidences.delete(key);
+    this.nudged = false;
+  }
+
+  /** 在派发前保存版本引用。后台进程晚到的成功回执只能证明当时的版本。 */
+  begin(call: ToolCall) {
+    if (call.name !== "run_command" && call.name !== "run_python") return;
+    this.refresh();
+    this.starting.set(call.id, new Map(this.entries));
+  }
+
+  private verify(entry: UnverifiedEntry, callId: string, commandOrTool: string, cwd: string,
+    scope: VerificationEvidence["scope"], at = Date.now()) {
+    const key = entry.canonicalPath;
+    if (this.entries.get(key) !== entry || (this.deps.hashFile && entry.contentHash === null)) return;
+    this.unverified.delete(key);
+    this.evidences.set(key, { targetPath: key, verifiedHash: entry.contentHash,
+      verifierCallId: callId, commandOrTool, cwd, scope, verifiedAt: at });
+  }
+
+  private track(displayPath: string, call: ToolCall, content?: string, snapshotOnly = false) {
+    // 无落盘回执的产出没有文件身份。标题即使看似路径，也不能用来读取或证明同名文件。
+    const key = snapshotOnly
+      ? `\0artifact:${displayPath}` : this.path(displayPath);
+    const contentHash = snapshotOnly ? null : this.deps.hashFile?.(key) ?? null;
+    const previous = this.entries.get(key);
+    if (contentHash !== null && previous?.contentHash === contentHash && this.evidences.has(key)) return;
+    // 只有与实际写入字节相符的完整正文才能用内联运行证明。编辑片段不代表文件全文。
+    const inlineCode = content && (!this.deps.hashFile || hashFileBytes(Buffer.from(content)) === contentHash) ? content : undefined;
+    const entry = { canonicalPath: key, displayPath, contentHash, inlineCode, writtenByCallId: call.id };
+    this.mark(entry);
+    const passed = inlineCode && this.passed.get(hashFileBytes(Buffer.from(inlineCode)));
+    if (passed) this.verify(entry, passed.callId, "run_python", passed.cwd, "inline-code", passed.at);
+  }
+
+  private verifyCommand({ command, cwd, versions, callId }: Execution) {
+    const parsed = pythonTargets(command);
+    if (!parsed) return;
+    const targets = parsed.paths.map(p => this.path(p, cwd));
+    this.refresh();
+    for (const [key, entry] of versions) {
+      if (!/\.py$/i.test(key)) continue;
+      const matches = targets.some(p => key === p || (parsed.suite &&
+        (p === "." ? !key.startsWith("../") && !path.posix.isAbsolute(key) : key.startsWith(p + "/")) &&
+        /^(?:test_.*|.*_test)\.py$/.test(path.posix.basename(key))));
+      if (matches) this.verify(entry, callId, command, cwd, parsed.suite ? "test-suite" : "exact-path");
+    }
+  }
+
+  /** 返回独立副本。pending 保存终端 ID，未核验列表使用原始显示路径。 */
+  snapshot(): VerificationSnapshot {
+    this.refresh();
+    return {
+      verified: [...this.evidences.values()].map(v => ({ ...v })),
+      unverified: [...this.unverified.values()].map(v => v.displayPath),
+      pending: [...this.pending.keys()],
+    } as const;
+  }
+
+  /** 可选 file 是执行器实际登记的产出路径，不能由标题猜测生成。 */
+  observe(call: ToolCall, result: StoredMessage, file?: string) {
     const args = parseArgs(call.arguments);
+    const versions = this.starting.get(call.id);
+    this.starting.delete(call.id);
+    const successful = !result.isError && (!result.status || result.status === "ok");
     if (call.name === "run_python") {
       const code = String(args.code ?? "");
       const r = result.isError ? null : parseArgs(result.content);
-      const ok = !!r && r.exitCode === 0 && !r.timedOut;
+      const ok = successful && !!r && r.exitCode === 0 && !r.timedOut && !r.denied;
       this.lastRun = {
-        ok,
-        flagged: false,
-        error: result.isError
-          ? result.content
-          : r?.timedOut
-            ? "运行超时（超过 20 秒被结束）。检查是否有死循环、等待输入（input()）或太慢的算法。"
-            : `退出码 ${r?.exitCode}\n${String(r?.stderr ?? "").slice(-TAIL)}`,
+        ok, flagged: false,
+        error: result.isError ? result.content : r?.timedOut ? "运行超时，请检查死循环和输入等待"
+          : `退出码 ${r?.exitCode}\n${String(r?.stderr ?? "").slice(-TAIL)}`,
       };
-      if (ok) {
-        const normalizedCode = norm(code);
-        // 空代码运行不计入已通过内容，避免把 edit_file 留下的 "" 占位误判成已验证。
-        if (normalizedCode) this.passed.push(normalizedCode);
-        // 这次运行的代码就是那份文件 / 产出，或者代码里按完整文件名边界引用了该文件 → 算验证过了
-        for (const [key, src] of this.unverified) {
-          const normalizedSrc = norm(src);
-          if ((normalizedSrc && normalizedSrc === normalizedCode) || (/\.py$/i.test(key) && mentionsFile(code, baseName(key)))) {
-            this.unverified.delete(key);
-          }
+      if (ok && code.trim()) {
+        const cwd = String(r.ranIn ?? args.cwd ?? ".");
+        this.passed.set(hashFileBytes(Buffer.from(code)), { callId: call.id, cwd, at: Date.now() });
+        const start = versions ?? new Map(this.entries);
+        this.refresh();
+        for (const entry of start.values()) {
+          if (entry.inlineCode === code) this.verify(entry, call.id, "run_python", cwd, "inline-code");
         }
       }
     } else if (["run_command", "read_terminal", "write_stdin", "stop_terminal"].includes(call.name)) {
@@ -83,35 +217,31 @@ export class Verifier {
         if (r.status === "completed" && typeof r.exitCode !== "number") return;
       }
       if (r?.denied || result.status === "denied") return;
-      const cmd = call.name === "run_command" ? String(args.command ?? "") : this.pending.get(id);
-      if (!cmd || !RUNS_CODE.test(cmd)) return;
-      if (r?.status === "running" && id) { this.pending.set(id, cmd); return; }
+      const execution = call.name === "run_command" ? {
+        command: String(args.command ?? ""), cwd: String(r?.ranIn ?? args.cwd ?? "."),
+        callId: call.id, versions: versions ?? new Map(this.entries),
+      } : this.pending.get(id);
+      if (!execution || (!RUNS_CODE.test(execution.command) && !pythonTargets(execution.command))) return;
+      const cmd = execution.command;
+      if (r?.status === "running" && id) { this.pending.set(id, execution); return; }
       if (id) this.pending.delete(id);
       if (r?.status === "cancelled") return;
-      const ok = !!r && r.exitCode === 0 && !r.timedOut && (!id || r.status === "completed");
-      const key = JSON.stringify([r?.ranIn ?? args.cwd ?? ".", cmd]);
+      const ok = successful && !!r && r.exitCode === 0 && !r.timedOut && (!id || r.status === "completed");
+      execution.cwd = String(r?.ranIn ?? execution.cwd);
+      const key = JSON.stringify([execution.cwd, cmd]);
       if (ok) {
         this.checks.delete(key);
-        for (const name of this.unverified.keys()) if (/\.py$/i.test(name) && mentionsFile(cmd, baseName(name))) this.unverified.delete(name);
+        this.verifyCommand(execution);
       } else {
         const detail = result.isError ? result.content : r?.timedOut ? "命令超时" :
           `退出码 ${r?.exitCode} · ${r?.error_kind ?? "执行失败"}\n${String(r?.error ?? r?.error_excerpt ?? r?.output ?? "").slice(-TAIL)}`;
         this.checks.set(key, { ok: false, flagged: false, error: `${cmd.slice(0, 180)}\n${detail}` });
       }
-    } else if (!result.isError && call.name === "write_file" && /\.py$/i.test(String(args.path ?? ""))) {
-      this.track(String(args.path), String(args.content ?? ""));
-    } else if (!result.isError && call.name === "edit_file" && /\.py$/i.test(String(args.path ?? ""))) {
-      // 改过的文件全文不在参数里，内容记成空：只能靠之后“运行了这个文件名”来算验证过
-      this.unverified.set(String(args.path), "");
-    } else if (!result.isError && call.name === "create_artifact" && args.kind === "code" && /^py(thon)?$/i.test(String(args.language ?? ""))) {
-      this.track(String(args.title ?? "代码"), String(args.content ?? ""));
+    } else if (successful && (call.name === "write_file" || call.name === "edit_file") && /\.py$/i.test(String(args.path ?? ""))) {
+      this.track(String(args.path), call, call.name === "write_file" ? String(args.content ?? "") : undefined);
+    } else if (successful && call.name === "create_artifact" && args.kind === "code" && /^py(thon)?$/i.test(String(args.language ?? ""))) {
+      this.track(file ?? String(args.title ?? "代码"), call, String(args.content ?? ""), !file);
     }
-  }
-
-  private track(key: string, content: string) {
-    const normalized = norm(content);
-    if (normalized && this.passed.includes(normalized)) return; // 先运行通过、再保存同一份代码，不用再验证
-    this.unverified.set(key, content);
   }
 
   /**
@@ -121,6 +251,7 @@ export class Verifier {
     content: string;
     feedback: Feedback
   } | null {
+    this.refresh();
     if (this.rounds >= this.maxRounds) return null;
     const run = [...this.checks.values()].find(item => !item.flagged) ?? this.lastRun;
     if (this.pending.size) {
@@ -157,7 +288,7 @@ export class Verifier {
     if (this.unverified.size && !this.nudged) {
       this.nudged = true;
       this.rounds++;
-      const names = [...this.unverified.keys()].join("、");
+      const names = [...this.unverified.values()].map(e => e.displayPath).join("、");
       return {
         feedback: {
           kind: "unverified",
@@ -203,16 +334,3 @@ function parseArgs(s: string): Record<string, unknown> {
 
 /** 仅识别实际执行位置，避免 echo "npm test"、环境查询或安装依赖触发修复。 */
 const RUNS_CODE = /(?:^|[;&|\n])\s*(?:python3?(?!\s+(?:-V|--version|-m\s+(?:pip|venv))\b)|pytest|node(?!\s+(?:-v|--version)\b)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|typecheck|lint)|(?:npx\s+)?(?:tsc|vite\s+build|vitest)|cargo\s+(?:test|build|check)|go\s+(?:test|build)|(?:mvn|gradle|\S*gradlew)\s+(?:test|build|verify|package)|make|cmake\s+--build|ctest|(?:ba)?sh\s+(?:-n\s+)?\S+\.sh)(?=\s|$|[;&|])/;
-
-const norm = (code: string) => code.replace(/\r\n/g, "\n").trim();
-const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
-
-/**
- * 按文件名词边界匹配，避免裸 includes() 把 data.py 误判成已运行 a.py。
- * 前后允许引号、空白、路径分隔符 / \ 等分隔符，不允许紧邻字母、数字、下划线、点号或连字符。
- */
-function mentionsFile(haystack: string, fileName: string): boolean {
-  if (!fileName) return false;
-  const escaped = fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])`).test(haystack);
-}

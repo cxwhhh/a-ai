@@ -18,6 +18,7 @@ interface Todo {
 }
 
 export const todoWrite: Tool<{ todos: Todo[] }> = {
+  meta: { effect: "control" },
   spec: {
     name: "todo_write",
     description:

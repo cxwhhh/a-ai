@@ -1,5 +1,5 @@
 import type { ToolSpec } from "../../llm/src/types";
-import type { Tool } from "./types";
+import { resolveToolMeta, type Tool } from "./types";
 
 /**
  * 所有工具共用的“外壳”：在注册表里（index.ts）给每个工具套一层，工具文件本身不用重复写这些。
@@ -52,7 +52,9 @@ export function withPurpose(spec: ToolSpec): ToolSpec {
  * 检查并（在安全的情况下）修正参数。返回修正后的参数；有修不了的问题就抛错，错误信息直接给模型看。
  * 只看第一层参数：嵌套对象（todo_write 的 todos[]）由工具自己检查。
  */
-export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: { strict?: boolean } = {}): Record<string, unknown> {
+export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: {
+  strict?: boolean; rejectUnknown?: boolean; compatUnknownKeys?: readonly string[];
+} = {}): Record<string, unknown> {
   const params = spec.parameters as Schema;
   const props = params.properties ?? {};
   const args = { ...input };
@@ -86,20 +88,18 @@ export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: 
 
   // purpose 是 withPurpose() 统一加的，不在工具自己的 spec 里，不算“不认识的参数”；用 Object.hasOwn 防止原型链键名混入。
   const unknown = Object.keys(args).filter((k) => !Object.hasOwn(props, k) && k !== "purpose");
-  // 终端漏掉目录或超时等参数会直接改变执行范围。兼容旧历史的 description，其他未知参数先纠正再执行。
-  if (["run_command", "get_environment", "read_terminal", "write_stdin", "stop_terminal", "list_terminals", "list_terminal_logs", "inspect_project"].includes(spec.name)
-      && unknown.some((key) => spec.name !== "run_command" || key !== "description")) {
-    problems.push("终端参数不能忽略，请核对工具说明");
-  }
+  // 兼容键只透传，不得作为其他必填参数的别名。原型属性也不能参与猜测。
+  const aliases = unknown.filter(k => !opts.compatUnknownKeys?.includes(k) && !Object.hasOwn(Object.prototype, k)
+    && k !== "prototype");
   for (const key of params.required ?? []) {
     if (key === "purpose") continue;
     // 空字符串不算缺：edit_file 的 new_string=""（删除）、write_file 的空文件都是合法的，由工具自己判断
     if (Object.hasOwn(args, key) && args[key] !== undefined && args[key] !== null) continue;
     // 参数名写错是最常见的原因：file_path、filepath、file 其实就是 path
-    const alias = unknown.find((u) => Object.hasOwn(args, u) && similar(u, key));
+    const alias = aliases.find((u) => Object.hasOwn(args, u) && similar(u, key));
     // 写文件、跑代码这类有副作用的工具（strict）不自动改参数名：猜错了就是写错文件、清空内容（M1-01），只在报错里提示
     if (alias !== undefined && opts.strict) {
-      problems.push(`缺少必填参数 ${key}（你传的 ${alias} 是不是想写 ${key}？这个工具会修改文件或运行代码，不会自动猜参数，请改成 ${key} 重新调用）`);
+      problems.push(`缺少必填参数 ${key}（你传的 ${alias} 是不是想写 ${key}？这个工具要求严格校验，不会自动猜参数，请改成 ${key} 重新调用）`);
       continue;
     }
     if (alias !== undefined) {
@@ -112,6 +112,8 @@ export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: 
     problems.push(`缺少必填参数 ${key}（${typeName(props[key] ?? {})}${props[key]?.description ? `：${props[key].description}` : ""}）`);
   }
 
+  const extra = unknown.filter(k => Object.hasOwn(args, k) && !opts.compatUnknownKeys?.includes(k));
+  if (opts.rejectUnknown && extra.length) problems.push("存在未声明的参数，不能忽略");
   // 显式过滤非 schema 声明的原型链键名（如 constructor / toString），避免污染工具入参对象。
   for (const bad of ["constructor", "toString", "valueOf", "__proto__", "prototype"]) {
     if (Object.hasOwn(args, bad) && !Object.hasOwn(props, bad)) delete args[bad];
@@ -119,7 +121,6 @@ export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: 
 
   if (problems.length) {
     const names = Object.keys(props).filter((k) => k !== "purpose");
-    const extra = unknown.filter((k) => Object.hasOwn(args, k));
     throw new Error(
       `参数有误：${problems.join("；")}。` +
         (extra.length ? `不认识的参数：${extra.join("、")}。` : "") +
@@ -257,16 +258,24 @@ export function explainError(e: unknown): Error {
   return e instanceof Error ? e : new Error(String(e));
 }
 
+/** 主任务、受限子任务与插件使用同一套参数策略。 */
+export function checkedToolArgs(tool: Tool<any>, input: Record<string, unknown>) {
+  const meta = resolveToolMeta(tool);
+  return checkArgs(tool.spec, input, {
+    strict: meta.strictArgs, rejectUnknown: meta.rejectUnknownArgs, compatUnknownKeys: meta.compatUnknownKeys,
+  });
+}
+
 /** 给工具套上外壳：spec 加 purpose，run 之前检查参数，run 抛的系统错误翻译成中文 */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function prepare(tool: Tool<any>): Tool<any> {
+  resolveToolMeta(tool);
   const spec = withPurpose(tool.spec);
   return {
     ...tool,
     spec,
     async run(args, ctx) {
-      // 只读工具参数名写错可以自动纠正；有副作用的工具严格检查
-      const checked = checkArgs(tool.spec, args ?? {}, { strict: !tool.parallelSafe });
+      const checked = checkedToolArgs(tool, args ?? {});
       try {
         return await tool.run(checked, ctx);
       } catch (e) {

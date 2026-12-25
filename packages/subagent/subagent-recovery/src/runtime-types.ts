@@ -3,7 +3,7 @@ import type { ConversationTraceRecorder } from "../../../conversation-trace/src/
 import type { ApprovalNotice } from "../../../permissions/src/approvals";
 import type { Session, StoredMessage } from "../../../protocol/src/lib/shared";
 import type { Settings } from "../../../protocol/src/lib/settings";
-import type { ApprovalRequest, ToolRegistry } from "../../../tool-runtime/src/types";
+import type { ApprovalRequest, ToolMeta, ToolRegistry } from "../../../tool-runtime/src/types";
 import { RETRYABLE_TASK_STATUSES } from "../../subagent-contract/src/progress-blockers";
 import { isFileRevision, type FileWriteVerification, type TaskOwner, type TaskRecord } from "./ownership-claim";
 import { canSafelyRecoverWrites } from "./write-verification";
@@ -23,7 +23,7 @@ export interface ResearchContext extends TaskOwner {
   projectRules?: string;
   trace?: { recorder: ConversationTraceRecorder; step: number };
   confirm?(task: TaskRecord, call: ToolCall, request: ApprovalRequest, signal: AbortSignal,
-    onPending?: (notice: ApprovalNotice | undefined) => void): Promise<boolean>;
+    onPending?: (notice: ApprovalNotice | undefined) => void, approvalPolicy?: ToolMeta["approvalPolicy"]): Promise<boolean>;
   commandApproval?: Settings["commandApproval"];
   onOutput?(text: string): void;
   /** 由编排器在每次尝试内绑定，等待资源时暂停空闲计时。 */

@@ -2,6 +2,14 @@ import { Service, type Context } from "@A-ai/cordis";
 import type { StoredMessage } from "../../protocol/src/lib/shared";
 import type { Tool, ToolRegistry } from "./types";
 import { prepare } from "./validate";
+import { catalogFor, loadedNames, makeLoadTools } from "./load-tools";
+
+/** spec 是可序列化的说明书。元数据中的写目标函数按引用保留，可变的数组单独复制。 */
+function copyTool<A>(tool: Tool<A>): Tool<A> {
+  return { ...tool, spec: structuredClone(tool.spec), meta: tool.meta && {
+    ...tool.meta, compatUnknownKeys: tool.meta.compatUnknownKeys?.slice(),
+  } };
+}
 
 /** 内置目录供各 Agent 读取，只有本实例的插件可以修改自己的扩展工具。 */
 export class AgentTools extends Service implements ToolRegistry {
@@ -17,7 +25,7 @@ export class AgentTools extends Service implements ToolRegistry {
     if (["research", "delegate_tasks", "recover_subagent_tasks", "manage_agents", "agent_signal"].includes(name) || this.base.findTool(name) || this.local.has(name)) {
       throw new Error(`工具名称已注册：${name}`);
     }
-    const entry = prepare({ ...tool, spec: structuredClone(tool.spec) });
+    const entry = prepare(copyTool(tool));
     // Cordis 将 this.ctx 绑定到调用插件。卸载插件时，只移除它登记的这一个工具。
     return this.ctx.effect(() => {
       this.local.set(name, entry);
@@ -27,15 +35,24 @@ export class AgentTools extends Service implements ToolRegistry {
     }, `tools.register(${name})`);
   }
 
-  findTool(name: string) {
+  findTool(name: string): Tool<any> | undefined {
     const tool = this.local.get(name) ?? this.base.findTool(name);
+    if (name === "load_tools" && tool && this.local.size) {
+      // 在执行时重新取目录，插件被卸载后，旧加载器也不能返回已撤销的工具。
+      return prepare(makeLoadTools(() => this.toolSpecs().flatMap(({ name }) => {
+        const item = this.local.get(name) ?? this.base.findTool(name);
+        return item?.meta?.deferredBrief ? [item] : [];
+      })));
+    }
     // 每次交出去的是说明书的副本，修改它不会污染目录或其他 Agent。
-    return tool && { ...tool, spec: structuredClone(tool.spec) };
+    return tool && copyTool(tool);
   }
 
-  toolsFor(history: Pick<StoredMessage, "toolCalls">[], disabled: Record<string, string> = {}) {
-    const tools = this.base.toolsFor(history, disabled);
-    const extensions = [...this.local.values()].filter(({ spec }) => !disabled[spec.name]);
+  toolsFor(history: Pick<StoredMessage, "toolCalls">[], disabled: Record<string, string> = {}, onSuggested?: (name: string) => void) {
+    const tools = this.base.toolsFor(history, disabled, onSuggested);
+    const loaded = loadedNames(history, name => !!this.local.get(name)?.meta?.deferredBrief);
+    const extensions = [...this.local.values()].filter(({ spec, meta }) => !disabled[spec.name]
+      && (!meta?.deferredBrief || loaded.has(spec.name)));
     return [...tools, ...extensions.map(({ spec }) => spec)].map((spec) => structuredClone(spec));
   }
 
@@ -45,6 +62,6 @@ export class AgentTools extends Service implements ToolRegistry {
   }
 
   deferredCatalog(disabled?: Record<string, string>) {
-    return this.base.deferredCatalog(disabled);
+    return catalogFor([...this.local.values()], disabled, this.base.deferredCatalog(disabled));
   }
 }

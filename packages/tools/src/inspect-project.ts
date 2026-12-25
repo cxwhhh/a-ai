@@ -13,6 +13,7 @@ const markers = new Map(Object.entries({
 /** 只读工作区根的普通文件名，不读正文、不跟随链接、不加载项目配置或运行安装命令。 */
 export const inspectProject: Tool = {
   parallelSafe: true,
+  meta: { effect: "readonly", deferredBrief: "识别项目构建清单和锁文件", rejectUnknownArgs: true },
   spec: { name: "inspect_project", description: "识别当前工作区根的构建清单和锁文件。选择项目测试、构建或安装工具前使用，不执行脚本。",
     parameters: { type: "object", properties: {} } },
   async run(_, ctx) {

@@ -199,6 +199,6 @@
 
 返回值的 `full: string` 供实际访问，`shown: string` 供展示，`inWorkspace: boolean` 标记是否在工作区内。越出授权范围或试图向只读目录写入会抛错。调用方还须核对任务级权限。路径展开和越界拒绝见 `packages/tools/test/tools-hardening.test.mjs`。
 
-## 子任务审批入口（2026-12-25，main@7b764b5 本地整合）
+## 子任务审批入口（2026-12-25，main@5fec41a 本地改动）
 
-`packages/agent-loop/src/run.ts` 的 `ExecCtx.confirm(callId, tool, req, signal?, onPending?)` 返回 `Promise<boolean>`。主工具使用登记名，委派回调使用实际子调用的 `child:工具名`，继续转发取消信号和待审批通知。`packages/subagent/subagent-child/src/child-runner.ts` 的独立入口没有父轮回调时使用同样的工具名规则。结束时清理通知并恢复计时。授权以同账号、同会话、同作用域工具为单位，同会话不同子任务可复用同名子工具的临时许可。参见[授权与控制接口](terminal-runtime.md)和 `packages/permissions/test/approvals.test.mjs`。
+`packages/agent-loop/src/run.ts` 的 `ExecCtx.confirm(callId, tool, req, signal?, onPending?, approvalPolicy?)` 返回 `Promise<boolean>`。主工具使用登记名，委派回调使用实际子调用的 `child:工具名`，继续转发取消信号和待审批通知。子任务从 scope.find 取得策略，经 `subagent-recovery/src/runtime-types.ts` 的 ResearchContext.confirm 末尾可选参数 `approvalPolicy?: ToolMeta["approvalPolicy"]` 传递。主轮使用派发时取得的元数据。`packages/subagent/subagent-child/src/child-runner.ts` 的独立入口没有父轮回调时使用同样的工具名规则。结束时清理通知并恢复计时。授权以同账号、同会话、同作用域工具为单位，同会话不同子任务可复用同名子工具的临时许可。参见[授权与控制接口](terminal-runtime.md)和 `packages/permissions/test/approvals.test.mjs`。

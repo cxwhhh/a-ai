@@ -32,8 +32,17 @@ export interface TracePreview {
   result?: string;
 }
 
+/** 本轮最后一条主请求的诊断，只保存工具名，旧轨迹没有该字段。 */
+export interface ToolSelectionStats {
+  readonly suggested: readonly string[];
+  readonly hit: readonly string[];
+  readonly wasted: readonly string[];
+  readonly fallbackLoaded: readonly string[];
+}
+
 export type TraceEntryMeta = Omit<TraceScope, "sessionId"> & TraceLocation & { preview?: TracePreview } & (
-  | { kind: "request"; phase: TracePhase; subagentKind?: SubagentTraceKind; assistantId?: string; metrics?: RequestMetrics }
+  | { kind: "request"; phase: TracePhase; subagentKind?: SubagentTraceKind; assistantId?: string; metrics?: RequestMetrics;
+      options?: { readonly toolSelection: ToolSelectionStats } }
   | { kind: "tool"; callId: string; name: string; toolStatus?: ToolStatus; errorKind?: ErrorKind }
 );
 

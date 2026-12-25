@@ -23,7 +23,24 @@ type Args = {
   to?: string
 };
 
+/** 默认压缩名依据真实源路径计算，避免根目录、符号链接与授权目录的占位和落盘不一致。 */
+function archiveOutput(src: Resolved, action: "zip" | "unzip", to?: string) {
+  if (to?.trim()) return to;
+  if (action === "unzip") return src.shown.replace(/\.zip$/i, "");
+  const base = path.basename(src.full) || "workspace";
+  return `${src.inWorkspace && src.shown !== "." ? path.posix.dirname(src.shown) : "."}/${base}.zip`;
+}
+
 export const archive: Tool<Args> = {
+  meta: {
+    effect: "workspace_write",
+    deferredBrief: "解压或打包 zip",
+    writeTargets: ({ path, to, action }, ctx) => {
+      if (action !== "zip" && action !== "unzip") return [];
+      const src = resolvePath(ctx.workspace, String(path), "read");
+      return [{ raw: archiveOutput(src, action, typeof to === "string" ? to : undefined), includeDescendants: action === "unzip" }];
+    },
+  },
   spec: {
     name: "archive",
     description:
@@ -74,7 +91,7 @@ export const archive: Tool<Args> = {
         truncated: entries.length > 300
       }) };
 
-    const dest = resolvePath(ctx.workspace, to || src.shown.replace(/\.zip$/i, ""), "write");
+    const dest = resolvePath(ctx.workspace, archiveOutput(src, "unzip", to), "write");
     const destReal = realOrClosest(dest.full);
     let total = 0;
     const written: string[] = [];
@@ -198,7 +215,7 @@ async function pack(ctx: ToolContext, src: Resolved, to?: string) {
   const st = await fs.stat(/*turbopackIgnore: true*/ src.full).catch(() => null);
   if (!st) throw new Error(`不存在：${src.shown}。用 list_files 或 glob 确认路径`);
   const base = path.basename(src.full) || "workspace";
-  const dst = resolvePath(workspace, to || `${src.inWorkspace && src.shown !== "." ? path.posix.dirname(src.shown) : "."}/${base}.zip`, "write");
+  const dst = resolvePath(workspace, archiveOutput(src, "zip", to), "write");
   if (!/\.zip$/i.test(dst.full)) throw new Error(`to 要以 .zip 结尾，收到：${to}`);
   if (await fs.stat(/*turbopackIgnore: true*/ dst.full).catch(() => null)) throw new Error(`${dst.shown} 已存在。换一个名字，或先用 file_op 删除它`);
 

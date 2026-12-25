@@ -28,6 +28,7 @@ export function safePath(root: string, p = ".") {
 
 export const listFiles: Tool<{ path?: string }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "list_files",
     description:
@@ -80,6 +81,7 @@ export const readFile: Tool<{
   limit?: number
 }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "read_file",
     description:
@@ -157,6 +159,7 @@ export const editFile: Tool<{
   replace_all?: boolean;
   purpose?: string
 }> = {
+  meta: { effect: "workspace_write", writeTargets: ({ path }) => [{ raw: path }] },
   spec: {
     name: "edit_file",
     description:
@@ -286,6 +289,7 @@ export const writeFile: Tool<{
   content: string;
   purpose?: string
 }> = {
+  meta: { effect: "workspace_write", writeTargets: ({ path }) => [{ raw: path }] },
   spec: {
     name: "write_file",
     description:

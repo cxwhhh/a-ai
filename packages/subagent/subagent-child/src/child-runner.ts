@@ -100,6 +100,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   if (ctx.collaboration) allowedTools.push(SIGNAL_SPEC);
   const output = (text: string) => ctx.onOutput?.(text + "\n");
   const confirm = async (call: ToolCall, request: ApprovalRequest) => {
+    const approvalPolicy = scope.find(call.name)?.meta?.approvalPolicy;
     const resume = watchdog.pause();
     try {
       if (ctx.confirm) {
@@ -117,14 +118,14 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             activeNotice = undefined;
           }
         };
-        try { return await ctx.confirm(record, call, request, signal, onPending); }
+        try { return await ctx.confirm(record, call, request, signal, onPending, approvalPolicy); }
         finally {
           if (activeNotice && pendingApprovals.get(id) === activeNotice) pendingApprovals.delete(id);
         }
       }
       if (!ctx.commandApproval) return false;
       return await requestOperationApproval({
-        ...ctx, tool: `child:${call.name}`, mode: ctx.commandApproval, request, signal,
+        ...ctx, tool: `child:${call.name}`, approvalPolicy, mode: ctx.commandApproval, request, signal,
         opened: (notice) => pendingApprovals.set(id, notice),
         closed: () => pendingApprovals.delete(id),
       });

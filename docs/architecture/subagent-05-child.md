@@ -24,7 +24,7 @@
 
 ## 5.4 executeScopedTool
 
-scope.find → parseToolArgs → factKey 校验 → checkArgs（写入/脚本 strict）→ readPath/writePath/checkUrl → 规范查询 signature → 父轮 lookups.claim（implementation 共享读取例外）→ signal 检查 → 写前文件哈希及审批 → tool.run(args, ctx)。写入回调必须比较审批时版本与实际 beforeHash；不符拒绝。脚本通过 isolatedCommand/isolatedPython 传入授权输入与可写/输出目标；emitArtifact 明确拒绝。工具返回结构化状态或 inferStatus，错误/取消转换为 TraceToolResult。
+scope.find → parseToolArgs → factKey 校验 → checkedToolArgs（去掉任务专属 factKey，按 ToolMeta 决定严格校验和未知参数策略，见[工具运行时](tool-runtime.md)）→ readPath/writePath/checkUrl → 规范查询 signature → 父轮 lookups.claim（implementation 共享读取例外）→ signal 检查 → 写前文件哈希及审批 → tool.run(args, ctx)。写入回调必须比较审批时版本与实际 beforeHash；不符拒绝。脚本通过 isolatedCommand/isolatedPython 传入授权输入与可写/输出目标；emitArtifact 明确拒绝。工具返回结构化状态或 inferStatus，错误/取消转换为 TraceToolResult。
 
 审批：confirm 暂停 idle watchdog，优先父轮 confirm 的真实 ApprovalNotice；无父回调时使用 commandApproval；都无时拒绝；finally 清理待审批并恢复 idle。总时限仍有效。
 

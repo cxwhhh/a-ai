@@ -1,10 +1,53 @@
 import type { ToolSpec } from "../../llm/src/types";
 import type { Artifact, StoredMessage } from "../../protocol/src/lib/shared";
 
+export type ToolEffect = "readonly" | "workspace_write" | "external_write" | "exec" | "control";
+
+/** 工具声明候选路径，调度器统一解析真实路径。目录占位需要显式覆盖后代。 */
+export interface WriteTarget {
+  raw: unknown;
+  includeDescendants?: boolean;
+}
+
+/** 服务端治理信息，不作为参数发送给模型。未声明的选项由 resolveToolMeta 补齐。 */
+export interface ToolMeta {
+  effect: ToolEffect;
+  deferredBrief?: string;
+  strictArgs?: boolean;
+  rejectUnknownArgs?: boolean;
+  compatUnknownKeys?: readonly string[];
+  approvalPolicy?: "command" | "explicit";
+  auditExecution?: boolean;
+  /** 工作区上下文只用于解析默认目标，不能由模型指定。 */
+  writeTargets?: (args: Record<string, unknown>, context: Pick<ToolContext, "workspace" | "sessionId">) => WriteTarget[];
+}
+
+/** 原有工具未声明元数据时仍沿用并发标记推断参数策略，不向旧插件强加新的参数白名单。 */
+export function resolveToolMeta(tool: Pick<Tool<any>, "meta" | "parallelSafe">) {
+  const m = tool.meta;
+  const effect = m?.effect ?? (tool.parallelSafe ? "readonly" : "control");
+  const writes = effect === "workspace_write" || effect === "external_write";
+  if (m && (!["readonly", "workspace_write", "external_write", "exec", "control"].includes(m.effect)
+    || (effect !== "readonly" && tool.parallelSafe) || (m.writeTargets && effect === "readonly")
+    || (m.writeTargets !== undefined && typeof m.writeTargets !== "function")
+    || (m.deferredBrief !== undefined && (typeof m.deferredBrief !== "string" || !m.deferredBrief.trim()))
+    || (m.approvalPolicy !== undefined && !["command", "explicit"].includes(m.approvalPolicy))
+    || [m.strictArgs, m.rejectUnknownArgs, m.auditExecution].some(v => v !== undefined && typeof v !== "boolean")
+    || (m.compatUnknownKeys !== undefined && (!Array.isArray(m.compatUnknownKeys) || m.compatUnknownKeys.some(k => typeof k !== "string"))))) {
+    throw new Error("工具元数据无效：检查 effect、parallelSafe、写目标和参数策略");
+  }
+  return {
+    ...m, effect,
+    strictArgs: m?.strictArgs ?? (effect !== "readonly"),
+    rejectUnknownArgs: m?.rejectUnknownArgs ?? (writes || effect === "exec"),
+    auditExecution: m?.auditExecution ?? writes,
+  };
+}
+
 export interface ToolRegistry {
   // 单个注册表可包含参数类型不同的工具，统一在执行入口校验参数。
   findTool(name: string): Tool<any> | undefined;
-  toolsFor(history: Pick<StoredMessage, "toolCalls">[], disabled?: Record<string, string>): ToolSpec[];
+  toolsFor(history: Pick<StoredMessage, "toolCalls">[], disabled?: Record<string, string>, onSuggested?: (name: string) => void): ToolSpec[];
   toolSpecs(): ToolSpec[];
   deferredCatalog(disabled?: Record<string, string>): string;
 }
@@ -76,6 +119,7 @@ export interface ToolResult {
  */
 export interface Tool<A = Record<string, unknown>> {
   spec: ToolSpec;
+  meta?: ToolMeta;
   /**
    * 只读、互不影响：同一轮里可以和其他 parallelSafe 工具并行执行。
    * 写文件、运行代码这类有副作用的工具不要设，它们会按顺序单独执行。

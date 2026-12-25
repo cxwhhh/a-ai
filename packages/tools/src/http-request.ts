@@ -21,6 +21,7 @@ type Args = {
 };
 
 export const httpRequest: Tool<Args> = {
+  meta: { effect: "external_write", deferredBrief: "调用 API：带请求头、POST、要 JSON", approvalPolicy: "explicit" },
   spec: {
     name: "http_request",
     description:

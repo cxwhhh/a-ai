@@ -30,6 +30,7 @@ export const webSearch: Tool<{
   max_results?: number
 }> = {
   parallelSafe: true,
+  meta: { effect: "readonly", rejectUnknownArgs: true },
   spec: {
     name: "web_search",
     description:
