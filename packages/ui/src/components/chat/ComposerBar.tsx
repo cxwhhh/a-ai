@@ -17,6 +17,8 @@ import { InputGroupButton } from "../shadcn/input-group";
 import { IChevron, ISearch, IX } from "../shared/Icons";
 import { VendorIcon } from "../shared/VendorIcon";
 import { cx } from "../../utils/cx";
+import { api, type SessionControls } from "../../lib/client";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../shadcn/dropdown-menu";
 import "./ComposerBar.css";
 
 const EFFORT_LABEL: Record<ReasoningEffort, string> = {
@@ -42,6 +44,65 @@ function usePopStage(open: boolean, closeMs = 150) {
   }, [open, closeMs]);
   return { mounted, entered };
 }
+
+/** 菜单只在打开时查询，重新打开时从服务端恢复状态。会话切换由父组件 key 隔离。 */
+export function ToolControls({ session, onManage }: { session: string; onManage(): void }) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<SessionControls>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    if (!open || !session || busy) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    api.sessionControls(session, undefined, signal).then(value => {
+      if (!signal.aborted) setData(value);
+    }, () => { if (!signal.aborted) setError("读取失败，请刷新"); });
+    return () => controller.abort();
+  }, [session, open, busy, revision]);
+
+  async function act(operation: () => Promise<unknown>) {
+    setBusy(true);
+    setError("");
+    try { await operation(); }
+    catch (e) { setError(e instanceof Error ? e.message : "操作失败"); }
+    finally { setBusy(false); }
+  }
+  return <DropdownMenu modal={false} open={open} onOpenChange={value => {
+    setOpen(value);
+    if (value) { setData(undefined); setError(""); }
+  }}>
+    <DropdownMenuTrigger render={<InputGroupButton className="prompt-choice prompt-tools-trigger" />}
+      aria-label="工具与权限">工具</DropdownMenuTrigger>
+    <DropdownMenuContent side="top" className="prompt-menu-tools">
+      <DropdownMenuItem className="prompt-menu-item" onClick={onManage}>工具目录与审计记录</DropdownMenuItem>
+      {session && <>
+        <DropdownMenuSeparator className="prompt-menu-separator" />
+        {error && <div className="prompt-menu-note" role="alert">{error}</div>}
+        {!data && !error && <div className="prompt-menu-note" role="status">读取中…</div>}
+        {data && <>
+          <div className="prompt-menu-note">本会话临时授权 · {data.grants.length}</div>
+          {data.grants.map(g => <DropdownMenuItem key={g.tool} className="prompt-menu-item" disabled={busy}
+            closeOnClick={false} onClick={() => void act(() => api.sessionControls(session, g.tool))}>
+            <span className="ellipsis">{g.tool} · {new Date(g.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 到期</span>
+            <span className="prompt-menu-check">撤销</span>
+          </DropdownMenuItem>)}
+          <div className="prompt-menu-note">后台终端 · {data.terminals.length}</div>
+          {data.terminals.map(t => <DropdownMenuItem key={t.id} className="prompt-menu-item" disabled={busy || t.stopping}
+            closeOnClick={false} onClick={() => void act(() => api.stopTerminal(session, t.id))}>
+            <span className="ellipsis" title={t.cwd}>{t.id.slice(0, 8)} · {t.cwd}</span>
+            <span className="prompt-menu-check">{t.stopping ? "停止中" : "停止"}</span>
+          </DropdownMenuItem>)}
+          {!!data.grants.length && <div className="prompt-menu-note">撤销仅影响后续审批，不会停止已启动的任务。</div>}
+        </>}
+        <DropdownMenuItem className="prompt-menu-item prompt-menu-secondary" disabled={busy} closeOnClick={false}
+          onClick={() => { setError(""); refresh(n => n + 1); }}>刷新状态</DropdownMenuItem>
+      </>}
+    </DropdownMenuContent>
+  </DropdownMenu>;
+}
+
 
 /** 双栏模型选择器：左侧厂商图标栏 + 右侧模型单选列表（含内置思考强度滑块与快速搜索）。 */
 export function ModelSelector(props: {

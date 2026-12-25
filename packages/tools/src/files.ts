@@ -71,6 +71,8 @@ export const listFiles: Tool<{ path?: string }> = {
 /** read_file 一次最多返回多少行 / 多少字；单行太长（压缩过的 js、csv 大单元格）只留前面一段 */
 const READ_LINES = 400;
 const MAX_LINE = 2000;
+/** 避免整份超大日志/数据文件一次读入内存导致 OOM；超过此体积引导改用 grep / query_data / run_python。 */
+const MAX_READ_FILE_BYTES = 20 * 1024 * 1024;
 
 export const readFile: Tool<{
   path: string;
@@ -109,6 +111,9 @@ export const readFile: Tool<{
     const st = await fs.stat(/*turbopackIgnore: true*/ full).catch(() => null);
     if (!st) throw new Error(`文件不存在：${shown}。先用 glob 或 list_files 确认文件名和路径`);
     if (st.isDirectory()) throw new Error(`${shown} 是目录不是文件，用 list_files 看里面有什么`);
+    if (st.size > MAX_READ_FILE_BYTES) {
+      throw new Error(`${shown} 太大（${(st.size / 1048576).toFixed(1)} MB），超过 read_file 的 ${MAX_READ_FILE_BYTES / 1048576} MB 上限。大表格用 query_data，大文本用 run_python 或 grep 按需检索`);
+    }
     const text = await fs.readFile(/*turbopackIgnore: true*/ full, "utf8");
     if (text.slice(0, 8000).includes("\0")) throw new Error("这是二进制文件，不能按文本读取。PDF、Word、Excel、PPT 用 read_document；其他格式用 run_python 处理");
     const lines = text.split(/\r?\n/);

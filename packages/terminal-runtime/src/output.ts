@@ -76,12 +76,34 @@ function page(body: string, missing: number, { cursor = 0, limit = 3000, search 
     ...(search && { found: match >= 0 }), log_dropped_chars: missing };
 }
 
+/** 只返回当前账号与对话尚能读取的索引。日志存在不代表进程仍在运行。 */
+export function recentLogs(owner: Owner) {
+  return db().prepare(`SELECT l.id AS log_id,l.created_at,l.final_status,l.dropped AS log_dropped_chars
+    FROM terminal_logs l JOIN sessions s ON s.id=l.session_id
+    WHERE s.id=? AND s.user_id=? AND l.created_at>? ORDER BY l.created_at DESC,l.rowid DESC LIMIT 20`)
+    .all(owner.sessionId, owner.userId ?? "", Date.now() - TTL);
+}
+
 export function readLog(owner: Owner, id: string, options: Page) {
   const row = db().prepare(`SELECT l.body,l.dropped,l.final_status FROM terminal_logs l JOIN sessions s ON s.id=l.session_id
     WHERE l.id=? AND s.id=? AND s.user_id=? AND l.created_at>?`)
     .get(id, owner.sessionId, owner.userId ?? "", Date.now() - TTL);
   if (!row) throw new Error("日志不可用或已过期，只能读取当前对话的终端日志");
   return { ...page(String(row.body), Number(row.dropped), options), final_status: row.final_status };
+}
+
+/** 只给出排查顺序，不能凭错误类型自动安装、删文件、扩大权限或重放有副作用的命令。 */
+export function recoveryHint(kind?: string) {
+  switch (kind) {
+    case "dependency_missing": case "command_not_found": return "先用 inspect_project 核对项目和锁文件，再用 get_environment 检查程序，确认依赖来源后再处理。";
+    case "path_not_found": return "核对 ranIn 和 list_files 的结果，修正 cwd 后再验证。";
+    case "readonly_filesystem": case "permission_denied": return "检查授权和目录写权限，临时产物使用可写临时目录，不要自行提权。";
+    case "port_in_use": return "先用 list_terminals 排查本轮重复服务，不要停止未知进程。";
+    case "network_disabled": case "network_error": return "核对 get_environment 的网络策略和目标地址，未恢复前不要反复请求。";
+    case "disk_full": case "out_of_memory": return "检查资源配额，缩小任务或降低并发，不要自动删除工作区数据。";
+    case "timeout": return "先核实已产生的文件和进程状态，确认可安全重试后再调整超时。";
+    case "test_failed": case "build_failed": return "优先定位第一条失败证据，有 log_id 时用 read_terminal 搜索，修复后复跑同一验证。";
+  }
 }
 
 /** 退出码始终由真实进程提供。诊断只用于指导下一步，不能当作成功证据。 */

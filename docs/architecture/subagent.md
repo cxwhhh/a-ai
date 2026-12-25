@@ -5,7 +5,9 @@
 
 ![模块总览](../diagrams/subagent/00-overview.svg)
 
-2026-12-24 起，旧图中的批量收齐路径对应默认 `dispatch=all`。`async` 先登记，父模型通过管理工具收取结果。只读 `background` 独立计时。具体执行与限制见[编排分章](subagent-02-orchestration.md)。
+2026-12-24 起，旧图中的批量收齐路径对应默认 `dispatch=all`。`async` 先登记，父模型通过管理工具收取结果。`background` 独立计时，跨轮写入需要显式声明并通过既有审批。具体执行与限制见[编排分章](subagent-02-orchestration.md)。
+
+下一版[多 Agent 核心架构](subagent-11-core.md)、[任务状态机](subagent-12-state.md)和[任务拆解](subagent-13-planning.md)为设计提案。以下内容仍描述当前运行时。
 
 ## 1. 模块分层与边界
 

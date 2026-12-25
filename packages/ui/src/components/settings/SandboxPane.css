@@ -13,6 +13,7 @@
   .sbx-tag { flex: none; background: var(--set-elevated); }
   .sbx-tag.rw { color: var(--danger); }
   .sbx-bar { padding: 10px 16px; }
+  .sbx-bar > .set-input[type="search"] { width: 100%; margin-bottom: 8px; }
   .sbx-item { border-block-start: 1px solid var(--edge); }
   .sbx-line {
     width: 100%; display: grid; grid-template-columns: 108px 58px minmax(0, 1fr) 76px; align-items: center;

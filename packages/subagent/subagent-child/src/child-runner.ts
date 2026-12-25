@@ -124,7 +124,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
       }
       if (!ctx.commandApproval) return false;
       return await requestOperationApproval({
-        ...ctx, mode: ctx.commandApproval, request, signal,
+        ...ctx, tool: `child:${call.name}`, mode: ctx.commandApproval, request, signal,
         opened: (notice) => pendingApprovals.set(id, notice),
         closed: () => pendingApprovals.delete(id),
       });

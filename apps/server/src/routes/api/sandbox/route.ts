@@ -1,6 +1,6 @@
 import { currentUser, unauthorized } from "../../../../../../packages/application/users/src/auth";
 import { listAudit } from "../../../../../../packages/telemetry/src/audit";
-import { dockerProblem, sandboxInfo } from "../../../../../../packages/sandbox/src/sandbox";
+import { dockerProblem, sandboxInfo, unavailableTools } from "../../../../../../packages/sandbox/src/sandbox";
 import { canManageNetwork, saveNetworkPolicy } from "../../../../../../packages/sandbox/src/sandbox-network";
 
 
@@ -12,7 +12,7 @@ export async function GET(req: Request) {
   const info = sandboxInfo();
   const problem = await dockerProblem();
   const warning = problem && `Docker 沙箱现在不可用，run_command / run_python 已暂时停用：${problem}`;
-  return Response.json({ info: warning ? { ...info, warnings: [warning, ...info.warnings] } : info, canManageNetwork: canManageNetwork(user.id), audit: listAudit(user.id, 200) });
+  return Response.json({ unavailable: await unavailableTools(true), info: warning ? { ...info, warnings: [warning, ...info.warnings] } : info, canManageNetwork: canManageNetwork(user.id), audit: listAudit(user.id, 200) });
 }
 
 /** 仅更新全局 Docker 联网策略，不接受目录、隔离方式等部署参数。 */

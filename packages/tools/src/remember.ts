@@ -43,7 +43,9 @@ export const remember: Tool<Args> = {
     if (!t) throw new Error("text 不能为空：写要记住的那句话");
     if (/(password|passwd|密码|api[_ -]?key|secret|token|身份证)/i.test(t) && action !== "forget")
       throw new Error("看起来是密码、密钥或证件号这类敏感信息，不写进长期记忆。告诉用户这类信息不会被保存");
-    const m = getMemory(ctx.userId);
+    // 深拷贝一层再改，绝不依赖调用返回的对象是否共享引用。
+    const cur = getMemory(ctx.userId);
+    const m = { ...cur, habits: [...cur.habits], lessons: [...cur.lessons] };
     let changed = true;
     if (action === "set_profile") m.profile = t;
     else if (action === "add_habit") {

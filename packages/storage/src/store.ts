@@ -73,7 +73,11 @@ export function renameSession(id: string, userId: string, title: string): Sessio
   const now = Date.now();
   const r = db().prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(title, now, id, userId);
   if (!r.changes) return null;
-  return toMeta(db().prepare("SELECT id, title, created_at, updated_at, project_id, multi_agent FROM sessions WHERE id = ?").get(id)!);
+  // 补齐 history_revision / archived_at 与模型选择，避免重命名后返回 revision=0 或丢失归档状态。
+  return toMeta(
+    db().prepare(`SELECT s.id, s.title, s.created_at, s.updated_at, s.project_id, s.archived_at, s.history_revision, s.multi_agent, m.model, m.effort
+      FROM sessions s LEFT JOIN agent_model_selection m ON m.session_id = s.id WHERE s.id = ?`).get(id)!,
+  );
 }
 
 /** 删除会话；消息和产出物通过 ON DELETE CASCADE 一起删掉 */

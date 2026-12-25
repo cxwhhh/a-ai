@@ -4,7 +4,7 @@ import { checkCommand, networkHint, runInSandbox, sandboxEnv, sandboxInfo, sandb
 import type { Tool, ToolContext } from "../../tool-runtime/src/types";
 import { executionDirectory, saveDir } from "../../terminal-runtime/src/directory";
 import { recordVersion } from "../../terminal-runtime/src/capabilities";
-import { TerminalOutput, diagnose } from "../../terminal-runtime/src/output";
+import { TerminalOutput, diagnose, recoveryHint } from "../../terminal-runtime/src/output";
 import { classify } from "../../terminal-runtime/src/policy";
 import { startTerminal } from "../../terminal-runtime/src/manager";
 import { currentRunScope, useTemporaryStorage } from "../../storage-manager/src/index";
@@ -199,7 +199,7 @@ export const runCommand: Tool<{
     const errorKind = diagnose(cmd, r.code, r.timedOut, evidence ? evidence + "\n" + output : output, info.mode === "local" || info.network);
     if (!ctx.signal?.aborted && info.network === sandboxInfo().network && !output.includes("AAI_CWD_INVALID"))
       recordVersion(ctx, { ranIn, temporary }, cmd, errorKind);
-    const notes = [dir.reset && "命令结束时的目录不在允许范围内，已回到工作区根目录", r.code !== 0 && networkHint(output, info), !temporary && cdHint(output, ranIn)].filter(Boolean);
+    const notes = [recoveryHint(errorKind), dir.reset && "命令结束时的目录不在允许范围内，已回到工作区根目录", r.code !== 0 && networkHint(output, info), !temporary && cdHint(output, ranIn)].filter(Boolean);
     audit({
       ...log,
       decision: "allowed",
@@ -215,7 +215,7 @@ export const runCommand: Tool<{
         timedOut: r.timedOut,
         output,
         truncated: out.dropped > 0,
-        ...out.save(ctx),
+        ...out.save(ctx, out.dropped ? { id: crypto.randomUUID(), status: r.timedOut ? "timeout" : ctx.signal?.aborted ? "cancelled" : r.code === 0 ? "completed" : "failed" } : undefined),
         duration_ms: Date.now() - t0,
         error_kind: errorKind,
         error_excerpt: evidence,

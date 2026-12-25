@@ -288,10 +288,12 @@ export function ChatPane(props: {
   }, [addMenuOpen, syncAddMenuPos]);
   const uploading = props.attachments.some((a) => !a.path && !a.error);
   const ready = props.attachments.some((a) => a.path);
-  const canSend = !props.archived && !props.embedded?.ended && !uploading && !props.queueBusy && (!streaming || props.queueReady) && (!!draft.trim() || ready);
+  const failedUpload = props.attachments.some(a => !!a.error);
+  const canSend = !failedUpload && !props.archived && !props.embedded?.ended && !uploading && !props.queueBusy && (!streaming || props.queueReady) && (!!draft.trim() || ready);
   const queuedHead = props.queue.find((item) => item.target === "next-turn");
   const awaitingAnswer = !streaming && !!findAsk(turns.at(-1)?.steps ?? []);
-  const showStop = streaming && !draft.trim() && !ready;
+  // 运行中保留停止入口，即使有草稿、正在上传或暂时不能排队。
+  const showSend = !streaming || !!draft.trim() || ready || uploading || failedUpload;
   const sendLabel = props.embedded ? "发送给子 Agent" : streaming ? "排队发送" : "发送";
   // 草稿还没创建会话时也要有标题。项目首页由项目名称标识。
   const title = props.title || (home ? "" : "新对话");
@@ -550,7 +552,7 @@ export function ChatPane(props: {
           }}
           // 文件直接拖进输入框也能上传
           onDragOver={(e) => {
-            if (props.embedded || !e.dataTransfer.types.includes("Files")) return;
+            if (props.archived || props.embedded || !e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
             setDragging(true);
           }}
@@ -560,8 +562,8 @@ export function ChatPane(props: {
           onDrop={(e) => {
             if (!e.dataTransfer.files.length) return;
             e.preventDefault();
-            if (props.embedded) return;
             setDragging(false);
+            if (props.archived || props.embedded) return;
             props.onAttach([...e.dataTransfer.files]);
           }}
         >
@@ -579,18 +581,19 @@ export function ChatPane(props: {
                 ))}
               </div>
             )}
+            {failedUpload && <div className="set-hint" role="alert">请移除上传失败的附件，再重新上传或发送。</div>}
             <InputGroupTextarea
               ref={inputRef}
               value={draft}
               rows={1}
               disabled={props.archived || props.embedded?.ended}
-              aria-label={props.embedded ? "给子 Agent 发消息" : undefined}
+              aria-label={props.embedded ? "给子 Agent 发消息" : "输入任务"}
               placeholder={props.embedded ? props.embedded.placeholder ?? "给子 Agent 发消息…" : streaming ? "发送后排队，也可点「引导本轮」加入当前任务" : "输入任务…"}
               onChange={(e) => props.setDraft(e.target.value)}
               // 截图直接粘贴：剪贴板里有文件时当附件上传，文字照常粘贴
               onPaste={(e) => {
                 const files = [...e.clipboardData.files];
-                if (props.embedded || !files.length) return;
+                if (props.archived || props.embedded || !files.length) return;
                 e.preventDefault();
                 props.onAttach(files);
               }}
@@ -720,6 +723,7 @@ export function ChatPane(props: {
                       type="button"
                       role="switch"
                       className="prompt-mode-pill"
+                      aria-label="多智能体"
                       data-active={props.multiAgent || undefined}
                       aria-checked={!!props.multiAgent}
                       disabled={props.multiAgentLocked || props.multiAgentDisabled}
@@ -737,7 +741,7 @@ export function ChatPane(props: {
                       onClick={() => props.onToggleMultiAgent?.(!props.multiAgent)}
                     >
                       <IMultiAgent width={14} height={14} className="prompt-mode-ico" aria-hidden />
-                      <span>多智能体</span>
+                      <span className="prompt-mode-label">多智能体</span>
                       <span className="prompt-mode-switch" aria-hidden><i /></span>
                     </button>
                   )}
@@ -745,13 +749,14 @@ export function ChatPane(props: {
                 <div className="prompt-toolbar-right">
                   {!props.embedded && props.contextStatus}
                   {props.modelSelector}
-                  {showStop ? (
+                  {streaming && (
                     <InputGroupButton className="prompt-circle prompt-send composer-stop" onClick={props.onStop} aria-label={props.embedded ? "停止子 Agent" : "停止生成"} title={props.embedded ? "停止子 Agent" : "停止 Esc"}>
                       <IStop width={18} height={18} aria-hidden />
                     </InputGroupButton>
-                  ) : (
+                  )}
+                  {showSend && (
                     <InputGroupButton type="submit" className="prompt-circle prompt-send" disabled={!canSend} aria-label={sendLabel}
-                      title={uploading ? "附件上传中…" : sendLabel}>
+                      title={failedUpload ? "请移除失败的附件后重新上传或发送" : uploading ? "附件上传中…" : sendLabel}>
                       <IArrowUp width={18} height={18} aria-hidden />
                     </InputGroupButton>
                   )}

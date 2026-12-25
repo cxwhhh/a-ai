@@ -104,10 +104,50 @@ export const queryData: Tool<Args> = {
 /** 只允许一条 SELECT / WITH。ATTACH 能打开磁盘上的数据库文件，VACUUM INTO 能写文件，PRAGMA 能改设置，都拦下 */
 function checkSql(q: string) {
   if (!q) throw new Error("sql 不能为空。例：SELECT * FROM sales LIMIT 5");
-  if (!/^(select|with)\b/i.test(q)) throw new Error("只能执行 SELECT 查询（可以用 WITH 开头）。这个工具不能修改数据；要改数据请用 run_python 处理后另存");
-  const noStrings = q.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"/g, "''");
-  if (noStrings.includes(";")) throw new Error("一次只能执行一条 SQL。需要多步时用 WITH 子查询，或者分几次调用");
-  if (/\b(attach|detach|vacuum|pragma|load_extension|readfile|writefile)\b/i.test(noStrings)) throw new Error("不允许 ATTACH、PRAGMA、VACUUM、load_extension 这类语句，只能查询已加载的表");
+  // 先在保留引号语义的前提下剥离注释与字符串字面量，避免合法头部注释被误拒或注释内分号触发误报。
+  const cleaned = stripSqlStringsAndComments(q).trim();
+  if (!/^(select|with)\b/i.test(cleaned)) throw new Error("只能执行 SELECT 查询（可以用 WITH 开头）。这个工具不能修改数据；要改数据请用 run_python 处理后另存");
+  if (cleaned.includes(";")) throw new Error("一次只能执行一条 SQL。需要多步时用 WITH 子查询，或者分几次调用");
+  if (/\b(attach|detach|vacuum|pragma|load_extension|readfile|writefile)\b/i.test(cleaned)) throw new Error("不允许 ATTACH、PRAGMA、VACUUM、load_extension 这类语句，只能查询已加载的表");
+}
+
+/** 扫描 SQL：字符串/双引号标识符替换为占位符，行注释(--)与块注释(/* *\/)替换为空格。 */
+function stripSqlStringsAndComments(sql: string): string {
+  let out = "";
+  let i = 0;
+  while (i < sql.length) {
+    const c = sql[i];
+    if (c === "'" || c === '"') {
+      const quote = c;
+      out += "''";
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === quote) {
+          i++;
+          if (sql[i] === quote) { i++; continue; }
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (c === "-" && sql[i + 1] === "-") {
+      out += " ";
+      i += 2;
+      while (i < sql.length && sql[i] !== "\n") i++;
+      continue;
+    }
+    if (c === "/" && sql[i + 1] === "*") {
+      const end = sql.indexOf("*/", i + 2);
+      if (end === -1) throw new Error("SQL 块注释未闭合（缺少 */）");
+      out += " ";
+      i = end + 2;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
 }
 
 /* ---------------- 读文件 → 表 ---------------- */
@@ -195,11 +235,16 @@ function toTable(name: string, file: string, raw: string[][]): Table {
   };
 }
 
-/** "1,234"、"¥1,200"、"12.5%" 这种常见写法也当数字 */
+/** "1,234"、"¥1,200"、"12.5%" 这种常见写法也当数字；保留前导零编号、超安全整数 ID 和溢出值作为文本。 */
 function toNum(v: string): number | null {
   const s = v.replace(/^[¥$€£￥]/, "").replace(/,/g, "");
   if (!/^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?%?$/.test(s)) return null;
+  // 像 "007"、"0101234" 这类前导零编号/邮编转成数字会丢失前导零，保持 TEXT。
+  if (/^[-+]?0\d+$/.test(s)) return null;
   const n = parseFloat(s);
+  if (!Number.isFinite(n)) return null;
+  // 16 位以上整数（如 18/20 位订单号、雪花 ID、证件号）用 IEEE-754 double 会静默舍入精度，保持 TEXT。
+  if (/^[-+]?\d+$/.test(s) && !Number.isSafeInteger(n)) return null;
   return s.endsWith("%") ? n / 100 : n;
 }
 
@@ -279,11 +324,13 @@ process.stdin.on("end", () => {
     }
     db.exec("PRAGMA query_only = 1");
     const stmt = db.prepare(job.sql);
+    // 多表 JOIN 经常出现同名列（如 a.name, b.name），按数组位置取行避免对象键同名覆盖。
+    if (typeof stmt.setReturnArrays === "function") stmt.setReturnArrays(true);
     const columns = stmt.columns().map((c) => c.name);
     const rows = [];
     let rowCount = 0;
     for (const r of stmt.iterate()) {
-      if (rows.length < job.limit) rows.push(columns.map((c) => r[c]));
+      if (rows.length < job.limit) rows.push(Array.isArray(r) ? r : columns.map((c) => r[c]));
       if (++rowCount >= 100000) break;
     }
     out({ columns, rows, rowCount });

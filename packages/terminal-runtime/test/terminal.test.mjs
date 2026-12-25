@@ -12,7 +12,7 @@ const command = prepare(load("packages/tools/src/run-command.ts").runCommand);
 const { getEnvironment } = load("packages/tools/src/get-environment.ts");
 const { runPython } = load("packages/tools/src/run-python.ts");
 const sandbox = load("packages/sandbox/src/sandbox.ts");
-const { readTerminal } = load("packages/tools/src/terminals.ts");
+const { readTerminal, listTerminalLogs } = load("packages/tools/src/terminals.ts");
 const { TerminalOutput, diagnose } = load("packages/terminal-runtime/src/output.ts");
 const { inferStatus } = load("packages/protocol/src/lib/shared.ts");
 const { CallGuard } = load("packages/agent-loop/src/guard.ts");
@@ -54,7 +54,9 @@ test("真实 Bash：程序发现不执行输入，非零、超时、拒绝互相
   assert.equal(env.tools.bash, true);
   assert.equal(env.tools.aai_no_such_tool, false);
   await assert.rejects(getEnvironment.run({ tools: ["bash; pwd"] }, ctx), /程序名/);
-  assert.equal((await run("aai_no_such_command")).error_kind, "command_not_found");
+  const failure = await run("aai_no_such_command");
+  assert.equal(failure.error_kind, "command_not_found");
+  assert.match(failure.note, /get_environment/);
   assert.equal((await run("sleep 3", { timeout_ms: 1000 })).timedOut, true);
   assert.equal(JSON.parse((await command.run({ command: "pwd" }, { ...ctx, confirm: async () => false })).content).denied, true);
 });
@@ -64,6 +66,10 @@ test("长日志中间的错误可检索分页，跨账号、跨对话和过期�
   assert.equal(result.truncated, true);
   assert.ok(result.log_id);
   assert.doesNotMatch(result.output, /关键错误/);
+  const logs = async owner => JSON.parse((await listTerminalLogs.run({}, owner)).content).logs;
+  assert.equal((await logs(ctx))[0].log_id, result.log_id);
+  assert.equal((await logs(ctx))[0].final_status, "completed");
+  assert.deepEqual(await logs({ ...ctx, userId: "other" }), []);
   const args = { log_id: result.log_id, search: "关键错误", limit: 4 };
   const first = JSON.parse((await readTerminal.run(args, ctx)).content);
   assert.equal(first.output, "关键错误");
@@ -72,6 +78,7 @@ test("长日志中间的错误可检索分页，跨账号、跨对话和过期�
   await assert.rejects(readTerminal.run(args, { ...ctx, userId: "other" }), /不可用/);
   await assert.rejects(readTerminal.run(args, { ...ctx, sessionId: "other" }), /不可用/);
   db().prepare("UPDATE terminal_logs SET created_at=0 WHERE id=?").run(result.log_id);
+  assert.ok(!(await logs(ctx)).some(item => item.log_id === result.log_id));
   await assert.rejects(readTerminal.run(args, ctx), /不可用/);
 });
 
@@ -110,6 +117,46 @@ test("终端失败保留 JSON，换目的不重置，修复后可复测，拒绝
   guard.after({ name: "edit_file" }, { status: "ok" });
   assert.equal(guard.before(task), null);
   assert.ok(guard.before(call("pnpm build")));
+});
+
+test("项目清单只认普通文件，不跟随软链，多个管理器不自动选择", unix, async () => {
+  const { inspectProject } = load("packages/tools/src/inspect-project.ts");
+  const dir = path.join(workspace, "markers");
+  mkdirSync(dir);
+  writeFileSync(path.join(dir, "pnpm-lock.yaml"), "示例正文不应出现");
+  writeFileSync(path.join(dir, "package-lock.json"), "");
+  symlinkSync(path.join(dir, "pnpm-lock.yaml"), path.join(dir, "Cargo.toml"));
+  const { content } = await inspectProject.run({}, { ...ctx, workspace: dir });
+  assert.doesNotMatch(content, /示例正文|Cargo/);
+  assert.deepEqual(JSON.parse(content).candidates, ["npm", "pnpm"]);
+  assert.equal(JSON.parse(content).conflict, true);
+});
+
+test("拒绝操作后修改用途或等待预算不能重复提交", () => {
+  for (const name of ["file_op", "http_request", "write_stdin"]) {
+    const guard = new CallGuard();
+    guard.after({ name, arguments: '{"purpose":"一次"}' }, { status: "denied" });
+    const args = name === "write_stdin" ? { wait_ms: 200 } : {};
+    assert.match(guard.before({ name, arguments: JSON.stringify({ ...args, purpose: "两次" }) }), /拒绝/);
+  }
+});
+
+test("预加载只用当前用户任务与后台参数，忽略工具正文与过往轮次", () => {
+  const { suggestedTools } = load("packages/tool-runtime/src/selection.ts");
+  const user = content => ({ role: "user", content });
+  const tools = suggestedTools([user("生成 Word"), user("项目构建，查看终端日志"),
+    { role: "tool", content: "制作饼图" }, { role: "assistant", toolCalls: [call("bash", { mode: "background", tty: true })] }]);
+  assert.deepEqual([...tools].sort(), ["inspect_project", "list_terminal_logs", "list_terminals", "stop_terminal", "write_stdin"]);
+  assert.deepEqual([...suggestedTools([user("分析 a.csv 绘制柱状图")])].sort(), ["make_chart", "query_data"]);
+});
+
+test("按需工具显式加载也要过滤本轮禁用项", async () => {
+  const { makeLoadTools } = load("packages/tool-runtime/src/load-tools.ts");
+  const loader = makeLoadTools(() => ["inspect_project", "write_stdin"].map(name => ({ spec: { name } })));
+  const state = { ...ctx, disabledTools: { write_stdin: "后台关闭" } };
+  await assert.rejects(loader.run({ names: ["write_stdin"] }, state), /不能按需加载|禁用原因/);
+  const result = await loader.run({ names: ["inspect_project", "write_stdin"] }, state);
+  assert.deepEqual(JSON.parse(result.content).loaded, ["inspect_project"]);
 });
 
 test("构建和测试分开追踪，普通查询不触发修复", () => {

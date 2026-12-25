@@ -29,7 +29,19 @@ export type TerminalPage = {
   log_dropped_chars: number; final_status: string | null;
 };
 
+export type SessionControls = {
+  grants: { tool: string; expiresAt: number }[];
+  terminals: { id: string; cwd: string; started: number; stopping: boolean; tty: boolean }[];
+};
+
 export const api = {
+  /** 每次展开重新查询，撤销后使用服务端返回的授权列表。 */
+  async sessionControls(session: string, revoke?: string, signal?: AbortSignal): Promise<SessionControls> {
+    const query = revoke ? "?" + new URLSearchParams({ tool: revoke }) : "";
+    const r = await call(`/api/sessions/${encodeURIComponent(session)}/agent/controls${query}`, { method: revoke ? "DELETE" : "GET", signal });
+    if (!r.ok) throw new Error(revoke ? "撤销失败，请刷新重试" : "无法读取当前会话权限");
+    return r.json();
+  },
   async terminalPage(session: string, id: string, cursor: number, search: string, signal: AbortSignal): Promise<TerminalPage> {
     const query = new URLSearchParams({ id, cursor: String(cursor), search });
     const r = await call(`/api/sessions/${encodeURIComponent(session)}/agent/terminal?${query}`, { signal });

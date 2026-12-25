@@ -1,6 +1,17 @@
 # A.ai Subagent 开发者参考文档
 
-> 当前基线为 `adfd6e1` 加 2026-12-24 本地修改。旧版外链指向对应历史源码。
+> 当前实现基线为 `feat/subagent-recovery@b7a2098`。旧版外链指向对应历史源码。
+
+## 下一版多 Agent 设计提案
+
+2026-12-24 的提案尚未接入运行时。建议按下列顺序阅读。
+
+1. [核心架构与迁移](architecture/subagent-11-core.md) 分开工作流、任务、尝试和执行实例。
+2. [任务状态机](architecture/subagent-12-state.md) 规定何时可运行、由谁唤醒、暂停与取消何时生效。
+3. [任务拆解](architecture/subagent-13-planning.md) 从一项订单导出需求推导六个任务和八条依赖。
+4. [契约与验收矩阵](reference/subagent-design.md) 和 [S-013 设计取舍](adr/subagent-core-v2.md) 给出落地边界。
+
+## 当前实现
 
 最新异步派发、容量管理、通信与后台执行见[编排分章](architecture/subagent-02-orchestration.md)和[图 09](diagrams/subagent/09-async-delegation.svg)、[图 10](diagrams/subagent/10-workflow.svg)。
 

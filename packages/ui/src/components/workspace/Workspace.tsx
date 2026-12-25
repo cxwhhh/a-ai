@@ -16,7 +16,7 @@ import { SubagentThreadOverview, SubagentThreadTrigger, type SubagentSelection, 
 import { collectOutputs, type View } from "../../../../protocol/src/lib/outputs";
 import { DEFAULT_SETTINGS, currentOption, reasoningOptions, type Settings } from "../../../../protocol/src/lib/settings";
 import type { AgentEventScope, AgentModelSelection, ReasoningEffort } from "../../../../protocol/src/agent-events";
-import { ContextRing, ModelSelector } from "../chat/ComposerBar";
+import { ContextRing, ModelSelector, ToolControls } from "../chat/ComposerBar";
 import { joinAttachments, type PendingAttachment } from "../../../../protocol/src/lib/attachments";
 import { SettingsModal } from "../settings/SettingsModal";
 import { ProjectModal } from "../project/ProjectModal";
@@ -361,6 +361,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
 
   /** 选了文件：先在输入框里显示“上传中”的卡片，每个文件单独上传，哪个失败只标红那一个 */
   function attach(files: File[]) {
+    if (isArchived) return;
     const key = viewKey.current;
     const original = curRef.current;
     const items = files.map((f) => ({ key: String(++nextAttachmentKey.current), name: f.name, size: f.size }));
@@ -390,10 +391,10 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     inputRef.current?.focus();
   }
 
-  /** 发送输入框：文字 + 已上传好的附件。失败的附件不发 */
+  /** 上传失败时保留草稿，防止静默遗漏附件。 */
   async function sendDraft() {
     const key = viewKey.current;
-    if (queueAction.current.has(key) || modelAction.current.has(key) || isArchived || attachments.some((a) => !a.path && !a.error)) return;
+    if (queueAction.current.has(key) || modelAction.current.has(key) || isArchived || attachments.some((a) => !a.path || a.error)) return;
     const paths = attachments.filter((a) => a.path).map((a) => a.path!);
     const text = joinAttachments(draft.trim(), paths);
     if (!text) return;
@@ -1053,14 +1054,17 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           viewOpen={rightView}
           sendKey={settings.sendKey}
           modelSelector={
-            <ModelSelector
-              settings={chatSettings}
-              onPickModel={(value) => void pickModel(value, value === settings.currentModel ? settings.reasoningEffort : "default")}
-              onPickEffort={(effort) => void pickModel(selection.model, effort)}
-              modelDisabled={isArchived || modelBusyIds.includes(cur.id) || (streaming && !runId)}
-              streaming={streaming}
-              onManage={() => setSettingsTab("model")}
-            />
+            <>
+              <ToolControls key={cur.id} session={cur.id} onManage={() => setSettingsTab("agent")} />
+              <ModelSelector
+                settings={chatSettings}
+                onPickModel={(value) => void pickModel(value, value === settings.currentModel ? settings.reasoningEffort : "default")}
+                onPickEffort={(effort) => void pickModel(selection.model, effort)}
+                modelDisabled={isArchived || modelBusyIds.includes(cur.id) || (streaming && !runId)}
+                streaming={streaming}
+                onManage={() => setSettingsTab("model")}
+              />
+            </>
           }
           contextStatus={
             <ContextRing

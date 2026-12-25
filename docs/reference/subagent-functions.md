@@ -192,3 +192,13 @@
 | subagent-recovery/src/ownership-claim.ts | completedWriteHash(owner,id,path) 返回最终版本或 undefined。backgroundGroups() 返回可恢复组迭代器，reclaimBackground(owner,prior,fingerprint) 返回原 ID 新句柄所用记录，releaseBackground(id) 标记停机 | 条件更新，重新领取失败回滚。主动取消、耗尽预算或不安全写入不重放 |
 | ../runtime/src/background.ts、bootstrap.ts | backgroundContext(owner) 异步装配上下文。启动调用 restoreBackground(resolve) 返回 resumed、deferred 两个 ID 数组。退出调用 close(true) 等待收尾 | 权限重查、过期过滤、按组隔离失败，服务启动不等待模型完成 |
 | subagent-child/src/child-runner.ts | runSubagentTask(input) 异步返回 TaskRecord。阶段换版时递归一次并携带 recompute | 不重置步骤、工具、token 或超时，丢弃陈旧推导 |
+
+## 共享路径解析依赖（2026-12-25，429cc15 本地集成）
+
+`packages/workspace/src/access.ts` 的 `resolvePath(workspace: string, p: string | undefined, mode: "read" | "write"): Resolved` 由 `capability-scope.ts`、`scoped-tool-executor.ts` 和 `write-verification.ts` 调用。空路径默认为当前工作区，显式 `~\` 前缀下的反斜杠先转换成目录分隔符。函数同步查询本地文件系统，用 `real` 解析已存在的父目录，不创建文件或长期持有句柄。
+
+返回值的 `full: string` 供实际访问，`shown: string` 供展示，`inWorkspace: boolean` 标记是否在工作区内。越出授权范围或试图向只读目录写入会抛错。调用方还须核对任务级权限。路径展开和越界拒绝见 `packages/tools/test/tools-hardening.test.mjs`。
+
+## 子任务审批入口（2026-12-25，main@7b764b5 本地整合）
+
+`packages/agent-loop/src/run.ts` 的 `ExecCtx.confirm(callId, tool, req, signal?, onPending?)` 返回 `Promise<boolean>`。主工具使用登记名，委派回调使用实际子调用的 `child:工具名`，继续转发取消信号和待审批通知。`packages/subagent/subagent-child/src/child-runner.ts` 的独立入口没有父轮回调时使用同样的工具名规则。结束时清理通知并恢复计时。授权以同账号、同会话、同作用域工具为单位，同会话不同子任务可复用同名子工具的临时许可。参见[授权与控制接口](terminal-runtime.md)和 `packages/permissions/test/approvals.test.mjs`。

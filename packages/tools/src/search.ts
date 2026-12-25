@@ -79,10 +79,17 @@ export function globToRegExp(glob: string): RegExp {
         i = end;
       }
     } else if (c === "[") {
-      const end = glob.indexOf("]", i);
+      const end = glob.indexOf("]", i + 1);
       if (end === -1) re += "\\[";
       else {
-        re += "[" + glob.slice(i + 1, end).replace(/^!/, "^").replace(/\\/g, "\\\\") + "]";
+        const cls = "[" + glob.slice(i + 1, end).replace(/^!/, "^").replace(/\\/g, "\\\\") + "]";
+        // 遇到乱序字符区间（如 [z-a]）或非法类语法时退回按字面量匹配，避免整次 glob/grep 抛 SyntaxError 崩溃。
+        try {
+          new RegExp(cls);
+          re += cls;
+        } catch {
+          re += escape(glob.slice(i, end + 1));
+        }
         i = end;
       }
     } else re += escape(c);

@@ -6,7 +6,9 @@ import { deployApp, inspectApp } from "../../tools/src/deploy-app";
 import { currentTime } from "../../tools/src/current-time";
 import { editFile, listFiles, readFile, writeFile } from "../../tools/src/files";
 import { getEnvironment } from "../../tools/src/get-environment";
-import { readTerminal, listTerminals, stopTerminal, writeStdin } from "../../tools/src/terminals";
+import { suggestedTools } from "./selection";
+import { inspectProject } from "../../tools/src/inspect-project";
+import { readTerminal, listTerminalLogs, listTerminals, stopTerminal, writeStdin } from "../../tools/src/terminals";
 import { runCommand } from "../../tools/src/run-command";
 import { runPython } from "../../tools/src/run-python";
 import { glob, grep } from "../../tools/src/search";
@@ -60,7 +62,7 @@ const RAW: Tool<any>[] = [
   queryData, makeChart, readSavedToolResult,
   searchSavedHistory, readSavedHistoryExecution,
   // 执行
-  runCommand, readTerminal, getEnvironment, listTerminals, stopTerminal, writeStdin, runPython, calculator, currentTime,
+  runCommand, readTerminal, getEnvironment, inspectProject, listTerminalLogs, listTerminals, stopTerminal, writeStdin, runPython, calculator, currentTime,
   // 联网
   webSearch, webFetch, downloadFile, httpRequest,
   // 交付
@@ -78,6 +80,8 @@ const RAW: Tool<any>[] = [
  * 读写文件、终端、搜索、提问这些几乎每个任务都用，放在常用里，免得每次都多走一步加载。
  */
 const DEFERRED: Record<string, string> = {
+  inspect_project: "识别项目构建清单和锁文件",
+  list_terminal_logs: "找回当前会话的历史日志 ID 和终态",
   list_terminals: "列出本轮后台终端",
   stop_terminal: "停止本轮后台终端",
   write_stdin: "向交互终端输入文本",
@@ -127,11 +131,12 @@ export function loadedTools(history: Pick<StoredMessage, "toolCalls">[]): Set<st
 }
 
 /**
- * 这一步发给模型的工具：常用工具 + 已加载的按需工具，去掉这次不可用的。
+ * 这一步发给模型的工具：常用工具 + 本轮推荐和已加载的按需工具，去掉这次不可用的。
  * 顺序固定按注册表（RAW）排，同样的集合永远是同样的顺序，请求前缀才稳定。
  */
 export function toolsFor(history: Pick<StoredMessage, "toolCalls">[], disabled: Record<string, string> = {}): ToolSpec[] {
   const loaded = loadedTools(history);
+  for (const name of suggestedTools(history)) loaded.add(name);
   return TOOLS.filter((t) => !disabled[t.spec.name] && (!isDeferred(t.spec.name) || loaded.has(t.spec.name))).map((t) => t.spec);
 }
 
@@ -141,7 +146,7 @@ export function deferredCatalog(disabled: Record<string, string> = {}): string {
   if (!list.length) return "";
   return (
     "## 按需加载的工具\n" +
-    "下面的工具现在只列了名字和用途，看不到参数。任务用得上时，先调用 load_tools 加载（例：load_tools({names:[\"write_document\"]})，用得上几个就一次加载几个），下一步起就能正常调用。加载过的整个会话都能用，不用再加载。\n" +
+    "部分工具已根据本轮任务提供完整参数，可直接调用。若所需工具尚无参数，先调用 load_tools 加载（例：load_tools({names:[\"write_document\"]})，用得上几个就一次加载几个），下一步起就能正常调用。加载过的整个会话都能用，不用再加载。\n" +
     list.map(([n, brief]) => `- ${n}：${brief}`).join("\n")
   );
 }

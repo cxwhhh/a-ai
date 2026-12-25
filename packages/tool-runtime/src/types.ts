@@ -11,6 +11,8 @@ export interface ToolRegistry {
 
 /** 工具运行时能拿到的上下文 */
 export interface ToolContext {
+  /** 本轮不可用的工具由服务端提供，加载目录与实际派发应保持一致。 */
+  disabledTools?: Readonly<Record<string, string>>;
   sessionId: string;
   /** 历史搜索从当前问题之前查找，避免把正在执行的搜索本身当成历史匹配。 */
   inputId?: string;

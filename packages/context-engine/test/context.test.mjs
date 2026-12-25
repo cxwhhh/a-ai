@@ -428,6 +428,19 @@ test("大型委派结果落库提取分支字段，read_tool_result 支持按关
   assert.match(filtered.content, /iso27001/);
 });
 
+test("只有用户锚点时也要给工具说明留出预算，保留首尾且不修改历史", () => {
+  const user = { role: "user", content: "起始" + "任务".repeat(190) + "末尾" };
+  const messages = [{ role: "system", content: "执行要求" }, user];
+  const tools = [{ name: "inspect_project", description: "项目清单".repeat(60), parameters: { type: "object" } }];
+  const limit = estimateRequest(messages, tools) - 10;
+  const fitted = fitHardBudget(messages, tools, limit);
+  assert.ok(estimateRequest(fitted, tools) <= limit);
+  assert.equal(fitted.length, 2);
+  assert.deepEqual(fitted[0], { ...messages[0], toolCalls: undefined });
+  assert.ok(fitted[1].content.startsWith("起始") && fitted[1].content.endsWith("末尾"));
+  assert.equal(user.content.length, 384);
+});
+
 test("软硬预算水位、上轮真实 usage 校准、maxOutputTokens 收紧与发送前硬预算护栏", async () => {
   // 1M 大窗口封顶 64k；小窗口扣除输出预留后按 75% 计算软水位
   assert.equal(outputReserve(1_000_000), 16_000);

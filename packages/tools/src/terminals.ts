@@ -1,9 +1,9 @@
 import type { Tool } from "../../tool-runtime/src/types";
 import { list, read, stop, write } from "../../terminal-runtime/src/manager";
-import { readLog, type Page } from "../../terminal-runtime/src/output";
+import { readLog, recentLogs, type Page } from "../../terminal-runtime/src/output";
 
 const terminal_id = { type: "string" as const, description: "本轮 run_command 返回的 terminal_id" };
-const wait_ms = { type: "number" as const, description: "最多等待进程退出的毫秒数，上限 10000" };
+const wait_ms = { type: "number" as const, description: "最多等待 10000 毫秒。读取活动终端时可配合 search 等到输出匹配，匹配不代表程序成功" };
 
 /** 活动进程按轮次查找，已结束的长日志按账号和对话查找，两者不共享授权。 */
 export const readTerminal: Tool<Page & { terminal_id?: string; log_id?: string; wait_ms?: number }> = {
@@ -22,6 +22,14 @@ export const readTerminal: Tool<Page & { terminal_id?: string; log_id?: string; 
     if (log_id) return { content: JSON.stringify(readLog(ctx, log_id, page)) };
     return read(ctx, terminal_id!, page, wait_ms);
   },
+};
+
+/** 历史工具只查索引，避免会话压缩后丢失日志 ID 而重新运行命令。 */
+export const listTerminalLogs: Tool = {
+  parallelSafe: true,
+  spec: { name: "list_terminal_logs", description: "找回本对话最近 20 条仍可读的终端日志 ID 和终态，随后用 read_terminal 读取。不能恢复进程。",
+    parameters: { type: "object", properties: {} } },
+  async run(_, ctx) { return { content: JSON.stringify({ logs: recentLogs(ctx) }) }; },
 };
 
 export const listTerminals: Tool = {

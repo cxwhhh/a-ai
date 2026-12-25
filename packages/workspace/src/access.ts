@@ -32,7 +32,10 @@ export function accessibleDirs(): string {
 
 export function resolvePath(workspace: string, p: string | undefined, mode: "read" | "write"): Resolved {
   let raw = String(p ?? "").trim() || ".";
-  if (raw === "~" || raw.startsWith("~/")) raw = path.join(os.homedir(), raw.slice(1));
+  // Linux/macOS 把反斜杠当作文件名的一部分。仅对明确使用 Windows 家目录前缀的输入转换分隔符，
+  // 保留本机相对路径的字面含义，展开后仍须通过下方的真实路径和读写授权检查。
+  if (raw.startsWith("~\\")) raw = path.join(os.homedir(), raw.slice(2).replaceAll("\\", "/"));
+  else if (raw === "~" || raw.startsWith("~/")) raw = path.join(os.homedir(), raw.slice(1));
   if (raw === "/workspace" || raw.startsWith("/workspace/")) raw = "." + raw.slice("/workspace".length);
 
   const ws = real(workspace);

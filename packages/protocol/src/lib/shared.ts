@@ -230,6 +230,8 @@ export interface Groups {
 
 /** 左栏展示用：当前注册了哪些工具 */
 export interface ToolInfo {
+  /** 旧服务未提供时不显示按需标记。 */
+  deferred?: boolean;
   name: string;
   description: string;
 }

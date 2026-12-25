@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import JSZip from "jszip";
 import { resolvePath, type Resolved } from "../../workspace/src/access";
@@ -75,22 +75,33 @@ export const archive: Tool<Args> = {
       }) };
 
     const dest = resolvePath(ctx.workspace, to || src.shown.replace(/\.zip$/i, ""), "write");
+    const destReal = realOrClosest(dest.full);
     let total = 0;
     const written: string[] = [];
     const skipped: string[] = [];
     for (const e of entries) {
       const name = fixName(e);
       const out = path.resolve(/*turbopackIgnore: true*/ dest.full, name);
-      // zip slip：解出来的路径必须还在目标目录里
-      if (!within(out, [dest.full]) || out === dest.full) throw new Error(`zip 里有不安全的路径「${e.name}」（试图写到目标目录外面），已停止解压`);
+      // zip slip：先做词法范围检查，再核验真实路径，拦截目标目录内已有符号链接/目录联接跳出工作区。
+      if (!within(out, [dest.full]) || out === dest.full || !safeExtractTarget(dest.full, destReal, out)) {
+        throw new Error(`zip 里有不安全的路径「${e.name}」（试图写到目标目录外面），已停止解压`);
+      }
       if (isSensitivePath(out) || (await fs.lstat(/*turbopackIgnore: true*/ out).catch(() => null))) {
         skipped.push(name);
         continue;
       }
-      const data = await e.async("nodebuffer");
+      // 边解压边累计真实字节数，不先把整条解压进内存，防止单文件 zip 炸弹打爆堆内存。
+      const remaining = MAX_TOTAL - total;
+      const data = await readZipEntryBounded(e, remaining, () =>
+        new Error(`解压后超过 ${MAX_TOTAL / 1048576} MB，已停止（已写出 ${written.length} 个文件）。可能是压缩炸弹，或文件确实太大`),
+      );
       total += data.length;
-      if (total > MAX_TOTAL) throw new Error(`解压后超过 ${MAX_TOTAL / 1048576} MB，已停止（已写出 ${written.length} 个文件）。可能是压缩炸弹，或文件确实太大`);
       await fs.mkdir(/*turbopackIgnore: true*/ path.dirname(out), { recursive: true });
+      // mkdir 后复核一次父目录真实路径，避免解压过程中已有软链被穿透。
+      const parentReal = realpathSync(/*turbopackIgnore: true*/ path.dirname(out));
+      if (!within(parentReal, [realOrClosest(dest.full)])) {
+        throw new Error(`zip 里有不安全的路径「${e.name}」（试图写到目标目录外面），已停止解压`);
+      }
       await fs.writeFile(/*turbopackIgnore: true*/ out, data);
       written.push(name);
     }
@@ -127,6 +138,60 @@ function decodeFileName(bytes: string[] | Uint8Array | Buffer) {
 
 /** jszip 已经去掉了开头的 / 和 ../，这里再统一成 / 分隔；下面解压时还会检查一次最终路径 */
 const fixName = (e: JSZip.JSZipObject) => e.name.replace(/\\/g, "/").replace(/^\/+/, "");
+
+/** 沿父目录向上找到最深的已存在路径并解析真实位置，用于提前拦截中间目录的符号链接逃逸。 */
+function realOrClosest(target: string): string {
+  let cur = path.resolve(/*turbopackIgnore: true*/ target);
+  const tail: string[] = [];
+  while (!existsSync(/*turbopackIgnore: true*/ cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const base = existsSync(/*turbopackIgnore: true*/ cur) ? realpathSync(/*turbopackIgnore: true*/ cur) : cur;
+  return tail.length ? path.join(/*turbopackIgnore: true*/ base, ...tail) : base;
+}
+
+/** 校验目标路径及其中间已存在祖先均未通过符号链接/目录联接跳出目标根目录。 */
+function safeExtractTarget(destFull: string, destReal: string, out: string): boolean {
+  const realOut = realOrClosest(out);
+  if (!within(realOut, [destReal]) || realOut === destReal) return false;
+  // 额外检查父目录真实位置，拦截指向外部目录但叶子尚未创建的符号链接。
+  const parentReal = realOrClosest(path.dirname(out));
+  return within(parentReal, [destReal]) && within(path.dirname(out), [destFull]);
+}
+
+/** 流式读取单个 zip 条目并实时计数，超过剩余配额立刻销毁流，避免单条解压炸弹先吃光内存。 */
+function readZipEntryBounded(entry: JSZip.JSZipObject, maxBytes: number, onLimit: () => Error): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const stream = entry.nodeStream("nodebuffer");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      stream.pause();
+      (stream as { destroy?: () => void }).destroy?.();
+      reject(err);
+    };
+    stream.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        fail(onLimit());
+        return;
+      }
+      chunks.push(chunk);
+    });
+    stream.on("error", (err: Error) => fail(err));
+    stream.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, size));
+    });
+  });
+}
 
 async function pack(ctx: ToolContext, src: Resolved, to?: string) {
   const { workspace, readPath } = ctx;

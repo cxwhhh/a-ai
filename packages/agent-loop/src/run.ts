@@ -5,6 +5,7 @@ import { addArtifact, addMessage, newId, replaceArtifact } from "../../storage/s
 import { describeToolResult } from "../../storage/src/tool-results";
 import { searchHistory } from "../../storage/src/history";
 import { historyReaders } from "../../storage/src/history-index";
+import { audit } from "../../telemetry/src/audit";
 import { requestOperationApproval, type ApprovalNotice } from "../../permissions/src/approvals";
 import { DEFAULT_MODEL_CONTEXT_WINDOW, type Settings } from "../../protocol/src/lib/settings";
 import { DELEGATION_PROMPT, SYSTEM_PROMPT } from "../../system-prompt/src/prompt";
@@ -219,11 +220,12 @@ async function* executeTurn(opts: {
   /** 工具请求确认：按设置决定直接放行还是问用户（问的话循环停在这里，等 /api/approve） */
   const confirm = (
     callId: string,
+    tool: string,
     req: ApprovalRequest,
     waitSignal = signal,
     onPending?: (notice: ApprovalNotice | undefined) => void,
   ) => requestOperationApproval({
-    userId: opts.userId, sessionId: session.id, mode: opts.commandApproval, signal: waitSignal, request: req,
+    userId: opts.userId, sessionId: session.id, tool, mode: opts.commandApproval, signal: waitSignal, request: req,
     opened: (notice) => { onPending?.(notice); emit({ type: "approval", callId, ...notice }); },
     closed: (allowed) => { onPending?.(undefined); emit({ type: "approval_end", callId, allowed }); },
   });
@@ -961,7 +963,7 @@ interface ExecCtx {
   /** 这一轮已经做出的产出物（“类型:标题” → id）。同一轮里同类型同标题再提交 = 修改那一份，不新建 */
   made: Map<string, string>;
   emit(e: AgentEvent): void;
-  confirm(callId: string, req: ApprovalRequest, signal?: AbortSignal, onPending?: (notice: ApprovalNotice | undefined) => void): Promise<boolean>;
+  confirm(callId: string, tool: string, req: ApprovalRequest, signal?: AbortSignal, onPending?: (notice: ApprovalNotice | undefined) => void): Promise<boolean>;
   checkpointFileWrite?(callId: string, path: string, before: string | null, expected: string): void;
   subagents?: SubagentOrchestrator;
   disabled: Record<string, string>;
@@ -982,7 +984,7 @@ async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session,
     disabled: ctx.disabled,
     session,
     registry: ctx.registry,
-    confirm: (task, childCall, req, signal, onPending) => ctx.confirm(`${call.id}:${task.id}:${childCall.id}`,
+    confirm: (task, childCall, req, signal, onPending) => ctx.confirm(`${call.id}:${task.id}:${childCall.id}`, `child:${childCall.name}`,
       { ...req, reason: `子任务「${subagentName(task.contract)}」 · ${req.reason}` }, signal, onPending),
     onOutput: (text) => ctx.emit({
       type: "tool_output",
@@ -1146,6 +1148,7 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
     let r;
     try {
       r = await tool.run(args, {
+        disabledTools: ctx.disabled,
         sessionId: ctx.sessionId,
         inputId: ctx.inputId,
         projectId: session.projectId,
@@ -1160,7 +1163,7 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
           stream,
           delta
         }),
-        confirm: (req) => ctx.confirm(call.id, req),
+        confirm: (req) => ctx.confirm(call.id, call.name, req),
         emitArtifact: (a) => {
           // create_artifact 的网页检查会让模型“改好后用同一个标题重新提交”，以前每次提交都新建一份，
           // 当前卡片 ID 保持不变，存储层追加正文版本，历史中的旧正文也能追溯。
@@ -1218,6 +1221,13 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
     result.errorKind = classify(msg);
   }
   result.durationMs = Date.now() - startedAt;
+  // 审批通过仍可能执行失败。变更类工具另记最终状态和调用 ID，不复制文件、记忆、URL 或请求正文。
+  if (["edit_file", "write_file", "write_document", "file_op", "archive", "download_file", "http_request", "remember", "deploy_app", "create_artifact"].includes(call.name)) {
+    audit({ userId: ctx.userId, sessionId: ctx.sessionId, tool: call.name, sandbox: "tool", cwd: "",
+      command: `调用 ${call.id.slice(0, 128)}`, durationMs: result.durationMs,
+      decision: result.status === "denied" ? "denied" : "allowed",
+      reason: `${result.status}${result.errorKind ? " · " + result.errorKind : ""}` });
+  }
   return result;
 }
 

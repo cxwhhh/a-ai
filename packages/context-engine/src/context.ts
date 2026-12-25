@@ -457,7 +457,9 @@ export function fitHardBudget(msgs: ChatMessage[], tools: ToolSpec[] | undefined
     const slice = copy.slice(start, i);
     blocks.push({ msgs: slice, tokens: slice.reduce((sum, item) => sum + estimateMessageTokens(item), 0), start, end: i });
   }
-  if (blocks.length > 1) {
+  // 只剩用户提问时没有旧块可丢，但工具说明仍占预算。让单块也经过下方的最终裁剪，
+  // 否则第 3 步保留的 400 字可能让小窗口首轮请求超过输入上限。
+  if (blocks.length > 0) {
     const foundTurnBlock = turnStartIdx >= 1 ? blocks.findIndex((b) => turnStartIdx >= b.start && turnStartIdx < b.end) : -1;
     const turnBlockIdx = foundTurnBlock >= 0 ? foundTurnBlock : (blocks[0].msgs[0].role === "user" ? 0 : -1);
     const isBudgetHintBlock = (b: { msgs: ChatMessage[] }) =>

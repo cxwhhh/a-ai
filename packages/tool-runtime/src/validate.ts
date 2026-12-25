@@ -58,14 +58,18 @@ export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: 
   const args = { ...input };
   const problems: string[] = [];
 
-  for (const [key, schema] of Object.entries(props)) {
-    if (args[key] === undefined || args[key] === null) continue;
-    const fixed = coerce(args[key], schema);
+  const validateField = (key: string, schema: Schema, raw: unknown) => {
+    const fixed = coerce(raw, schema);
     if (fixed.ok) args[key] = fixed.value;
-    else problems.push(`${key} 应该是${typeName(schema)}，收到的是 ${preview(args[key])}`);
-    if (fixed.ok && schema.enum && !schema.enum.includes(args[key])) problems.push(`${key} 只能是 ${schema.enum.map((v) => JSON.stringify(v)).join(" / ")}，收到的是 ${preview(args[key])}`);
+    else {
+      problems.push(`${key} 应该是${typeName(schema)}，收到的是 ${preview(raw)}`);
+      return;
+    }
+    if (schema.enum && !schema.enum.includes(args[key])) {
+      problems.push(`${key} 只能是 ${schema.enum.map((v) => JSON.stringify(v)).join(" / ")}，收到的是 ${preview(args[key])}`);
+    }
     // 数组元素也检查（只检查简单类型：字符串、数字…；对象元素由工具自己检查）
-    if (fixed.ok && Array.isArray(args[key]) && schema.items?.type && schema.items.type !== "object") {
+    if (Array.isArray(args[key]) && schema.items?.type && schema.items.type !== "object") {
       const arr = args[key] as unknown[];
       arr.forEach((item, i) => {
         const f = coerce(item, schema.items!);
@@ -73,37 +77,49 @@ export function checkArgs(spec: ToolSpec, input: Record<string, unknown>, opts: 
         else problems.push(`${key}[${i}] 应该是${typeName(schema.items!)}，收到的是 ${preview(item)}`);
       });
     }
+  };
+
+  for (const [key, schema] of Object.entries(props)) {
+    if (!Object.hasOwn(args, key) || args[key] === undefined || args[key] === null) continue;
+    validateField(key, schema, args[key]);
   }
 
-  // purpose 是 withPurpose() 统一加的，不在工具自己的 spec 里，不算“不认识的参数”
-  const unknown = Object.keys(args).filter((k) => !(k in props) && k !== "purpose");
+  // purpose 是 withPurpose() 统一加的，不在工具自己的 spec 里，不算“不认识的参数”；用 Object.hasOwn 防止原型链键名混入。
+  const unknown = Object.keys(args).filter((k) => !Object.hasOwn(props, k) && k !== "purpose");
   // 终端漏掉目录或超时等参数会直接改变执行范围。兼容旧历史的 description，其他未知参数先纠正再执行。
-  if (["run_command", "get_environment", "read_terminal", "write_stdin", "stop_terminal", "list_terminals"].includes(spec.name)
+  if (["run_command", "get_environment", "read_terminal", "write_stdin", "stop_terminal", "list_terminals", "list_terminal_logs", "inspect_project"].includes(spec.name)
       && unknown.some((key) => spec.name !== "run_command" || key !== "description")) {
     problems.push("终端参数不能忽略，请核对工具说明");
   }
   for (const key of params.required ?? []) {
     if (key === "purpose") continue;
     // 空字符串不算缺：edit_file 的 new_string=""（删除）、write_file 的空文件都是合法的，由工具自己判断
-    if (args[key] !== undefined && args[key] !== null) continue;
+    if (Object.hasOwn(args, key) && args[key] !== undefined && args[key] !== null) continue;
     // 参数名写错是最常见的原因：file_path、filepath、file 其实就是 path
-    const alias = unknown.find((u) => similar(u, key));
+    const alias = unknown.find((u) => Object.hasOwn(args, u) && similar(u, key));
     // 写文件、跑代码这类有副作用的工具（strict）不自动改参数名：猜错了就是写错文件、清空内容（M1-01），只在报错里提示
     if (alias !== undefined && opts.strict) {
       problems.push(`缺少必填参数 ${key}（你传的 ${alias} 是不是想写 ${key}？这个工具会修改文件或运行代码，不会自动猜参数，请改成 ${key} 重新调用）`);
       continue;
     }
     if (alias !== undefined) {
-      args[key] = coerce(args[alias], props[key] ?? {}).value ?? args[alias];
+      // 别名映射后必须走同一套类型、枚举与数组元素校验，不能把非法值静默回填进必填字段。
+      const rawAlias = args[alias];
       delete args[alias];
+      validateField(key, props[key] ?? {}, rawAlias);
       continue;
     }
     problems.push(`缺少必填参数 ${key}（${typeName(props[key] ?? {})}${props[key]?.description ? `：${props[key].description}` : ""}）`);
   }
 
+  // 显式过滤非 schema 声明的原型链键名（如 constructor / toString），避免污染工具入参对象。
+  for (const bad of ["constructor", "toString", "valueOf", "__proto__", "prototype"]) {
+    if (Object.hasOwn(args, bad) && !Object.hasOwn(props, bad)) delete args[bad];
+  }
+
   if (problems.length) {
     const names = Object.keys(props).filter((k) => k !== "purpose");
-    const extra = unknown.filter((k) => k in args);
+    const extra = unknown.filter((k) => Object.hasOwn(args, k));
     throw new Error(
       `参数有误：${problems.join("；")}。` +
         (extra.length ? `不认识的参数：${extra.join("、")}。` : "") +
@@ -183,11 +199,15 @@ function coerce(v: unknown, s: Schema): {
   }
 }
 
-/** file_path ≈ path、filepath ≈ path、cmd ≈ command、query_text ≈ query…：去掉 _ 后一个包含另一个 */
+/** file_path ≈ path、filepath ≈ path、cmd ≈ command、query_text ≈ query…：显式别名或较长键的子串包含 */
 function similar(a: string, b: string) {
   const x = a.toLowerCase().replace(/[_-]/g, "");
   const y = b.toLowerCase().replace(/[_-]/g, "");
-  return x !== y && (x.includes(y) || y.includes(x) || (ALIASES[y] ?? []).includes(x));
+  if (!x || !y || x === y) return false;
+  if (Object.hasOwn(ALIASES, y) && ALIASES[y].includes(x)) return true;
+  // 短键名（如 to、id）不做模糊子串吸收，避免 into 被误吞成 to 或 width 被误吞成 id。
+  if (Math.min(x.length, y.length) < 3) return false;
+  return x.includes(y) || y.includes(x);
 }
 const ALIASES: Record<string, string[]> = {
   command: ["cmd"],
@@ -233,7 +253,7 @@ export function explainError(e: unknown): Error {
     ECONNREFUSED: "连接被拒绝：对方服务没有运行或不允许访问",
     ENOTFOUND: "域名解析失败：检查网址是否拼错",
   };
-  if (err?.code && hint[err.code]) return new Error(hint[err.code]);
+  if (err?.code && Object.hasOwn(hint, err.code)) return new Error(hint[err.code]);
   return e instanceof Error ? e : new Error(String(e));
 }
 

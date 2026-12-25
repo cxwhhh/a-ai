@@ -436,7 +436,7 @@ export function SettingsModal(props: {
               )}
 
               {props.tab === "agent" && (
-                <SandboxPane onViewChange={() => { if (scrollBody.current) scrollBody.current.scrollTop = 0; }} tools={props.tools} policy={
+                <SandboxPane skillsEnabled={s.skills} onViewChange={() => { if (scrollBody.current) scrollBody.current.scrollTop = 0; }} tools={props.tools} policy={
                   <Section title="执行策略">
                     <Row label="最大步数" hint="一轮对话最多调用模型几次，防止无限循环">
                       <Stepper value={s.maxSteps} min={1} max={100} onChange={(v) => update({ maxSteps: v }, 400)} />
@@ -448,10 +448,10 @@ export function SettingsModal(props: {
                       label="命令确认"
                       hint={
                         s.commandApproval === "ask"
-                          ? "每条终端命令都先问你"
+                          ? "未临时授权的终端命令先问你"
                           : s.commandApproval === "auto"
-                            ? "终端命令都直接运行（危险命令仍会被拒绝）。只建议在沙箱里这样用"
-                            : "ls、cat、grep 这类只读命令直接运行，其余先问你"
+                            ? "终端自动执行，仍受沙箱和拦截规则限制。文件删除和外部写请求另行审批"
+                            : "只读命令可自动运行，其余未获临时授权的命令先问你"
                       }
                     >
                       <Seg

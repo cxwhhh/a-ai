@@ -60,10 +60,15 @@ export class Verifier {
             : `退出码 ${r?.exitCode}\n${String(r?.stderr ?? "").slice(-TAIL)}`,
       };
       if (ok) {
-        this.passed.push(norm(code));
-        // 这次运行的代码就是那份文件 / 产出，或者代码里引用了那个文件名 → 算验证过了
+        const normalizedCode = norm(code);
+        // 空代码运行不计入已通过内容，避免把 edit_file 留下的 "" 占位误判成已验证。
+        if (normalizedCode) this.passed.push(normalizedCode);
+        // 这次运行的代码就是那份文件 / 产出，或者代码里按完整文件名边界引用了该文件 → 算验证过了
         for (const [key, src] of this.unverified) {
-          if (norm(src) === norm(code) || (/\.py$/i.test(key) && code.includes(baseName(key)))) this.unverified.delete(key);
+          const normalizedSrc = norm(src);
+          if ((normalizedSrc && normalizedSrc === normalizedCode) || (/\.py$/i.test(key) && mentionsFile(code, baseName(key)))) {
+            this.unverified.delete(key);
+          }
         }
       }
     } else if (["run_command", "read_terminal", "write_stdin", "stop_terminal"].includes(call.name)) {
@@ -87,7 +92,7 @@ export class Verifier {
       const key = JSON.stringify([r?.ranIn ?? args.cwd ?? ".", cmd]);
       if (ok) {
         this.checks.delete(key);
-        for (const name of this.unverified.keys()) if (/\.py$/i.test(name) && cmd.includes(baseName(name))) this.unverified.delete(name);
+        for (const name of this.unverified.keys()) if (/\.py$/i.test(name) && mentionsFile(cmd, baseName(name))) this.unverified.delete(name);
       } else {
         const detail = result.isError ? result.content : r?.timedOut ? "命令超时" :
           `退出码 ${r?.exitCode} · ${r?.error_kind ?? "执行失败"}\n${String(r?.error ?? r?.error_excerpt ?? r?.output ?? "").slice(-TAIL)}`;
@@ -104,7 +109,8 @@ export class Verifier {
   }
 
   private track(key: string, content: string) {
-    if (this.passed.includes(norm(content))) return; // 先运行通过、再保存同一份代码，不用再验证
+    const normalized = norm(content);
+    if (normalized && this.passed.includes(normalized)) return; // 先运行通过、再保存同一份代码，不用再验证
     this.unverified.set(key, content);
   }
 
@@ -200,3 +206,13 @@ const RUNS_CODE = /(?:^|[;&|\n])\s*(?:python3?(?!\s+(?:-V|--version|-m\s+(?:pip|
 
 const norm = (code: string) => code.replace(/\r\n/g, "\n").trim();
 const baseName = (p: string) => p.split(/[\\/]/).pop() ?? p;
+
+/**
+ * 按文件名词边界匹配，避免裸 includes() 把 data.py 误判成已运行 a.py。
+ * 前后允许引号、空白、路径分隔符 / \ 等分隔符，不允许紧邻字母、数字、下划线、点号或连字符。
+ */
+function mentionsFile(haystack: string, fileName: string): boolean {
+  if (!fileName) return false;
+  const escaped = fileName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![A-Za-z0-9_.-])${escaped}(?![A-Za-z0-9_.-])`).test(haystack);
+}
