@@ -498,57 +498,58 @@ button.att:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%,
 .head-proj > .ellipsis { min-width: 0; }
 .head-proj i { font-style: normal; margin: 0 2px 0 4px; opacity: 0.6; }
 
-/* 和右侧子 Agent 的标题栏使用同样的边框。仅任务面板没有独立标题栏，仍把横线延伸到它上方。 */
+/* 对话顶部右侧操作组与统一工作台顶栏保持 48px 等高对齐。 */
 .chat-head .chat-view-back svg { transform: rotate(180deg); }
-.chat-head::after {
-  content: ""; position: absolute; left: 100%; right: -100vw; bottom: -1px; height: 1px;
-  background: var(--edge); pointer-events: none;
-}
-/* 文件按钮的悬浮列表：原来离按钮 6px，会压在横线上；往下挪到横线下 8px。
-   中间的空隙用 ::before 透明块补上，鼠标从按钮移过去不会断 */
+/* 文件按钮的悬浮列表：往下挪到横线下 8px，中间的空隙用 ::before 透明块补上 */
 .chat-head .peek { top: calc(100% + 16px); }
 .chat-head .peek::before { top: -18px; height: 18px; }
 
-/* 状态与入口用同一组排版。只开任务面板时整组贴窗口右端，
-   避免按钮对齐面板、状态却被留在变窄的对话栏。 */
-.chat-head .head-actions { display: flex; flex: none; align-items: center; gap: 8px; margin-left: auto; }
-.chat-head .head-actions .head-status { margin-right: 0; white-space: nowrap; }
-.chat-head .head-actions.over-panel { position: fixed; top: 0; right: 12px; height: 48px; z-index: 5; }
+.chat-head .head-actions { display: flex; flex: none; align-items: center; gap: 6px; margin-left: auto; }
+.chat-head .head-actions .head-status { margin-right: 2px; white-space: nowrap; }
 
-/* ===== 宽屏右侧一列贴边（2026-10-29）=====
-   参照 Claude：右侧不再是悬浮的圆角卡片，而是直接贴在窗口右边占一整条，
-   左边一条细竖线和对话区分开，没有圆角、阴影和外边距。
-   - 只开任务面板：面板从标题横线下面开始（横线照常穿过它上方），一直到底。
-   - 打开了文件（网页 / md 等）：文件视图从窗口最顶上开始，连横线那一行也占用；
-     它自己的标题栏高 48px，和对话标题栏一样高，底下的线正好接上对话区的横线。
-     这时对话区的横线只画到对话区右边为止，运行状态和任务按钮位于同一标题栏。 */
+.dock-strip {
+  display: inline-flex; align-items: center; gap: 2px;
+  padding: 2px; border-radius: 8px;
+  background: var(--soft); border: 1px solid var(--edge);
+}
+.dock-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 8px; border-radius: 6px;
+  font-size: 12px; color: var(--fg-2); white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+.dock-btn:hover { background: var(--hover); color: var(--fg); }
+.dock-btn.has-alert { color: var(--danger); }
+.dock-count { font-size: 10.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.dock-count.active { color: var(--fg); }
+.dock-alert-dot {
+  display: inline-grid; place-items: center; min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 999px; background: var(--danger); color: #fff;
+  font-size: 9.5px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
+}
+
+.turn-locate-flash {
+  border-radius: 12px;
+  animation: turn-flash 1.5s ease-out;
+}
+@keyframes turn-flash {
+  0% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus-ring) 45%, transparent); background: color-mix(in srgb, var(--focus-ring) 7%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; background: transparent; }
+}
+
+/* 宽屏统一右侧工作台：从窗口顶部 0px 贴边对齐，左边一条细竖线分隔对话区。 */
 .app .right {
   margin: 0; align-self: stretch; gap: 0;
   border-left: 1px solid var(--edge); background: var(--surface-2);
 }
-.app .right.panel-only { margin-top: 48px; }
-.app .right .viewer,
-.app .right .panel {
+.app .right .viewer {
   border: 0; border-radius: 0; box-shadow: none; background: transparent;
 }
-.app .right .panel {
-  align-self: stretch; height: auto; max-height: none; overflow-y: auto;
-}
-/* 面板和文件同时打开：两条之间也是一条细竖线 */
-.app .right.with-panel:not(.panel-only) { gap: 0; }
-.app .right.with-panel:not(.panel-only) .panel { border-left: 1px solid var(--edge); }
-.app .right .viewer-head { min-height: 48px; height: auto; padding-top: 6px; padding-bottom: 6px; }
+.app .right .viewer-head { min-height: 44px; height: auto; padding-top: 6px; padding-bottom: 6px; }
 .app .right .viewer-head .viewer-title { min-width: 0; line-height: 1.35; }
 .app .right .resize-handle { left: -5px; }
-.app.right-open .chat-head::after { content: none; }
 @media (max-width: 900px) {
-  .app .right, .app .right.panel-only { margin: 0; border-left: 0; }
-  /* 仅任务栏保留自己的 320px 宽度，需要显式取消左边的 inset 才会贴在右侧。 */
-  .app .right.panel-only {
-    inset: 8px 8px 8px auto;
-    border: 1px solid var(--edge); border-radius: 14px; overflow: hidden;
-    box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-panel), 0 18px 48px -18px rgba(0, 0, 0, 0.32);
-  }
+  .app .right { margin: 0; border-left: 0; }
   .task-drawer-scrim {
     position: fixed; inset: 0; z-index: 29;
     background: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.38));

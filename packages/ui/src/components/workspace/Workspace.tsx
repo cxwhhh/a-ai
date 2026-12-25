@@ -1,18 +1,15 @@
 "use client";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { AgentEvent, AgentQueueSnapshot, Groups, Project, ProjectChat, Session, SessionMeta, StoredMessage, ToolInfo } from "../../../../protocol/src/lib/shared";
 import type { WorkspaceAppSummary } from "../../../../protocol/src/workspace-app";
 import { api, ChatHistoryConflict, mod, streamChat, subscribeRun } from "../../lib/client";
 import { createLiveStore, emptyLiveStore, LiveStoreContext } from "../../lib/live";
+import { useSubagentSession } from "../../lib/subagent-store";
 import { Sidebar, type SessionRunStatus } from "../sidebar/Sidebar";
 import { ChatPane, type ConversationView } from "../chat/ChatPane";
-import { Canvas } from "../outputs/Canvas";
-import { WorkspaceTab } from "../outputs/WorkspaceTab";
-import { IFiles, IPanelRight } from "../shared/Icons";
-import { WorkspaceAppCanvas } from "../outputs/WorkspaceAppCanvas";
-import { OutputsCard } from "../outputs/OutputsCard";
-import { SubagentConversation } from "../subagent/SubagentConversation";
-import { SubagentThreadOverview, SubagentThreadTrigger, type SubagentSelection, type ThreadLayout } from "../subagent/SubagentThreads";
+import { IClock, IFiles, IThreads } from "../shared/Icons";
+import { FilesPeek } from "../outputs/OutputsCard";
+import type { ThreadLayout } from "../subagent/SubagentThreads";
 import { collectOutputs, type View } from "../../../../protocol/src/lib/outputs";
 import { DEFAULT_SETTINGS, currentOption, reasoningOptions, type Settings } from "../../../../protocol/src/lib/settings";
 import type { AgentEventScope, AgentModelSelection, ReasoningEffort } from "../../../../protocol/src/agent-events";
@@ -26,6 +23,17 @@ import { ProjectApps, ProjectChats, ProjectHead } from "../project/ProjectHome";
 import { SkillToast } from "../settings/SkillToast";
 import type { SettingsTab } from "../sidebar/UserMenu";
 import { useWorkspaceLayout } from "./useWorkspaceLayout";
+import { RightWorkbench } from "./RightWorkbench";
+import { QuickOpenModal } from "./QuickOpenModal";
+import {
+  initialWorkbenchState,
+  tabFromView,
+  tabIdForApp,
+  tabIdForSubagent,
+  toPersistedWorkbench,
+  workbenchReducer,
+  type WorkbenchSection,
+} from "./workbench-fsm";
 import {
   coalesce,
   emptySession,
@@ -33,10 +41,8 @@ import {
   loadPanels,
   noTools,
   savePanels,
-  store,
   type ChatRun,
 } from "./workspace-helpers";
-import "../outputs/OutputPreview.css";
 
 async function cancelRun(run: ChatRun, show: (run: ChatRun) => void) {
   if (!run.scope || run.controller.signal.aborted) return;
@@ -85,44 +91,36 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   /** 项目页：点左栏项目名打开的那个项目（新对话输入框上面是项目头，下面是这个项目的全部对话）；projectChats：那些对话，null = 读取中 */
   const [projectHome, setProjectHome] = useState<string | null>(null);
   const [projectChats, setProjectChats] = useState<ProjectChat[] | null>(null);
-  /** 右侧大视图正在显示什么（null = 关闭）：产出物或工作区文件 */
-  const [view, setView] = useState<View | null>(null);
-  const [fromOutputs, setFromOutputs] = useState(false);
-  const [outputPickerOpen, setOutputPickerOpen] = useState(false);
-  const outputsPanelId = useId();
-  const [workspaceTabOpen, setWorkspaceTabOpen] = useState(false);
-  const [libraryApp, setLibraryApp] = useState<WorkspaceAppSummary | null>(null);
-  const [childView, setChildView] = useState<{ sessionId: string; task: SubagentSelection } | null>(null);
-  const [threadsSessionId, setThreadsSessionId] = useState<string>();
-  const [threadLayout, setThreadLayout] = useState<ThreadLayout>("cards");
-  const threadsOpen = !!cur.id && threadsSessionId === cur.id;
-  const child = childView && childView.sessionId === cur.id ? childView.task : null;
-  function openSubagent(task: SubagentSelection) {
-    if (viewKey.current !== cur.id) return;
-    setWorkspaceTabOpen(false);
-    setView(null);
-    setThreadsSessionId(undefined);
-    setChildView({ sessionId: cur.id, task });
-    setListOpen(false);
-  }
-  function toggleThreads() {
-    if (threadsOpen && !workspaceTabOpen) { setThreadsSessionId(undefined); return; }
-    setWorkspaceTabOpen(false);
-    setView(null);
-    setChildView(null);
-    setLibraryApp(null);
-    setListOpen(false);
-    setThreadsSessionId(cur.id);
-  }
-  const openedApp = libraryApp;
-  /** 宽屏的面板显示状态也保留窄屏预览期间的列表实例。 */
-  const [listOpen, setListOpen] = useState(false);
-  /** 系统提示词、工具定义大约占多少 token（上下文环形图用） */
-  const [fixedTokens, setFixedTokens] = useState({ system: 0, tools: 0 });
-  const [tools, setTools] = useState<ToolInfo[]>([]);
-  const [modKey, setModKey] = useState("Ctrl+");
+  /** 统一右侧工作台状态机（显式 FSM + 多页签驻留 + 导航栈 + Quick Open） */
+  const [workbench, dispatchWorkbench] = useReducer(workbenchReducer, undefined, initialWorkbenchState);
+  const [threadLayout, setThreadLayout] = useState<ThreadLayout>("list");
+  const [scrollToTurn, setScrollToTurn] = useState<{ id: string; seq: number } | null>(null);
+  const [dockPeek, setDockPeek] = useState(false);
+  const dockPeekTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const scrollSeq = useRef(0);
+  const activeTab = workbench.activeTabId ? workbench.tabs.find((tab) => tab.id === workbench.activeTabId) ?? null : null;
+  const splitExpanded = Boolean(activeTab?.kind === "subagent" && activeTab.linkedView);
+  const locateTurn = useCallback((turnId: string) => {
+    setPage("chat");
+    setConversationView("chat");
+    setScrollToTurn({ id: turnId, seq: ++scrollSeq.current });
+  }, []);
+  const openSubagent = useCallback((task: { id: string; name: string }) => {
+    if (viewKey.current !== curRef.current.id) return;
+    dispatchWorkbench({
+      type: "OPEN_TAB",
+      tab: { id: tabIdForSubagent(task.id), kind: "subagent", task, title: task.name },
+    });
+  }, []);
+  const openAppTab = useCallback((app: WorkspaceAppSummary) => {
+    dispatchWorkbench({
+      type: "OPEN_TAB",
+      tab: { id: tabIdForApp(app.id), kind: "app", app, title: app.title },
+    });
+  }, []);
   /** 用户设置（服务端保存）；settingsTab 不为 null 时显示设置弹窗 */
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const workbenchVisible = workbench.open && (page === "chat" || activeTab?.kind === "app");
   const {
     winW,
     setLeftOpen,
@@ -135,12 +133,9 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     showLeft,
     displayedSidebarWidth,
     sidebarHandleProps,
-    rightView,
-    compactOutputPreview,
-    showTaskPanel,
-    outputPickerVisible,
-    taskDrawerOpen,
-    viewW,
+    rightOpen,
+    rightDrawerOpen,
+    rightWidth,
     saveViewW,
     startResize,
     resizing,
@@ -149,24 +144,17 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     page,
     curId: cur.id,
     conversationView,
-    view,
-    listOpen,
-    outputPickerOpen,
-    workspaceTabOpen,
-    libraryApp,
-    threadsOpen,
-    childOpen: !!child,
+    workbenchOpen: workbenchVisible,
+    splitExpanded,
+    hasActiveTab: Boolean(activeTab),
     chatWidth: settings.chatWidth,
   });
   const sideDrawerOpen = showLeft && winW <= 900;
-  const uiRef = useRef({ view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, sideDrawerOpen, fromOutputs, showLeft });
-  uiRef.current = { view, child, threadsOpen, openedApp, workspaceTabOpen, showTaskPanel, compactOutputPreview, outputPickerVisible, taskDrawerOpen, sideDrawerOpen, fromOutputs, showLeft };
-  const closeOutputPreview = useCallback(() => {
-    setView(null);
-    setOutputPickerOpen(false);
-    if (uiRef.current.fromOutputs) setListOpen(true);
-    setFromOutputs(false);
-  }, []);
+  const uiRef = useRef({ workbench, rightOpen, rightDrawerOpen, sideDrawerOpen, showLeft });
+  uiRef.current = { workbench, rightOpen, rightDrawerOpen, sideDrawerOpen, showLeft };
+  const [fixedTokens, setFixedTokens] = useState({ system: 0, tools: 0 });
+  const [tools, setTools] = useState<ToolInfo[]>([]);
+  const [modKey, setModKey] = useState("Ctrl+");
   const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
   const closeSettings = useCallback(() => setSettingsTab(null), []);
   /** 上一次运行结束的时间：变了就去看看后台有没有学会新技能（SkillToast） */
@@ -288,15 +276,8 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     setPage("chat");
     setConversationView("chat");
     setProjectHome(null);
-    setLibraryApp(null);
     setCur({ ...emptySession(), ...(projectId ? { projectId } : {}) });
-    setView(null);
-    setFromOutputs(false);
-    setOutputPickerOpen(false);
-    setWorkspaceTabOpen(false);
-    setChildView(null);
-    setThreadsSessionId(undefined);
-    setListOpen(false);
+    dispatchWorkbench({ type: "RESET_SESSION" });
     setError(null);
     setDraft("");
     setAttachments([]);
@@ -436,21 +417,18 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const openSeq = useRef(0);
 
-  /** 默认打开正文。侧栏菜单可在同一次切换里指定目标对话和详情视图。 */
+  /** 默认打开正文。侧栏菜单“子任务”直接进入统一右侧工作台的子 Agent 控制台。 */
   async function open(id: string, artifactId?: string, file?: string, nextView: ConversationView = "chat") {
     setPage("chat");
-    setLibraryApp(null);
-    // 从产出物页点进来要打开的东西：面板里的产出物，或生成的文件（Word / Excel / PPT）
     const target: View | null = file ? { type: "file", path: file } : artifactId ? { type: "artifact", id: artifactId } : null;
-    const seq = ++openSeq.current; // 连点几个对话时，只认最后一次点击，前面慢返回的结果丢掉
+    const seq = ++openSeq.current;
+    const effectiveView: ConversationView = nextView === "subagents" ? "chat" : nextView;
     if (id === viewKey.current) {
       setLoadingId(null);
       setSessionRunStatus(id, undefined, "completed");
-      // 轨迹和统计能在详情里追踪别的会话。重新从侧栏打开时，要回到菜单所属的会话。
-      if (nextView === "trace" || nextView === "stats") setTraceScopeVersion((version) => version + 1);
-      setConversationView(nextView);
-      // 从产出物页打开“当前这个对话”里的产出物：和对话里点开一样，右侧只留文件视图，把任务面板收起
-      // （以前这里只设了 view，面板如果开着就会和产出物并排出现）
+      if (effectiveView === "trace" || effectiveView === "stats") setTraceScopeVersion((version) => version + 1);
+      setConversationView(effectiveView);
+      if (nextView === "subagents") dispatchWorkbench({ type: "OPEN_SECTION", section: "agents" });
       if (target) openView(target);
       return;
     }
@@ -461,17 +439,13 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     const run = runs.current.get(id);
     const s = run?.session ?? saved;
     if (!s) return;
-    // 确认打开了目标会话再清除完成提示，运行中的动画继续显示。
     setSessionRunStatus(id, undefined, "completed");
     viewKey.current = id;
     setAttachments([]);
     setDraftFileSession("");
     attachmentSession.current = null;
-    setConversationView(nextView);
-    setWorkspaceTabOpen(false);
+    setConversationView(effectiveView);
     setDraftModel(undefined);
-    setChildView(null);
-    setThreadsSessionId(undefined);
     if (run) showRun(run);
     else {
       setCur(s);
@@ -479,15 +453,21 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     }
     setQueue(run?.queue ?? null);
     setError(run?.error ?? null);
-    // 恢复这个对话上次离开时右侧的样子（产出物已经不存在了就不恢复那个视图）
     const p = loadPanels()[id];
-    const v = p?.view;
-    const restoredView = target ?? (v && (v.type === "file" || s.artifacts.some((a) => a.id === v.id)) ? v : null);
-    setView(restoredView);
-    setFromOutputs(!target && !!restoredView && Boolean(p?.fromOutputs));
-    setOutputPickerOpen(false);
-    setListOpen(!target && Boolean(p?.list));
-    if (nextView === "chat") setTimeout(() => inputRef.current?.focus());
+    const validArtifactIds = new Set(s.artifacts.map((a) => a.id));
+    const resolveTitle = (v: View) => v.type === "file"
+      ? v.path.split("/").pop() || v.path
+      : s.artifacts.find((a) => a.id === v.id)?.title ?? "产出物";
+    if (target) {
+      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, validArtifactIds, resolveTitle });
+      dispatchWorkbench({ type: "OPEN_TAB", tab: tabFromView(target, resolveTitle(target)), pushNav: false });
+    } else if (nextView === "subagents") {
+      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, validArtifactIds, resolveTitle });
+      dispatchWorkbench({ type: "OPEN_SECTION", section: "agents" });
+    } else {
+      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, legacy: p, validArtifactIds, resolveTitle });
+    }
+    if (effectiveView === "chat") setTimeout(() => inputRef.current?.focus());
     if (!run) void reconnect(s);
   }
 
@@ -614,7 +594,10 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
             : [...c.artifacts, e.artifact],
         }));
         if (viewKey.current === run.key && settingsRef.current.autoOpen) {
-          setView({ type: "artifact", id: e.artifact.id });
+          dispatchWorkbench({
+            type: "OPEN_TAB",
+            tab: tabFromView({ type: "artifact", id: e.artifact.id }, e.artifact.title),
+          });
         }
         break;
       case "error":
@@ -784,31 +767,18 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
         e.preventDefault();
         if (uiRef.current.showLeft) setLeftOpen(false);
         else expandLeft();
+      } else if (m && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        dispatchWorkbench({ type: "SET_QUICK_OPEN", open: !uiRef.current.workbench.quickOpen });
       } else if (m && e.key === "\\") {
         e.preventDefault();
-        toggleList();
-      } else if (e.key === "Escape" && uiRef.current.openedApp) {
+        toggleWorkbench("outputs");
+      } else if (e.key === "Escape" && uiRef.current.workbench.quickOpen) {
         e.preventDefault();
-        setLibraryApp(null);
-      } else if (e.key === "Escape" && uiRef.current.workspaceTabOpen) {
+        dispatchWorkbench({ type: "SET_QUICK_OPEN", open: false });
+      } else if (e.key === "Escape" && uiRef.current.rightOpen) {
         e.preventDefault();
-        setWorkspaceTabOpen(false);
-      } else if (e.key === "Escape" && uiRef.current.threadsOpen) {
-        e.preventDefault();
-        setThreadsSessionId(undefined);
-      } else if (e.key === "Escape" && uiRef.current.child) {
-        e.preventDefault();
-        setChildView(null);
-        setListOpen(true);
-      } else if (e.key === "Escape" && uiRef.current.outputPickerVisible) {
-        e.preventDefault();
-        setOutputPickerOpen(false);
-      } else if (e.key === "Escape" && uiRef.current.taskDrawerOpen) {
-        e.preventDefault();
-        setListOpen(false);
-      } else if (e.key === "Escape" && uiRef.current.view && !runs.current.has(viewKey.current)) {
-        e.preventDefault();
-        closeOutputPreview();
+        dispatchWorkbench({ type: "GO_BACK" });
       } else if (e.key === "Escape" && uiRef.current.sideDrawerOpen) {
         e.preventDefault();
         setLeftOpen(false);
@@ -823,7 +793,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [closeOutputPreview, newChat, stop]);
+  }, [newChat, stop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isArchived = !!(cur.archivedAt || projects.some((p) => p.id === cur.projectId && p.archivedAt));
   const multiAgent = !!(cur.projectId || cur.multiAgent);
@@ -883,33 +853,56 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     const unavailable = new Set(cur.unavailableOutputKeys);
     return { ...collected, outputs: collected.outputs.filter(({ key }) => !unavailable.has(key)) };
   }, [cur.messages, cur.artifacts, cur.unavailableOutputKeys]);
-  const openView = (v: View, fromList = false) => {
-    setWorkspaceTabOpen(false);
-    setChildView(null);
-    setThreadsSessionId(undefined);
-    setView(v);
-    setFromOutputs(fromList);
-    setOutputPickerOpen(false);
-    setListOpen(fromList);
-  };
-  const openOutput = (v: View) => openView(v, true);
-  // 预览内打开输出列表时保留当前文件，窄屏只让列表临时覆盖预览区域。
-  const toggleList = () => {
-    const { view: currentView, compactOutputPreview: compact, showTaskPanel: showing } = uiRef.current;
-    setWorkspaceTabOpen(false);
-    if (!showing) setKeepLeft(false);
-    if (currentView && compact) {
-      setOutputPickerOpen(!showing);
-      if (!showing) setListOpen(true);
-      return;
-    }
-    if (!showing && !currentView) { setChildView(null); setThreadsSessionId(undefined); }
-    setListOpen(!showing);
-  };
-  // 右侧状态变化时记下来（按对话分开存）。切换对话时 open() 会把新对话的状态一次性设好，这里存的就是新对话自己的
+
+  // 会话级统一子 Agent Store：单条自适应同步循环，向顶栏徽标、ApprovalDock 与工作台同时提供一致快照。
+  const subagentSession = useSubagentSession(cur.id, {
+    enabled: Boolean(cur.id) && (multiAgent || workbench.activeSection === "agents"),
+    active: workbenchVisible && workbench.activeSection === "agents",
+    streaming,
+  });
+
+  const extraApprovals = useMemo(() => subagentSession.pendingApprovals.map((item) => ({
+    sourceLabel: item.taskName,
+    approval: item.approval,
+    onJump: () => openSubagent({ id: item.taskId, name: item.taskName }),
+  })), [subagentSession.pendingApprovals, openSubagent]);
+
+  // 流式运行推进或结束时触发一次温和刷新，及时同步父轮委派的子任务。
+  const prevStreaming = useRef(streaming);
   useEffect(() => {
-    if (cur.id) savePanels(cur.id, { view, list: listOpen, fromOutputs: Boolean(view) && fromOutputs });
-  }, [cur.id, fromOutputs, view, listOpen]);
+    if (prevStreaming.current && !streaming && cur.id) subagentSession.refresh();
+    prevStreaming.current = streaming;
+  }, [streaming, cur.id, subagentSession.refresh]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openView = useCallback((v: View, title?: string, turnId?: string) => {
+    const resolvedTitle = title ?? (v.type === "file"
+      ? v.path.split("/").pop() || v.path
+      : curRef.current.artifacts.find((a) => a.id === v.id)?.title ?? "产出物");
+    const resolvedTurn = turnId ?? outputs.find((item) => (
+      item.view.type === v.type && (v.type === "artifact" ? item.view.type === "artifact" && item.view.id === v.id : item.view.type === "file" && item.view.path === v.path)
+    ))?.turnId;
+    dispatchWorkbench({ type: "OPEN_TAB", tab: tabFromView(v, resolvedTitle, resolvedTurn) });
+  }, [outputs]);
+
+  const toggleWorkbench = useCallback((section: WorkbenchSection) => {
+    if (!uiRef.current.rightOpen) setKeepLeft(false);
+    dispatchWorkbench({ type: "TOGGLE_SECTION", section });
+  }, [setKeepLeft]);
+
+  // 按会话持久化右侧工作台状态（兼容旧版 { view, list } 字段）。
+  useEffect(() => {
+    if (!cur.id) return;
+    const legacyView: View | null = activeTab?.kind === "artifact"
+      ? { type: "artifact", id: activeTab.artifactId }
+      : activeTab?.kind === "file"
+        ? { type: "file", path: activeTab.path }
+        : null;
+    savePanels(cur.id, {
+      view: legacyView,
+      list: workbench.open && !legacyView,
+      workbench: toPersistedWorkbench(workbench),
+    });
+  }, [cur.id, workbench, activeTab]);
 
   // 项目页只在“还没发消息的项目新对话”时显示；打开别的对话、发了消息、进产出物页，它自然就不满足了
   const homeProject =
@@ -965,11 +958,11 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
 
   const content = (
     <div
-      className={`app ${showLeft ? "left-open" : ""} ${rightView ? "right-open" : ""} ${resizing ? "resizing" : ""}`}
+      className={`app ${showLeft ? "left-open" : ""} ${rightOpen ? "right-open" : ""} ${resizing ? "resizing" : ""}`}
       style={{
         "--side-w": `${displayedSidebarWidth}px`,
         "--chat-thread-target": `${chatThreadTarget}px`,
-        ...(viewW ? { "--canvas-w": `${viewW}px` } : {}),
+        "--canvas-w": `${rightWidth}px`,
       } as React.CSSProperties}
     >
       {sideDrawerOpen && (
@@ -999,7 +992,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           modKey={modKey}
           onToggleLeft={expandLeft}
           onOpen={(sid, aid, file) => void open(sid, aid, file)}
-          onOpenApp={setLibraryApp}
+          onOpenApp={openAppTab}
           onCreate={(text) => {
             // 产出物页顶部的“新建”卡片：开一个新对话，输入框预填开头，光标放到末尾（newChat 先清空草稿，这里再填）
             newChat();
@@ -1020,11 +1013,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
               head: <ProjectHead project={homeProject} onIcon={(i) => setProjectIcon(homeProject.id, i)} onSettings={() => setProjectModal(homeProject)} />,
               chats: <>
                 <ProjectApps key={homeProject.id} projectId={homeProject.id} version={libraryVersion}
-                  onOpenArtifact={(artifact) => void open(artifact.sessionId, artifact.id)} onOpen={(app) => {
-                  setView(null);
-                  setListOpen(false);
-                  setLibraryApp(app);
-                }} />
+                  onOpenArtifact={(artifact) => void open(artifact.sessionId, artifact.id)} onOpen={openAppTab} />
                 <ProjectChats chats={projectChats} onOpen={(id) => void open(id)} />
               </>,
             }
@@ -1041,7 +1030,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           messages={cur.messages}
           artifacts={cur.artifacts}
           outputs={outputs}
-          onOpenView={openOutput}
+          onOpenView={(v) => openView(v)}
           running={running}
           streaming={streaming}
           archived={isArchived}
@@ -1050,8 +1039,11 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           setDraft={setDraft}
           inputRef={inputRef}
           leftOpen={showLeft}
-          rightOpen={showTaskPanel}
-          viewOpen={rightView}
+          rightOpen={rightOpen}
+          viewOpen={rightOpen}
+          extraApprovals={extraApprovals}
+          onApprovalResolved={subagentSession.refresh}
+          scrollToTurn={scrollToTurn}
           sendKey={settings.sendKey}
           modelSelector={
             <>
@@ -1076,10 +1068,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
             />
           }
           composerMenu={{
-            onOpenWorkspace: () => {
-              setLibraryApp(null);
-              setWorkspaceTabOpen(true);
-            },
+            onOpenWorkspace: () => dispatchWorkbench({ type: "SET_QUICK_OPEN", open: true }),
             onOpenSettings: (tab) => setSettingsTab(tab),
           }}
           modKey={modKey}
@@ -1103,79 +1092,108 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           onOpenArtifact={(id) => openView({ type: "artifact", id })}
           onOpenFile={(path) => openView({ type: "file", path })}
           onToggleLeft={expandLeft}
-          onToggleRight={toggleList}
-          workspaceTabControl={
-            <button type="button" className="icon-btn" aria-expanded={workspaceTabOpen} aria-controls={workspaceTabOpen ? "conversation-workspace-tab" : undefined}
-              title={workspaceTabOpen ? "关闭标签页" : "打开新标签页"} aria-label={workspaceTabOpen ? "关闭标签页" : "打开新标签页"}
-              onClick={() => setWorkspaceTabOpen((open) => !open)}>
-              <IPanelRight aria-hidden />
-            </button>
-          }
-          threadControl={cur.id && !loadingId && <SubagentThreadTrigger key={cur.id} sessionId={cur.id}
-            expanded={threadsOpen} onToggle={toggleThreads} />}
+          onToggleRight={() => toggleWorkbench("outputs")}
+          dockControl={rightOpen ? null : (
+            <div className="dock-strip" role="group" aria-label="右侧工作台">
+              <div className="out-wrap"
+                onMouseEnter={() => { clearTimeout(dockPeekTimer.current); dockPeekTimer.current = setTimeout(() => setDockPeek(true), 150); }}
+                onMouseLeave={() => { clearTimeout(dockPeekTimer.current); dockPeekTimer.current = setTimeout(() => setDockPeek(false), 180); }}>
+                <button type="button" className="dock-btn" title={`产出与文件 ${modKey}\\`} aria-label="打开产出与文件"
+                  onClick={() => { setDockPeek(false); toggleWorkbench("outputs"); }}>
+                  <IFiles width={13} height={13} aria-hidden />
+                  <span>产出</span>
+                  {outputs.length > 0 && <b className="dock-count">{outputs.length}</b>}
+                </button>
+                {dockPeek && (
+                  <FilesPeek outputs={outputs} onOpen={(v) => { setDockPeek(false); openView(v); }} />
+                )}
+              </div>
+              {cur.id && !loadingId && (
+                <button type="button" className={`dock-btn ${subagentSession.pendingApprovals.length > 0 ? "has-alert" : ""}`}
+                  title="打开子 Agent 控制台" aria-label="打开子 Agent 控制台"
+                  onClick={() => toggleWorkbench("agents")}>
+                  <IThreads width={13} height={13} aria-hidden />
+                  <span>子 Agent</span>
+                  {subagentSession.pendingApprovals.length > 0 ? (
+                    <b className="dock-alert-dot">{subagentSession.pendingApprovals.length}</b>
+                  ) : subagentSession.activeCount > 0 ? (
+                    <b className="dock-count active">{subagentSession.activeCount}</b>
+                  ) : null}
+                </button>
+              )}
+              <button type="button" className="dock-btn" title="打开执行追踪" aria-label="打开执行追踪"
+                onClick={() => toggleWorkbench("activity")}>
+                <IClock width={13} height={13} aria-hidden />
+                <span>追踪</span>
+              </button>
+            </div>
+          )}
           userName={settings.name !== DEFAULT_SETTINGS.name ? settings.name : user}
           onDismissError={() => setError(null)}
         />
       )}
-      {taskDrawerOpen && <div className="task-drawer-scrim" aria-hidden="true" onClick={() => setListOpen(false)} />}
-      {page === "chat" && (rightView || listOpen) && (
-        <div className={`right ${showTaskPanel && !outputPickerVisible ? "with-panel" : ""} ${outputPickerVisible ? "output-picker" : ""} ${rightView ? "" : "panel-only"}`}>
-          {/* 分隔条：按住左右拖动调整宽度，双击恢复默认 */}
-          {rightView && <div className="resize-handle" onPointerDown={startResize} onDoubleClick={() => saveViewW(null)} title="拖动调整宽度，双击恢复" />}
-          {(listOpen || (view && fromOutputs)) && (
-            <OutputsCard
-              id={outputsPanelId}
-              key={`outputs:${cur.id}`}
-              messages={cur.messages}
-              artifacts={cur.artifacts}
-              running={running}
-              streaming={streaming}
-              outputs={outputs}
-              used={used}
-              active={view}
-              hidden={!showTaskPanel}
-              subagents={multiAgent ? { sessionId: cur.id, runId, open: openSubagent } : undefined}
-              onOpen={openOutput}
-              onClose={() => outputPickerVisible ? setOutputPickerOpen(false) : setListOpen(false)}
-            />
-          )}
-          {workspaceTabOpen && !openedApp ? (
-            <WorkspaceTab key={cur.id || "draft"} fileSessionId={cur.id || draftFileSession}
-              messages={cur.messages} artifacts={cur.artifacts}
-              canImport={Boolean(cur.id) && !isArchived && !loadingId}
-              refreshKey={`${cur.messages.length}:${attachments.filter((item) => item.path).length}`}
-              onOpenFile={(path) => openView({ type: "file", path })}
-              onOpenView={openView}
-              onOpenTasks={toggleList} onOpenThreads={cur.id && !loadingId ? toggleThreads : undefined}
-              onClose={() => setWorkspaceTabOpen(false)} />
-          ) : threadsOpen ? <SubagentThreadOverview key={cur.id} sessionId={cur.id}
-            layout={threadLayout} onLayout={setThreadLayout} onSelect={openSubagent} onClose={() => setThreadsSessionId(undefined)} />
-          : child ? <SubagentConversation key={`${cur.id}:${child.id}`} sessionId={cur.id} selected={child}
-            archived={isArchived} canResume={multiAgent && !isArchived} artifacts={cur.artifacts}
-            sendKey={settings.sendKey} modKey={modKey}
-            onClose={() => setChildView(null)} /> : view && (
-            <Canvas
-              key={cur.id || draftFileSession}
-              sessionId={cur.id || draftFileSession}
-              view={view}
-              artifacts={cur.artifacts}
-              messages={cur.messages}
-              refreshKey={`${cur.messages.length}:${attachments.filter((item) => item.path).length}`}
-              canImport={Boolean(cur.id) && !isArchived && !loadingId}
-              outputSwitch={outputs.length > 0 && <button type="button" className="icon-btn" title="切换生成物" aria-label="切换生成物"
-                aria-expanded={showTaskPanel} aria-controls={outputsPanelId} onClick={toggleList}><IFiles /></button>}
-              onOpenFile={(path) => setView({ type: "file", path })}
-              onClose={closeOutputPreview}
-            />
-          )}
-        </div>
+      {rightDrawerOpen && (
+        <div className="task-drawer-scrim" aria-hidden="true" onClick={() => dispatchWorkbench({ type: "CLOSE_WORKBENCH" })} />
       )}
-      {openedApp && (
+      {rightOpen && (
         <div className="right">
           <div className="resize-handle" onPointerDown={startResize} onDoubleClick={() => saveViewW(null)} title="拖动调整宽度，双击恢复" />
-          <WorkspaceAppCanvas key={openedApp.id} id={openedApp.id} revision={openedApp.revision} title={openedApp.title} onClose={() => setLibraryApp(null)} />
+          <RightWorkbench
+            state={workbench}
+            sessionId={cur.id}
+            fileSessionId={cur.id || draftFileSession}
+            messages={cur.messages}
+            artifacts={cur.artifacts}
+            outputs={outputs}
+            used={used}
+            running={running}
+            streaming={streaming}
+            archived={isArchived}
+            canImport={Boolean(cur.id) && !isArchived && !loadingId}
+            multiAgent={multiAgent}
+            refreshKey={`${cur.messages.length}:${attachments.filter((item) => item.path).length}`}
+            sendKey={settings.sendKey}
+            modKey={modKey}
+            threadLayout={threadLayout}
+            onThreadLayout={setThreadLayout}
+            subagents={{
+              threads: subagentSession.threads,
+              loading: subagentSession.loading,
+              loadingOlder: subagentSession.loadingOlder,
+              hasMore: subagentSession.hasMore,
+              error: subagentSession.error,
+              activeCount: subagentSession.activeCount,
+              approvalCount: subagentSession.pendingApprovals.length,
+              refresh: subagentSession.refresh,
+              loadOlder: () => void subagentSession.loadOlder(),
+              syncTask: subagentSession.syncTask,
+            }}
+            onToggleSection={(section) => toggleWorkbench(section)}
+            onOpenSection={(section) => dispatchWorkbench({ type: "OPEN_SECTION", section })}
+            onSelectTab={(tabId) => dispatchWorkbench({ type: "SELECT_TAB", tabId })}
+            onCloseTab={(tabId) => dispatchWorkbench({ type: "CLOSE_TAB", tabId })}
+            onOpenView={openView}
+            onOpenSubagent={openSubagent}
+            onLinkedViewChange={(tabId, view) => dispatchWorkbench({ type: "SET_LINKED_VIEW", tabId, view })}
+            onUpdateTabCache={(tabId, patch) => dispatchWorkbench({ type: "UPDATE_TAB_CACHE", tabId, patch })}
+            onGoBack={() => dispatchWorkbench({ type: "GO_BACK" })}
+            onOpenQuickOpen={() => dispatchWorkbench({ type: "SET_QUICK_OPEN", open: true })}
+            onLocateTurn={locateTurn}
+            onClose={() => dispatchWorkbench({ type: "CLOSE_WORKBENCH" })}
+          />
         </div>
       )}
+      <QuickOpenModal
+        open={workbench.quickOpen}
+        fileSessionId={cur.id || draftFileSession}
+        outputs={outputs}
+        used={used}
+        threads={subagentSession.threads}
+        onOpenView={openView}
+        onOpenSubagent={openSubagent}
+        onOpenSection={(section) => dispatchWorkbench({ type: "OPEN_SECTION", section })}
+        onClose={() => dispatchWorkbench({ type: "SET_QUICK_OPEN", open: false })}
+      />
       {logView && <AgentLogModal key={logView.sessionId ?? "all"} sessionId={logView.sessionId} onClose={() => setLogView(null)} />}
       {projectModal && (
         <ProjectModal project={projectModal === "new" ? undefined : projectModal} onSave={saveProject} onClose={() => setProjectModal(null)} />

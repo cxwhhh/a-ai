@@ -2,8 +2,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { Settings } from "../../../../protocol/src/lib/settings";
-import type { View } from "../../../../protocol/src/lib/outputs";
-import type { WorkspaceAppSummary } from "../../../../protocol/src/workspace-app";
 import type { ConversationView } from "../chat/ChatPane";
 import {
   CHAT_WIDTH_RATIO,
@@ -16,22 +14,19 @@ import {
 } from "./workspace-helpers";
 
 /**
- * 工作区布局 Hook：集中管理窗口宽度、左栏收起/悬浮/拖拽宽度、右侧大视图与任务面板宽度计算及拖拽状态。
+ * 工作区布局 Hook：简化为 3 档确定性响应式模式（>=1400 三栏常驻、901-1399 中屏二栏、<=900 抽屉），
+ * 消除旧版 1240/1540 双阈值隐式联动折叠与面板回弹。
  */
 export function useWorkspaceLayout(params: {
   page: "chat" | "artifacts";
   curId: string;
   conversationView: ConversationView;
-  view: View | null;
-  listOpen: boolean;
-  outputPickerOpen: boolean;
-  workspaceTabOpen: boolean;
-  libraryApp: WorkspaceAppSummary | null;
-  threadsOpen: boolean;
-  childOpen: boolean;
+  workbenchOpen: boolean;
+  splitExpanded: boolean;
+  hasActiveTab: boolean;
   chatWidth: Settings["chatWidth"];
 }) {
-  const { page, curId, conversationView, view, listOpen, outputPickerOpen, workspaceTabOpen, libraryApp, threadsOpen, childOpen, chatWidth } = params;
+  const { page, curId, conversationView, workbenchOpen, splitExpanded, hasActiveTab, chatWidth } = params;
   const [leftOpen, setLeftOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT);
   const sidebarDrag = useRef<{ pointerId: number; x: number; width: number; next: number } | null>(null);
@@ -42,24 +37,23 @@ export function useWorkspaceLayout(params: {
   const [winW, setWinW] = useState(1920);
   const [keepLeft, setKeepLeft] = useState(false);
 
-  const openedApp = libraryApp;
-  const rightView = !openedApp && page === "chat" && !!(view || childOpen || threadsOpen || workspaceTabOpen);
-  const compactOutputPreview = rightView && !!view && winW < 1240;
-  const showTaskPanel = !workspaceTabOpen && (compactOutputPreview ? outputPickerOpen : listOpen && (!rightView || winW >= 1240));
-  const outputPickerVisible = compactOutputPreview && showTaskPanel;
-  const taskDrawerOpen = page === "chat" && !rightView && showTaskPanel && winW <= 900;
-  const defaultViewWidth = Math.max(400, Math.min(940, winW * 0.46));
-  const canvasWidth = viewW ?? defaultViewWidth;
-  const rightWidth = rightView && showTaskPanel && !compactOutputPreview ? Math.min(canvasWidth + 282, winW - 640)
-    : rightView || openedApp ? canvasWidth : page === "chat" && showTaskPanel ? 320 : 0;
+  const rightOpen = workbenchOpen;
+  const rightDrawerOpen = rightOpen && winW <= 900;
 
-  // 限制自定义宽度，右侧面板打开时给对话留出空间，窗口变宽后可恢复用户选的宽度。
+  // 未手动固定宽度时：工作台首页紧凑（420px），打开页签适中，子 Agent 联动分屏自动加宽。
+  const defaultRightWidth = splitExpanded
+    ? Math.min(1080, Math.max(680, Math.round(winW * 0.6)))
+    : hasActiveTab
+      ? Math.max(460, Math.min(860, Math.round(winW * 0.45)))
+      : Math.max(360, Math.min(440, Math.round(winW * 0.3)));
+  const rightWidth = rightOpen ? (viewW ?? defaultRightWidth) : 0;
+
   const sidebarLimit = Math.max(SIDEBAR_DEFAULT, Math.min(SIDEBAR_MAX, Math.floor(winW - rightWidth - 380)));
   const displayedSidebarWidth = winW > 900 ? Math.min(sidebarWidth, sidebarLimit) : SIDEBAR_DEFAULT;
 
-  // 面板 + 文件并排至少要左栏 288 + 对话 420 + 面板 282 + 文件 480 ≈ 1540px，不够就先把左栏让出来。
-  const crowded = (!!view && showTaskPanel && !compactOutputPreview && winW < 1540)
-    || (winW <= 900 && (page === "artifacts" || showTaskPanel || rightView || threadsOpen || (!!curId && conversationView !== "chat")));
+  // 中屏（<1400）打开工作台或分屏时自动收起左栏让位；窄屏（<=900）统一抽屉化。
+  const crowded = (rightOpen && winW < 1400 && (hasActiveTab || splitExpanded))
+    || (winW <= 900 && (page === "artifacts" || rightOpen || (!!curId && conversationView !== "chat")));
   const showLeft = leftOpen && (!crowded || keepLeft);
 
   const expandLeft = () => {
@@ -67,7 +61,6 @@ export function useWorkspaceLayout(params: {
     setKeepLeft(true);
   };
 
-  // 初始化读取持久化宽度与左栏开关
   useEffect(() => {
     setLeftOpen(store.get("a.left") !== "0");
     const storedSidebarWidth = Number(store.get(SIDEBAR_WIDTH_KEY));
@@ -168,11 +161,10 @@ export function useWorkspaceLayout(params: {
   const startResize = (e: ReactPointerEvent) => {
     e.preventDefault();
     const side = document.querySelector(".side:not(.floating)")?.getBoundingClientRect().width ?? 0;
-    const panel = document.querySelector(".right .panel")?.getBoundingClientRect().width ?? 0;
-    const clampW = (w: number) => Math.round(Math.min(Math.max(w, 320), window.innerWidth - side - panel - 380 - 20));
+    const clampW = (w: number) => Math.round(Math.min(Math.max(w, 320), window.innerWidth - side - 360));
     let next = viewW;
     const move = (ev: PointerEvent) => {
-      next = clampW(window.innerWidth - ev.clientX - 10 - panel);
+      next = clampW(window.innerWidth - ev.clientX);
       setViewW(next);
     };
     const up = () => {
@@ -199,11 +191,9 @@ export function useWorkspaceLayout(params: {
     showLeft,
     displayedSidebarWidth,
     sidebarHandleProps,
-    rightView,
-    compactOutputPreview,
-    showTaskPanel,
-    outputPickerVisible,
-    taskDrawerOpen,
+    rightOpen,
+    rightDrawerOpen,
+    rightWidth,
     viewW,
     saveViewW,
     startResize,

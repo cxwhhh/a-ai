@@ -308,3 +308,107 @@ test("visibleModelOptions 与 normalizeSettings 正确过滤并校验 hiddenMode
   const filtered = visibleModelOptions({ connections, hiddenModelVendors: ["deepseek", "anthropic"] });
   assert.deepEqual(filtered.map((m) => m.value), ["mock", "c1/gpt-5.6-mini"]);
 });
+
+const {
+  initialWorkbenchState,
+  workbenchReducer,
+  resolveCanvasModes,
+  tabFromView,
+  tabIdForSubagent,
+} = loadTs("../src/components/workspace/workbench-fsm.ts");
+
+const { collectOutputs } = loadTs("../../../packages/protocol/src/lib/outputs.ts");
+
+test("workbenchReducer 正确处理三段切换、多页签驻留、导航栈与联动分屏回退", () => {
+  let state = initialWorkbenchState();
+
+  // 打开「产出」首页，再点一次同模块首页收起工作台
+  state = workbenchReducer(state, { type: "TOGGLE_SECTION", section: "outputs" });
+  assert.equal(state.open, true);
+  assert.equal(state.activeSection, "outputs");
+  assert.equal(state.activeTabId, null);
+
+  state = workbenchReducer(state, { type: "TOGGLE_SECTION", section: "outputs" });
+  assert.equal(state.open, false);
+
+  // 打开文件页签与子 Agent 页签并验证导航栈 + 去重
+  state = workbenchReducer(state, { type: "OPEN_SECTION", section: "agents" });
+  const fileTab = tabFromView({ type: "file", path: "src/app.ts" }, "app.ts", "u1");
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: fileTab });
+  assert.equal(state.activeTabId, fileTab.id);
+  assert.equal(state.activeSection, "outputs");
+
+  state = workbenchReducer(state, { type: "UPDATE_TAB_CACHE", tabId: fileTab.id, patch: { canvasMode: "diff", treeOpen: true } });
+  const subTab = { id: tabIdForSubagent("t1"), kind: "subagent", task: { id: "t1", name: "调研线程" }, title: "调研线程" };
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: subTab });
+  assert.equal(state.tabs.length, 2);
+  assert.equal(state.activeSection, "agents");
+  assert.equal(state.tabCache[fileTab.id].canvasMode, "diff");
+
+  // 设置联动分屏后，GO_BACK 优先关闭联动文件，再次 GO_BACK 返回上一页签
+  state = workbenchReducer(state, { type: "SET_LINKED_VIEW", tabId: subTab.id, view: { type: "file", path: "README.md" } });
+  state = workbenchReducer(state, { type: "GO_BACK" });
+  assert.equal(state.tabs.find((t) => t.id === subTab.id).linkedView, null);
+  assert.equal(state.activeTabId, subTab.id);
+
+  state = workbenchReducer(state, { type: "GO_BACK" });
+  assert.equal(state.activeTabId, fileTab.id);
+
+  // 关闭当前页签后自动切到相邻页签并清理缓存
+  state = workbenchReducer(state, { type: "CLOSE_TAB", tabId: fileTab.id });
+  assert.equal(state.activeTabId, subTab.id);
+  assert.equal(state.tabCache[fileTab.id], undefined);
+});
+
+test("workbenchReducer 支持从旧版 Panels { view, list } 格式无损恢复", () => {
+  const restored = workbenchReducer(initialWorkbenchState(), {
+    type: "RESTORE_SESSION",
+    legacy: { view: { type: "file", path: "docs/a.md" }, list: false },
+  });
+  assert.equal(restored.open, true);
+  assert.equal(restored.tabs.length, 1);
+  assert.equal(restored.activeTabId, "file:docs/a.md");
+  assert.equal(restored.tabs[0].title, "a.md");
+
+  const listOnly = workbenchReducer(initialWorkbenchState(), {
+    type: "RESTORE_SESSION",
+    legacy: { view: null, list: true },
+  });
+  assert.equal(listOnly.open, true);
+  assert.equal(listOnly.activeSection, "outputs");
+  assert.equal(listOnly.activeTabId, null);
+});
+
+test("resolveCanvasModes 解耦预览、完整源码与改动三态并安全回退", () => {
+  const htmlWithDiff = resolveCanvasModes({ canPreview: true, hasSource: true, hasDiff: true, requested: "source" });
+  assert.deepEqual(htmlWithDiff.modes, ["preview", "source", "diff"]);
+  assert.equal(htmlWithDiff.active, "source");
+
+  const htmlNoDiff = resolveCanvasModes({ canPreview: true, hasSource: true, hasDiff: false, requested: "diff" });
+  assert.deepEqual(htmlNoDiff.modes, ["preview", "source"]);
+  assert.equal(htmlNoDiff.active, "preview");
+
+  const tsWithDiff = resolveCanvasModes({ canPreview: false, hasSource: true, hasDiff: true, preferred: "diff" });
+  assert.deepEqual(tsWithDiff.modes, ["source", "diff"]);
+  assert.equal(tsWithDiff.active, "diff");
+});
+
+test("collectOutputs 正确为文件与产出物归属真实用户轮次 turnId", () => {
+  const messages = [
+    { id: "u1", role: "user", content: "生成页面", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "c1", name: "write_file", arguments: '{"path":"index.html"}' }] },
+    { id: "t1", role: "tool", toolCallId: "c1", content: '{"path":"index.html"}', createdAt: 3 },
+    { id: "fb1", role: "user", feedback: true, content: "自动校验", createdAt: 4 },
+    { id: "a2", role: "assistant", content: "", createdAt: 5, toolCalls: [{ id: "c2", name: "create_artifact", arguments: '{}' }] },
+    { id: "t2", role: "tool", toolCallId: "c2", artifactId: "art1", content: "{}", createdAt: 6 },
+    { id: "u2", role: "user", content: "写脚本", createdAt: 10 },
+    { id: "a3", role: "assistant", content: "", createdAt: 11, toolCalls: [{ id: "c3", name: "write_file", arguments: '{"path":"run.py"}' }] },
+    { id: "t3", role: "tool", toolCallId: "c3", content: '{"path":"run.py"}', createdAt: 12 },
+  ];
+  const artifacts = [{ id: "art1", kind: "markdown", title: "说明文档", content: "# hi", createdAt: 6 }];
+  const { outputs } = collectOutputs(messages, artifacts);
+  const byName = new Map(outputs.map((item) => [item.name, item]));
+  assert.equal(byName.get("index.html").turnId, "u1");
+  assert.equal(byName.get("说明文档").turnId, "u1");
+  assert.equal(byName.get("run.py").turnId, "u2");
+});

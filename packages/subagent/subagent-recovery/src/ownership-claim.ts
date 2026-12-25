@@ -298,7 +298,11 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
   });
 }
 
-export type SubagentThread = ReturnType<typeof listSubagentThreads>[number] & { awaitingApproval?: boolean };
+export type SubagentThread = ReturnType<typeof listSubagentThreads>[number] & {
+  awaitingApproval?: boolean;
+  /** 将待审批明细随线程列表一并返回，便于主会话顶栏与 ApprovalDock 直接提升展示。 */
+  pendingApproval?: ApprovalNotice;
+};
 
 export function subagentName({ name, purpose, task }: TaskContract) {
   return name || (purpose || task).split(/[。！？\n]/, 1)[0].trim().slice(0, 24) || "子任务";

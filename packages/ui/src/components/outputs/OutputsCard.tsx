@@ -254,7 +254,7 @@ function previewText(raw: string, ext: string) {
   return t.trim().slice(0, 240);
 }
 
-function fmtMs(ms: number) {
+export function fmtMs(ms: number) {
   if (ms < 100) return "<0.1s";
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
   const m = Math.floor(ms / 60_000);
@@ -391,7 +391,7 @@ export function FilesPeek({ outputs, onOpen }: { outputs: OutputItem[]; onOpen(v
 }
 
 /** 最近一次任务（最后一条用户消息之后）的每一步：工具调用 + 状态；还在运行且在等模型时，末尾补一个“思考中” */
-function lastTaskSteps(messages: StoredMessage[], running: Record<string, number>, streaming: boolean) {
+export function lastTaskSteps(messages: StoredMessage[], running: Record<string, number>, streaming: boolean) {
   let from = 0;
   for (let i = messages.length - 1; i >= 0; i--)
     if (messages[i].role === "user" && !messages[i].feedback) { // 自动检查的反馈不算新任务

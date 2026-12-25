@@ -76,10 +76,10 @@ export async function GET(req: Request, { params, runtime }: RouteContext) {
     const before = query.get("before") ?? undefined;
     const threadMode = query.get("threads");
     const tasks = threadMode === "active" || threadMode === "1"
-      ? listSubagentThreads(owner, before, threadMode === "active").map((thread) => ({
-        ...thread,
-        awaitingApproval: Boolean(runtime?.subagents?.pendingApproval(owner, thread.id)),
-      }))
+      ? listSubagentThreads(owner, before, threadMode === "active").map((thread) => {
+        const pendingApproval = runtime?.subagents?.pendingApproval(owner, thread.id);
+        return { ...thread, awaitingApproval: Boolean(pendingApproval), pendingApproval };
+      })
       : listSubagentTasks(owner, before)
       .map(({ messages: _messages, pendingMessages: _pending, unansweredMessages: _unanswered, ...task }) =>
         ({ ...task, pendingApproval: runtime?.subagents?.pendingApproval(owner, task.id) }));
