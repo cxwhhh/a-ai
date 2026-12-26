@@ -1,13 +1,13 @@
 /* 设置弹窗采用 Apple 同心圆角容器 × Claude 温润多色风格，
    所有变量与控件覆写严格收敛在 .settings-modal 内部，避免污染全局作用域。 */
 .settings-modal {
-  --set-ground: light-dark(rgb(246 245 241 / 96%), rgb(20 19 18 / 96%));
-  --set-nav: light-dark(#ffffff, #1b1a18);
-  --set-card: light-dark(#ffffff, #1d1c1a);
-  --set-elevated: light-dark(#ffffff, #282623);
-  --set-well: light-dark(#efede7, #272522);
-  --set-code-bg: light-dark(#f3f1eb, #151412);
-  --set-header-scrolled: light-dark(rgb(246 245 241 / 82%), rgb(20 19 18 / 84%));
+  --set-ground: var(--user-bg, light-dark(rgb(246 245 241 / 96%), rgb(20 19 18 / 96%)));
+  --set-nav: color-mix(in srgb, var(--user-bg, light-dark(#ffffff, #1b1a18)) 94%, light-dark(#000000, #ffffff));
+  --set-card: color-mix(in srgb, var(--user-bg, light-dark(#ffffff, #1d1c1a)) 92%, light-dark(#ffffff, #ffffff));
+  --set-elevated: color-mix(in srgb, var(--user-bg, light-dark(#ffffff, #282623)) 86%, light-dark(#000000, #ffffff));
+  --set-well: color-mix(in srgb, var(--user-bg, light-dark(#efede7, #272522)) 90%, light-dark(#000000, #ffffff));
+  --set-code-bg: color-mix(in srgb, var(--user-bg, light-dark(#f3f1eb, #151412)) 88%, #000000);
+  --set-header-scrolled: color-mix(in srgb, var(--user-bg, light-dark(rgb(246 245 241), rgb(20 19 18))) 84%, transparent);
   --set-header-shadow: 0 8px 20px -14px rgb(28 25 23 / 16%);
   --set-shadow-modal: 0 28px 72px -18px rgb(28 25 23 / 16%), 0 0 0 1px rgb(28 25 23 / 7.5%);
   --set-shadow-nav: 0 2px 10px -4px rgb(28 25 23 / 6%), 0 0 0 1px rgb(28 25 23 / 5.5%);
@@ -17,9 +17,9 @@
   --set-kbd-shadow: 0 1px 0 rgb(28 25 23 / 14%);
   --set-empty-cell: light-dark(rgb(28 25 23 / 6%), rgb(255 250 240 / 7%));
   --set-tip-bg: light-dark(rgb(255 254 251 / 94%), rgb(31 29 27 / 94%));
-  --fg: light-dark(#1c1917, #f4f2ee);
-  --fg-2: light-dark(#57534e, #a8a29e);
-  --fg-3: light-dark(#8c857b, #78716c);
+  --fg: var(--user-fg, light-dark(#1c1917, #f4f2ee));
+  --fg-2: color-mix(in srgb, var(--user-fg, light-dark(#1c1917, #f4f2ee)) 68%, transparent);
+  --fg-3: color-mix(in srgb, var(--user-fg, light-dark(#1c1917, #f4f2ee)) 46%, transparent);
   --edge: light-dark(rgb(28 25 23 / 6.8%), rgb(255 250 240 / 7.5%));
   --edge-strong: light-dark(rgb(28 25 23 / 12%), rgb(255 250 240 / 14%));
   --hover: light-dark(rgb(28 25 23 / 3.6%), rgb(255 250 240 / 4.8%));
@@ -620,7 +620,7 @@
     max-width: 100%;
     padding: 6px 12px;
     border: 0;
-    border-radius: 16px 4px 16px 16px;
+    border-radius: 16px;
     overflow-wrap: anywhere;
     background: linear-gradient(135deg, #d97757, #c85a3b);
     color: #ffffff;
@@ -629,7 +629,7 @@
   .set-preview-reply {
     margin: 0;
     padding: 8px 12px;
-    border-radius: 4px 16px 16px 16px;
+    border-radius: 16px;
     background: var(--set-card);
     border: 1px solid var(--edge);
     color: var(--fg);

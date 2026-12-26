@@ -31,6 +31,45 @@ export function diffLines(before: string, after: string): DiffLine[] {
 
 export const countDiff = (d: DiffLine[]) => ({ add: d.filter((x) => x.kind === "add").length, del: d.filter((x) => x.kind === "del").length });
 
+export type DiffSegment =
+  | { type: "lines"; start: number; end: number }
+  | { type: "fold"; id: string; start: number; end: number };
+
+export type FoldExpansion = { top: number; bottom: number; all?: boolean };
+
+/**
+ * 将平铺的 diff 行按 context（改动上下保留的未变行数）切分成可见段与可展开折叠段。
+ * 每个折叠段记录原始区间 [start, end)，配合独立的 { top, bottom, all } 状态支持 +10 双向展开或全部展开。
+ */
+export function buildDiffSegments(lines: Pick<DiffLine, "kind">[], context?: number): DiffSegment[] {
+  if (!lines.length) return [];
+  if (context === undefined) return [{ type: "lines", start: 0, end: lines.length }];
+  const near = lines.map(() => false);
+  lines.forEach((line, i) => {
+    if (line.kind === "same") return;
+    for (let k = Math.max(0, i - context); k <= Math.min(lines.length - 1, i + context); k++) near[k] = true;
+  });
+  const segments: DiffSegment[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const isFold = !near[i] && lines[i].kind === "same";
+    const start = i;
+    while (i < lines.length && (!near[i] && lines[i].kind === "same") === isFold) i++;
+    if (isFold) segments.push({ type: "fold", id: `fold:${start}:${i}`, start, end: i });
+    else segments.push({ type: "lines", start, end: i });
+  }
+  return segments;
+}
+
+/** 计算单个折叠段在当前展开状态下的顶部可见行数、底部可见行数与剩余折叠行数。 */
+export function resolveFoldWindow(start: number, end: number, exp?: FoldExpansion) {
+  const total = Math.max(0, end - start);
+  if (exp?.all) return { top: total, bottom: 0, remaining: 0 };
+  const top = Math.min(total, Math.max(0, exp?.top ?? 0));
+  const bottom = Math.min(total - top, Math.max(0, exp?.bottom ?? 0));
+  return { top, bottom, remaining: total - top - bottom };
+}
+
 /**
  * 一个文件在本次对话里被改过的每一次：
  * - edit_file：old_string → new_string 就是改动本身；line 是工具返回的起始行号（行号对齐用）

@@ -1,9 +1,10 @@
 "use client";
 import { useState } from "react";
 import { api } from "../../lib/client";
-import { PRESETS, isMasked, openAIReasoningProtocol, type Connection, type ModelEntry } from "../../../../protocol/src/lib/settings";
+import { PRESETS, inferModelVendor, isMasked, openAIReasoningProtocol, type Connection, type ModelEntry, type ModelVendorId } from "../../../../protocol/src/lib/settings";
 import { MODEL_REASONING_EFFORTS } from "../../../../protocol/src/lib/reasoning-effort";
 import { ICheck, IChevron, IPencil, IPlus, IX } from "../shared/Icons";
+import { VendorIcon } from "../shared/VendorIcon";
 import { InlineConfirm, SETTINGS_EFFORT_LABEL, SettingsSwitch } from "./SettingsPrimitives";
 import "./Connections.css";
 
@@ -18,12 +19,12 @@ import "./Connections.css";
  * 常见服务商。Claude 走 Anthropic 自己的协议（preset "anthropic"）；DeepSeek 单独一个 preset（有思考模式开关）；
  * 其余都是 OpenAI 兼容接口，只是地址不同。通义千问用国际站地址（中国大陆的 Key 要改成 dashscope.aliyuncs.com）
  */
-const PROVIDERS: { key: string; name: string; preset: Connection["preset"]; baseUrl: string; keyHint?: string; desc: string }[] = [
-  { key: "claude", name: "Claude", preset: "anthropic", baseUrl: PRESETS.anthropic.baseUrl, keyHint: "sk-ant-...", desc: "Opus / Sonnet / Haiku" },
-  { key: "openai", name: "OpenAI", preset: "custom", baseUrl: "https://api.openai.com/v1", desc: "GPT 系列" },
-  { key: "deepseek", name: "DeepSeek", preset: "deepseek", baseUrl: PRESETS.deepseek.baseUrl, desc: "已预置两个模型" },
-  { key: "qwen", name: "通义千问", preset: "custom", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", desc: "阿里云 Model Studio" },
-  { key: "ollama", name: "Ollama", preset: "custom", baseUrl: "http://localhost:11434/v1", keyHint: "随便填，比如 ollama", desc: "本机运行的模型" },
+const PROVIDERS: { key: string; name: string; vendor?: ModelVendorId; preset: Connection["preset"]; baseUrl: string; keyHint?: string; desc: string }[] = [
+  { key: "claude", name: "Claude", vendor: "anthropic", preset: "anthropic", baseUrl: PRESETS.anthropic.baseUrl, keyHint: "sk-ant-...", desc: "Opus / Sonnet / Haiku" },
+  { key: "openai", name: "OpenAI", vendor: "openai", preset: "custom", baseUrl: "https://api.openai.com/v1", desc: "GPT 系列" },
+  { key: "deepseek", name: "DeepSeek", vendor: "deepseek", preset: "deepseek", baseUrl: PRESETS.deepseek.baseUrl, desc: "已预置两个模型" },
+  { key: "qwen", name: "通义千问", vendor: "qwen", preset: "custom", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", desc: "阿里云 Model Studio" },
+  { key: "ollama", name: "Ollama", vendor: "ollama", preset: "custom", baseUrl: "http://localhost:11434/v1", keyHint: "随便填，比如 ollama", desc: "本机运行的模型" },
   { key: "custom", name: "其他", preset: "custom", baseUrl: "", desc: "任意 OpenAI 兼容接口" },
 ];
 
@@ -78,7 +79,10 @@ export function Connections(props: {
         ) : (
           <div key={c.id} className={`cx-card ${props.currentModel.startsWith(c.id + "/") ? "in-use" : ""}`}>
             <div className="cx-head">
-              <span className="cx-ava">{avatar(c.name)}</span>
+              <span className="cx-ava">{(() => {
+                const vendor = inferModelVendor({ modelId: c.models[0]?.id ?? "", label: c.name }, c);
+                return vendor !== "custom" ? <VendorIcon vendor={vendor} size={18} /> : avatar(c.name);
+              })()}</span>
               <div className="cx-title">
                 <div className="cx-name">
                   {c.name}
@@ -137,7 +141,7 @@ export function Connections(props: {
             <div className="cx-pick-grid">
               {PROVIDERS.map((p) => (
                 <button key={p.key} className="cx-prov" onClick={() => add(p)}>
-                  <span className="cx-ava sm">{p.key === "custom" ? <IPlus width={13} height={13} /> : avatar(p.name)}</span>
+                  <span className="cx-ava sm">{p.key === "custom" ? <IPlus width={13} height={13} /> : p.vendor ? <VendorIcon vendor={p.vendor} size={17} /> : avatar(p.name)}</span>
                   <span className="cx-prov-txt">
                     <b>{p.name}</b>
                     <span>{p.desc}</span>

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { WorkspaceApp, WorkspaceAppReply, WorkspaceRecordCommand } from "../../../../protocol/src/workspace-app";
 import { KindIcon } from "../shared/KindIcon";
-import { IDownload, IX } from "../shared/Icons";
+import { IChevron, IDownload, IX } from "../shared/Icons";
 
 interface AppMessage {
   id: number;
@@ -12,8 +12,8 @@ interface AppMessage {
 }
 
 /** 已部署页面从服务器读取。文档只通过自己的消息端口操作应用记录。 */
-export function WorkspaceAppCanvas({ id, revision, title, outputSwitch, onClose }: {
-  id: string; revision?: number; title: string; outputSwitch?: ReactNode; onClose(): void;
+export function WorkspaceAppCanvas({ id, revision, title, outputSwitch, embeddedInTab, onBack, onClose }: {
+  id: string; revision?: number; title: string; outputSwitch?: ReactNode; embeddedInTab?: boolean; onBack?(): void; onClose(): void;
 }) {
   const [state, setState] = useState<{ id: string; app?: WorkspaceApp; error?: string } | null>(null);
   const [attempt, retry] = useState(0);
@@ -80,13 +80,21 @@ export function WorkspaceAppCanvas({ id, revision, title, outputSwitch, onClose 
 
   return (
     <section className="viewer" aria-label="账号应用">
-      <div className="viewer-head">
-        <KindIcon kind="web" tile className="viewer-icon" />
-        <div className="viewer-title ellipsis">{app?.title ?? title}</div>
+      <div className={embeddedInTab ? "viewer-subbar" : "viewer-head"}>
+        {!embeddedInTab && <>
+          {onBack && (
+            <button type="button" className="icon-btn viewer-back" onClick={onBack} title="返回列表" aria-label="返回列表">
+              <IChevron width={14} height={14} aria-hidden />
+            </button>
+          )}
+          <KindIcon kind="web" tile className="viewer-icon" />
+          <div className="viewer-title ellipsis">{app?.title ?? title}</div>
+        </>}
+        {embeddedInTab && <span className="viewer-sub ellipsis">{app?.title ?? title} · 云端应用</span>}
         <div className="spacer" />
         {app && <a className="icon-btn" href={`${url}&download=1`} download title="下载网页源码"><IDownload /></a>}
-        {outputSwitch}
-        <button className="icon-btn" onClick={onClose} title="关闭 Esc"><IX /></button>
+        {!embeddedInTab && outputSwitch}
+        {!embeddedInTab && <button className="icon-btn" onClick={onClose} title="关闭 Esc"><IX /></button>}
       </div>
       <div className="viewer-body">
         {app ? <iframe key={app.id} ref={frame} className="frame" sandbox="allow-scripts allow-forms" title={app.title} />

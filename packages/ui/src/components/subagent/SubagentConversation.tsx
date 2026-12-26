@@ -11,9 +11,9 @@ import { cx } from "../../utils/cx";
 import { ChatPane } from "../chat/ChatPane";
 import { Canvas } from "../outputs/Canvas";
 import { IconPicker } from "../sidebar/IconPicker";
-import { IChevron, IFile, IX } from "../shared/Icons";
+import { IChevron, IFile, IInfo, IPlus, IX } from "../shared/Icons";
 import { TraceMarkdown, TraceSection } from "../trace/TraceDetailContent";
-import { subagentRoleLabels, subagentStatusLabels } from "./SubagentTasks";
+import { subagentStatusLabels } from "./SubagentTasks";
 import { statusTone } from "./SubagentConsole";
 import type { SubagentSelection } from "./SubagentThreads";
 import type { SubagentDetailTab } from "../workspace/workbench-fsm";
@@ -30,11 +30,10 @@ const revisionStatus = {
 };
 
 /**
- * 子 Agent Detail 视图（Master-Detail 下钻）：
- * - 面包屑返回 Master 控制台（与关闭页签解耦）。
- * - 3 个正交子 Tab：「对话流」「契约与验收」「产出变更」。
- * - 非模态联动分屏（linkedView）：打开文件时在右侧工作台内并排显示，不再弹出全屏模态 <dialog> 遮断主对话。
- * - 显式 Context Pill：打开可编辑文件后在输入框上方明确展示定向微调绑定，支持一键解绑。
+ * 子 Agent 对话视图（与普通对话保持一致的心智）：
+ * - 单层 48px 顶栏（与主对话 .chat-head 严格等高）：返回列表 + 图标标题 + 紧凑状态 | 详情切换 + 新建 + 关闭。
+ * - 默认直接呈现完整对话流 + 底部输入框 + 产出变更卡片；点「详情」查看契约、验收与写入文件。
+ * - 打开文件时在右侧工作台内部非模态联动分屏，输入框上方显式展示定向微调 Context Pill。
  */
 export function SubagentConversation(props: {
   sessionId: string;
@@ -50,12 +49,14 @@ export function SubagentConversation(props: {
   onDetailTabChange?(tab: SubagentDetailTab): void;
   onSyncTask?(record: TaskRecord): void;
   onBack(): void;
+  onNew?(): void;
+  embeddedInTab?: boolean;
   onClose(): void;
 }) {
   const { sessionId, selected, sendKey, modKey, archived, canResume, artifacts, linkedView, onLinkedViewChange } = props;
   const [task, setTask] = useState<TaskRecord>();
   const [attemptId, setAttemptId] = useState(selected.id);
-  const [detailTab, setDetailTab] = useState<SubagentDetailTab>(props.initialDetailTab ?? "chat");
+  const [showInfo, setShowInfo] = useState(props.initialDetailTab !== undefined && props.initialDetailTab !== "chat");
   const [fileEditable, setFileEditable] = useState<boolean | null>(null);
   const [detachedPath, setDetachedPath] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -87,7 +88,6 @@ export function SubagentConversation(props: {
     return [...items, ...accepted.filter(({ id }) => !known.has(id))];
   }, [task, accepted]);
 
-  // 切换联动文件时重置解绑状态，保证新文件默认显式提示微调绑定。
   useEffect(() => {
     if (linkedFilePath) setDetachedPath(null);
   }, [linkedFilePath]);
@@ -120,10 +120,13 @@ export function SubagentConversation(props: {
     inputRef.current?.focus();
   }, [canSend]);
 
-  function switchDetailTab(tab: SubagentDetailTab) {
-    setDetailTab(tab);
-    props.onDetailTabChange?.(tab);
-  }
+  const toggleInfo = () => {
+    setShowInfo((prev) => {
+      const next = !prev;
+      props.onDetailTabChange?.(next ? "contract" : "chat");
+      return next;
+    });
+  };
 
   function openFile(path: string) {
     if (linkedView?.type === "file" && linkedView.path === path) return;
@@ -212,68 +215,76 @@ export function SubagentConversation(props: {
   }, [task, verificationPath]);
 
   const tone = task ? statusTone(task.status, Boolean(task.pendingApproval)) : "muted";
-  const statusLabel = task ? (task.pendingApproval ? "等待审批" : subagentStatusLabels[task.status]) : "读取中";
+  const statusLabel = task ? (task.pendingApproval ? "待审批" : subagentStatusLabels[task.status]) : "读取中";
 
-  const contextPill = revisionPath ? (
-    <div className="subagent-context-pill" role="status">
-      <IFile width={12} height={12} aria-hidden />
-      <span>定向微调：<code className="mono">{revisionPath}</code></span>
-      <button type="button" className="icon-btn" title="取消文件绑定（仅发送普通消息）" aria-label="取消文件绑定"
-        onClick={() => setDetachedPath(revisionPath)}>
-        <IX width={11} height={11} />
-      </button>
-    </div>
-  ) : undefined;
+  const composerTop = (
+    <>
+      {task && !task.chatActive && !running && task.status !== "queued" && canResume && (
+        <div className="subagent-paused-bar" role="status">
+          <span>该子 Agent 对话已暂停</span>
+          {canRetryInThread && (
+            <button type="button" className="subagent-inline-btn" disabled={sending} onClick={() => void recoverTask()}>
+              {task.status === "interrupted" ? "恢复任务" : "重试任务"}
+            </button>
+          )}
+          <button type="button" className="subagent-inline-btn primary" disabled={sending} onClick={() => void setChatActive(true)}>
+            恢复对话
+          </button>
+        </div>
+      )}
+      {revisionPath && (
+        <div className="subagent-context-pill" role="status">
+          <IFile width={12} height={12} aria-hidden />
+          <span>定向微调：<code className="mono">{revisionPath}</code></span>
+          <button type="button" className="icon-btn" title="取消文件绑定（仅发送普通消息）" aria-label="取消文件绑定"
+            onClick={() => setDetachedPath(revisionPath)}>
+            <IX width={11} height={11} />
+          </button>
+        </div>
+      )}
+    </>
+  );
 
   const detailPane = (
-    <section className="subagent-detail" aria-label={`子 Agent 详情：${selected.name}`}>
-      <header className="subagent-detail-head">
-        <button type="button" className="subagent-crumb-back" onClick={props.onBack} title="返回子 Agent 列表">
-          <IChevron width={13} height={13} aria-hidden />
-          <span>子 Agent</span>
-        </button>
-        <span className="subagent-crumb-sep" aria-hidden>/</span>
-        <span className="subagent-detail-icon"><IconPicker value={subagentIcon(selected.id)} size={15} /></span>
-        <span className="subagent-detail-title ellipsis">{selected.name}</span>
-        {task && <span className="sc-role">{subagentRoleLabels[task.role]}</span>}
-        <span className={cx("sc-status", `tone-${tone}`)}>
+    <section className="subagent-detail" aria-label={`子 Agent 对话：${selected.name}`}>
+      <header className={props.embeddedInTab ? "subagent-detail-subbar" : "subagent-detail-bar"}>
+        {!props.embeddedInTab && (
+          <button type="button" className="icon-btn subagent-crumb-back" onClick={props.onBack} title="返回子 Agent 列表" aria-label="返回子 Agent 列表">
+            <IChevron width={14} height={14} aria-hidden />
+          </button>
+        )}
+        {!props.embeddedInTab && (
+          <>
+            <span className="subagent-detail-icon"><IconPicker value={subagentIcon(selected.id)} size={15} /></span>
+            <span className="subagent-detail-title ellipsis">{selected.name}</span>
+          </>
+        )}
+        <span className={cx("sc-status subagent-detail-status", `tone-${tone}`)} title={statusLabel}>
           <i aria-hidden />
-          {statusLabel}
+          {running && task ? `${task.progress.steps}/${task.limits.steps}` : statusLabel}
         </span>
         <div className="spacer" />
-        {task && !running && task.status !== "queued" && canResume && (
-          <div className="subagent-detail-actions">
-            {canRetryInThread && (
-              <button type="button" className="btn ghost sc-act-btn" disabled={sending} onClick={() => void recoverTask()}>
-                {task.status === "interrupted" ? "恢复任务" : "重试任务"}
-              </button>
-            )}
-            <button type="button" className="btn ghost sc-act-btn" disabled={sending}
-              title={task.chatActive ? "暂停后续对话发送" : "恢复后续对话发送"}
-              onClick={() => void setChatActive(!task.chatActive)}>
-              {task.chatActive ? "暂停对话" : "恢复对话"}
-            </button>
-          </div>
+        <button type="button" className={cx("icon-btn subagent-head-btn", showInfo && "on")}
+          title={showInfo ? "返回对话" : "契约与变更详情"} aria-label={showInfo ? "返回对话" : "查看详情"}
+          aria-pressed={showInfo} onClick={toggleInfo}>
+          <IInfo width={15} height={15} />
+        </button>
+        {props.onNew && (
+          <button type="button" className="icon-btn subagent-head-btn" title="新建子 Agent" aria-label="新建子 Agent"
+            onClick={props.onNew}>
+            <IPlus width={15} height={15} />
+          </button>
+        )}
+        {!props.embeddedInTab && (
+          <button type="button" className="icon-btn subagent-head-btn" title="关闭" aria-label="关闭"
+            onClick={props.onClose}>
+            <IX width={15} height={15} />
+          </button>
         )}
       </header>
 
-      <div className="subagent-detail-tabs" role="tablist" aria-label="子 Agent 详情视图">
-        <button type="button" role="tab" aria-selected={detailTab === "chat"}
-          className={detailTab === "chat" ? "on" : ""} onClick={() => switchDetailTab("chat")}>
-          对话流
-        </button>
-        <button type="button" role="tab" aria-selected={detailTab === "contract"}
-          className={detailTab === "contract" ? "on" : ""} onClick={() => switchDetailTab("contract")}>
-          契约与验收
-        </button>
-        <button type="button" role="tab" aria-selected={detailTab === "changes"}
-          className={detailTab === "changes" ? "on" : ""} onClick={() => switchDetailTab("changes")}>
-          产出变更 {changedPaths.length > 0 && <span className="outputs-count">{changedPaths.length}</span>}
-        </button>
-      </div>
-
       <div className="subagent-detail-body">
-        {detailTab === "chat" ? (
+        {!showInfo ? (
           <LiveStoreContext.Provider value={emptyLiveStore}>
             <ChatPane
               title={selected.name}
@@ -283,7 +294,7 @@ export function SubagentConversation(props: {
                 close: props.onClose,
                 ended: !canSend,
                 approval: task?.pendingApproval,
-                composerTop: contextPill,
+                composerTop,
                 placeholder: task && !task.chatActive ? "恢复对话后即可继续发送消息"
                   : running ? "给子 Agent 补充说明…"
                   : loadingFile ? "正在读取所选文件…"
@@ -292,14 +303,14 @@ export function SubagentConversation(props: {
                 notice: verification ? (
                   <p className="panel-empty" role="status">
                     {revisionStatus[verification.status]}{" "}
-                    {verificationPath && <button type="button" className="btn ghost sc-act-btn" onClick={() => openFile(verificationPath)}>打开文件</button>}
+                    {verificationPath && <button type="button" className="btn ghost" onClick={() => openFile(verificationPath)}>打开文件</button>}
                   </p>
                 ) : writeVerifications ? (
                   <div className="panel-empty" role="status">
                     {writeVerifications.map((item) => (
                       <div key={item.path}>
                         <code>{item.path}</code> · {revisionStatus[item.status]}{" "}
-                        <button type="button" className="btn ghost sc-act-btn" onClick={() => openFile(item.path)}>打开文件</button>
+                        <button type="button" className="btn ghost" onClick={() => openFile(item.path)}>打开文件</button>
                       </div>
                     ))}
                   </div>
@@ -348,10 +359,10 @@ export function SubagentConversation(props: {
               userName=""
             />
           </LiveStoreContext.Provider>
-        ) : detailTab === "contract" ? (
+        ) : (
           <div className="subagent-contract-scroll">
             {!task ? (
-              <div className="view-empty">{loadError || "正在读取契约详情…"}</div>
+              <div className="view-empty">{loadError || "正在读取详情…"}</div>
             ) : (
               <div className="subagent-result">
                 <p className="trace-stats-note">
@@ -366,6 +377,26 @@ export function SubagentConversation(props: {
                 ) : null}
                 {task.result?.summary && (
                   <TraceSection title="结果摘要"><TraceMarkdown text={task.result.summary} /></TraceSection>
+                )}
+                {changedPaths.length > 0 && (
+                  <TraceSection title="产出与变更文件">
+                    <div className="subagent-changes-list">
+                      {changedPaths.map((filePath) => {
+                        const verify = task.writeVerifications?.find((item) => item.path === filePath);
+                        const active = linkedView?.type === "file" && linkedView.path === filePath;
+                        return (
+                          <button key={filePath} type="button" className={cx("subagent-change-row", active && "active")}
+                            onClick={() => openFile(filePath)}>
+                            <IFile width={14} height={14} aria-hidden />
+                            <span className="subagent-change-info">
+                              <code className="mono ellipsis">{filePath}</code>
+                              {verify && <small>{revisionStatus[verify.status]}</small>}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </TraceSection>
                 )}
                 {task.result?.acceptance.length ? (
                   <TraceSection title="逐项验收">
@@ -389,36 +420,19 @@ export function SubagentConversation(props: {
                     <ul>{[...task.progress.blockers.map(({ detail }) => detail), ...(task.result?.unresolved ?? [])].map((d) => <li key={d}>{d}</li>)}</ul>
                   </TraceSection>
                 )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="subagent-contract-scroll">
-            {!task ? (
-              <div className="view-empty">{loadError || "正在读取变更记录…"}</div>
-            ) : !changedPaths.length ? (
-              <div className="view-empty">该子 Agent 尚未记录文件写入或修改。</div>
-            ) : (
-              <div className="subagent-changes-list">
-                {verification && (
-                  <div className="subagent-change-note">
-                    <b>定向微调核验：</b>{revisionStatus[verification.status]}
+                {!running && task.status !== "queued" && canResume && (
+                  <div className="subagent-info-actions">
+                    {canRetryInThread && (
+                      <button type="button" className="btn ghost" disabled={sending} onClick={() => void recoverTask()}>
+                        {task.status === "interrupted" ? "恢复任务" : "重试任务"}
+                      </button>
+                    )}
+                    <button type="button" className="btn ghost" disabled={sending}
+                      onClick={() => void setChatActive(!task.chatActive)}>
+                      {task.chatActive ? "暂停后续对话" : "恢复对话"}
+                    </button>
                   </div>
                 )}
-                {changedPaths.map((filePath) => {
-                  const verify = task.writeVerifications?.find((item) => item.path === filePath);
-                  const active = linkedView?.type === "file" && linkedView.path === filePath;
-                  return (
-                    <button key={filePath} type="button" className={cx("subagent-change-row", active && "active")}
-                      onClick={() => openFile(filePath)}>
-                      <IFile width={14} height={14} aria-hidden />
-                      <span className="subagent-change-info">
-                        <code className="mono ellipsis">{filePath}</code>
-                        {verify && <small>{revisionStatus[verify.status]}</small>}
-                      </span>
-                    </button>
-                  );
-                })}
               </div>
             )}
           </div>

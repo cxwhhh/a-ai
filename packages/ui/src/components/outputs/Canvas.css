@@ -9,10 +9,46 @@
 .canvas-file-tree-head { display: flex; justify-content: space-between; align-items: center; padding-inline-start: 8px; font-size: 12px; font-weight: 560; }
 .canvas-file-tree-head .icon-btn { width: 26px; height: 26px; }
 .canvas-source-note { padding: 8px 14px; color: var(--fg-2); font-size: 12px; }
-.canvas-mode-seg button { white-space: nowrap; }
-.canvas-mode-seg .tab-stat { display: inline-flex; gap: 4px; margin-left: 5px; font: 11px var(--mono); font-variant-numeric: tabular-nums; }
-.canvas-mode-seg .tab-stat .add { font-weight: 500; color: var(--ok); }
-.canvas-mode-seg .tab-stat .del { font-weight: 500; color: var(--danger); }
+.viewer-subbar {
+  flex: none; display: flex; align-items: center; gap: 4px;
+  height: 36px; padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--edge); background: var(--surface-2);
+}
+.viewer-subbar .icon-btn { width: 26px; height: 26px; }
+.viewer-breadcrumb {
+  flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--fg-3); overflow: hidden; margin-right: 8px;
+}
+.viewer-crumb-seg {
+  display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
+}
+.viewer-crumb-sep { flex: none; opacity: 0.6; }
+.viewer-crumb-file {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 auto;
+}
+.viewer-crumb-name { color: var(--fg); font-weight: 520; }
+.viewer-back { width: 26px; height: 26px; color: var(--fg-2); margin-left: -4px; }
+.viewer-back svg { transform: rotate(180deg); }
+.seg.text.canvas-mode-seg {
+  flex: none; display: inline-flex; align-items: center; gap: 10px;
+  background: transparent; border: 0; padding: 0; margin-right: 4px; border-radius: 0;
+}
+.seg.text.canvas-mode-seg button {
+  position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none;
+  width: auto; min-width: 0; height: 28px; padding: 0 2px; border-radius: 0;
+  font-size: 12px; color: var(--fg-3); background: transparent; border: 0; box-shadow: none; white-space: nowrap;
+}
+.seg.text.canvas-mode-seg button:hover { color: var(--fg); }
+.seg.text.canvas-mode-seg button.on {
+  color: var(--fg); font-weight: 560; background: transparent; box-shadow: none;
+}
+.seg.text.canvas-mode-seg button.on::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0;
+  height: 1.5px; border-radius: 1px; background: var(--fg);
+}
+.seg.text.canvas-mode-seg .tab-stat { display: inline-flex; gap: 4px; margin-left: 4px; font: 11px var(--mono); font-variant-numeric: tabular-nums; }
+.seg.text.canvas-mode-seg .tab-stat .add { font-weight: 500; color: var(--ok); }
+.seg.text.canvas-mode-seg .tab-stat .del { font-weight: 500; color: var(--danger); }
 .subagent-output-label-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .subagent-split-seg button { min-width: 40px; height: 22px; padding: 0 8px; font-size: 11.5px; }
 

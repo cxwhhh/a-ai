@@ -9,13 +9,14 @@ import { VendorIcon } from "../shared/VendorIcon";
 // SettingsModal.css 必须在所有设置子面板之前导入，确保壳层与公共原语先于子面板局部规则声明。
 import "./SettingsModal.css";
 import { Connections } from "./Connections";
+import { AppearancePane } from "./AppearancePane";
 import { SandboxPane } from "./SandboxPane";
 import { SkillsPane } from "./SkillsPane";
 import { StoragePane } from "./StoragePane";
 import { ProfilePane } from "./ProfilePane";
 import { UsagePane } from "./UsagePane";
 import { CoreLogo } from "../intro/CoreLogo";
-import { ICheck, IX } from "../shared/Icons";
+import { IX } from "../shared/Icons";
 import { DesktopUpdateButton } from "../shared/DesktopUpdateButton";
 import {
   InlineConfirm,
@@ -53,7 +54,8 @@ function readNavStyle(): NavIconStyle {
 /** 左侧 10 项扁平直排（不设分类标题与角标；图标与预览原型保持同一套双色微透线稿，支持“微透琉璃 / 静默唤醒”切换）。 */
 const NAV_TABS: NavTabMeta[] = [
   { id: "profile", label: "个人", title: "个人", hint: "管理个人资料与本地账号", accent: "#d97757", icon: <SettingsTabIcon tab="profile" /> },
-  { id: "general", label: "通用", title: "通用", hint: "管理外观主题、对话排版与输入方式", accent: "#64748b", icon: <SettingsTabIcon tab="general" /> },
+  { id: "general", label: "通用", title: "通用", hint: "通用设置项预留", accent: "#64748b", icon: <SettingsTabIcon tab="general" /> },
+  { id: "appearance", label: "样式", title: "Appearance", hint: "配置外观主题、字体排版与浅/深色主题自定义配色", accent: "#6366f1", icon: <SettingsTabIcon tab="appearance" /> },
   { id: "model", label: "模型", title: "模型", hint: "选择默认模型并管理服务连接", accent: "#6e56cf", icon: <SettingsTabIcon tab="model" /> },
   { id: "memory", label: "记忆", title: "记忆", hint: "编辑系统提示词并管理长期记忆", accent: "#c026d3", icon: <SettingsTabIcon tab="memory" /> },
   { id: "skills", label: "技能", title: "技能", hint: "管理自动学习和已保存的技能", accent: "#d97757", icon: <SettingsTabIcon tab="skills" /> },
@@ -292,122 +294,20 @@ export function SettingsModal(props: {
               )}
 
               {props.tab === "general" && (
-                <>
-                  <Section title="外观 · 主题">
-                    <div className="set-block theme-cards">
-                      {([["light", "浅色"], ["dark", "深色"], ["system", "跟随系统"]] as const).map(([v, label]) => (
-                        <button type="button" key={v} className={`theme-card ${s.theme === v ? "on" : ""}`} aria-pressed={s.theme === v} onClick={() => update({ theme: v })}>
-                          <span className={`theme-mock ${v}`} aria-hidden>
-                            {(v === "system" ? ["light", "dark"] : [v]).map((tone) => (
-                              <span key={tone} className={`theme-pane ${tone}`}>
-                                <span className="theme-dots"><i /><i /><i /></span>
-                                <span className="theme-bars"><b /><b /></span>
-                              </span>
-                            ))}
-                            {s.theme === v && <span className="theme-check"><ICheck width={11} height={11} /></span>}
-                          </span>
-                          <span className="theme-label">{label}</span>
-                        </button>
-                      ))}
-                    </div>
-                    <Row
-                      label="侧栏图标风格"
-                      hint={
-                        navStyle === "glass"
-                          ? "微透琉璃：半透明语义色琉璃块 + 悬停柔光"
-                          : navStyle === "tinted"
-                            ? "微彩线稿：无框低饱和双色线稿，选中提亮"
-                            : "静默唤醒：平时保持极净中性线稿，悬停或选中唤醒语义色"
-                      }
-                    >
-                      <Seg
-                        ariaLabel="侧栏图标风格"
-                        value={navStyle}
-                        options={[
-                          ["glass", "微透琉璃"],
-                          ["quiet", "静默唤醒"],
-                          ["tinted", "微彩线稿"],
-                        ]}
-                        onChange={(v) => changeNavStyle(v as NavIconStyle)}
-                      />
-                    </Row>
-                  </Section>
+                <div className="set-empty-pane" role="status">
+                  通用设置项暂为空，外观与排版已移至「样式（Appearance）」
+                </div>
+              )}
 
-                  <Section title="外观 · 对话排版">
-                    <Row label="对话宽度" hint="调整对话内容占工作区的比例">
-                      <Seg
-                        ariaLabel="对话宽度"
-                        value={s.chatWidth}
-                        options={[
-                          ["narrow", "窄"],
-                          ["normal", "标准"],
-                          ["wide", "宽"],
-                        ]}
-                        onChange={(v) => update({ chatWidth: v as Settings["chatWidth"] })}
-                      />
-                    </Row>
-                    <Row label="字体大小" hint="对话内容和输入框的字号" footer={
-                      <div className="set-preview">
-                        <div className="set-preview-thread" data-width={s.chatWidth} data-fs={s.fontSize}>
-                          <div className="bubble">帮我把这段读取文件改成异步的</div>
-                          <p className="set-preview-reply">好的，已将读取逻辑改为 <code className="mono">await fs.readFile</code>，并保留错误处理路径。</p>
-                        </div>
-                      </div>
-                    }>
-                      <Seg
-                        ariaLabel="字体大小"
-                        value={s.fontSize}
-                        options={[["small", "小"], ["normal", "标准"], ["large", "大"]]}
-                        onChange={(v) => update({ fontSize: v as Settings["fontSize"] })}
-                      />
-                    </Row>
-                  </Section>
-
-                  <Section title="外观 · 侧栏与代码">
-                    <Row label="左栏字号" hint="左边栏里的文字：新建、搜索、项目、分组、对话名等（logo 不变）">
-                      <Seg
-                        ariaLabel="左栏字号"
-                        value={s.sideFontSize}
-                        options={[
-                          ["small", "小"],
-                          ["normal", "标准"],
-                          ["large", "大"],
-                          ["xlarge", "特大"],
-                        ]}
-                        onChange={(v) => update({ sideFontSize: v as Settings["sideFontSize"] })}
-                      />
-                    </Row>
-                    <Row label="代码字体" hint="应用于代码块、思维链和行内代码" footer={
-                      <pre className="set-code-preview">
-                        <span className="tok-kw">def</span> <span className="tok-fn">fib</span>(n: <span className="tok-ty">int</span>) -&gt; <span className="tok-ty">int</span>:  <span className="tok-cm"># 0O 1lI {"{}"}[] != =&gt;</span>
-                        {"\n    "}
-                        <span className="tok-kw">return</span> n <span className="tok-kw">if</span> n &lt; <span className="tok-num">2</span> <span className="tok-kw">else</span> fib(n - <span className="tok-num">1</span>) + fib(n - <span className="tok-num">2</span>)
-                      </pre>
-                    }>
-                      <SettingsChoice name="代码字体" value={s.codeFont} text={CODE_FONT_OPTIONS.find(([v]) => v === s.codeFont)?.[1] ?? CODE_FONT_OPTIONS[0][1]}
-                        portalContainer={modalLayer} groups={[{ options: CODE_FONT_OPTIONS.map(([value, label]) => ({ value, label })) }]}
-                        renderOption={(option) => <span className="set-code-option" data-code-font={option.value}>{option.label}</span>}
-                        onChange={(codeFont) => update({ codeFont: codeFont as Settings["codeFont"] })} />
-                    </Row>
-                  </Section>
-
-                  <Section title="使用习惯">
-                    <Row label="发送方式" hint={s.sendKey === "enter" ? "Enter 发送，Shift+Enter 换行" : `${modKey}Enter 发送，Enter 换行`}>
-                      <Seg
-                        ariaLabel="发送方式"
-                        value={s.sendKey}
-                        options={[
-                          ["enter", "Enter"],
-                          ["mod-enter", `${modKey}Enter`],
-                        ]}
-                        onChange={(v) => update({ sendKey: v as Settings["sendKey"] })}
-                      />
-                    </Row>
-                    <Row label="自动打开产出" hint="生成网页、文档、代码后自动在右侧打开">
-                      <SettingsSwitch ariaLabel="自动打开产出" checked={s.autoOpen} onChange={(v) => update({ autoOpen: v })} />
-                    </Row>
-                  </Section>
-                </>
+              {props.tab === "appearance" && (
+                <AppearancePane
+                  settings={s}
+                  modKey={modKey}
+                  navStyle={navStyle}
+                  portalContainer={modalLayer}
+                  onChangeNavStyle={changeNavStyle}
+                  update={update}
+                />
               )}
 
               {props.tab === "model" && (
@@ -711,7 +611,7 @@ function VendorVisibilityGrid({ settings, update }: {
         return (
           <div key={vendor.id} className={`vendor-vis-row${shown ? "" : " off"}`}>
             <span className="vendor-vis-icon" aria-hidden>
-              <VendorIcon vendor={vendor.id} size={17} />
+              <VendorIcon vendor={vendor.id} size={18} />
             </span>
             <div className="vendor-vis-meta">
               <strong>{vendor.label}</strong>
@@ -728,17 +628,6 @@ function VendorVisibilityGrid({ settings, update }: {
     </div>
   );
 }
-
-const CODE_FONT_OPTIONS: [Settings["codeFont"], string][] = [
-  ["jetbrains", "JetBrains Mono（默认）"],
-  ["fira", "Fira Code"],
-  ["plex", "IBM Plex Mono"],
-  ["source", "Source Code Pro"],
-  ["geist", "Geist Mono"],
-  ["roboto", "Roboto Mono"],
-  ["cascadia", "Cascadia Mono（Windows 11 自带）"],
-  ["consolas", "Consolas（Windows 自带）"],
-];
 
 function ShortcutCard({ title, shortcuts }: { title: string; shortcuts: [string, string][] }) {
   return <Section title={title}>

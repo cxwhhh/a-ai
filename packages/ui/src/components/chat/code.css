@@ -15,8 +15,8 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --hl-kw: #ff7b72; --hl-str: #a5d6ff; --hl-com: #8b949e; --hl-num: #79c0ff; --hl-fn: #d2a8ff; --hl-var: #ffa657; --hl-tag: #7ee787;
-    --hl-add-bg: rgba(46, 160, 67, 0.15); --hl-add-fg: #3fb950; --hl-add-ln: rgba(46, 160, 67, 0.22);
-    --hl-del-bg: rgba(248, 81, 73, 0.15); --hl-del-fg: #f85149; --hl-del-ln: rgba(248, 81, 73, 0.22);
+    --hl-add-bg: rgba(34, 134, 58, 0.24); --hl-add-fg: #3fb950; --hl-add-ln: rgba(34, 134, 58, 0.30);
+    --hl-del-bg: rgba(218, 54, 51, 0.24); --hl-del-fg: #f85149; --hl-del-ln: rgba(218, 54, 51, 0.30);
     --file-chip-bg: rgba(56, 139, 253, 0.18); --file-chip-fg: #79c0ff;
   }
 }
@@ -57,9 +57,41 @@
 .diff .dl.del .ln { background: var(--hl-del-ln); }
 .diff .dl.del .sign { color: var(--hl-del-fg); font-weight: 600; }
 
-/* 右侧看板里的改动：不再套一个圆角灰底的框，直接白底铺满，和“内容”视图一样 */
-.file-diff { padding: 8px 0 24px; }
+/* 右侧看板里的改动：全宽无边框着色行 + 单列清晰行号槽，贴近图一/图二风格 */
+.file-diff { padding: 0 0 18px; }
 .file-diff .diff { border: 0; border-radius: 0; background: transparent; padding: 0; }
+.file-diff .diff .ln { width: 44px; padding: 0 12px 0 8px; }
+.file-diff .diff .sign { display: none; }
+.file-diff .diff .lc { padding-left: 8px; padding-right: 16px; }
+.diff-fold-group { display: contents; }
+.diff .dl.fold-bar {
+  display: flex; align-items: center; justify-content: center;
+  min-width: 100%; padding: 6px 12px; margin: 4px 0;
+  border-top: 1px solid color-mix(in srgb, var(--edge) 80%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--edge) 80%, transparent);
+  background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+  user-select: none;
+}
+.fold-controls { display: inline-flex; align-items: center; gap: 6px; }
+.fold-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 24px; padding: 0 12px; border-radius: 6px;
+  font: 11.5px var(--mono); color: var(--fg-2);
+  background: color-mix(in srgb, var(--fg) 6%, var(--surface));
+  border: 1px solid var(--edge);
+  transition: background 0.12s, color 0.12s;
+}
+.fold-pill:hover { background: var(--hover); color: var(--fg); }
+.fold-step-col { display: flex; flex-direction: column; gap: 2px; }
+.fold-step-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 16px; min-width: 30px; padding: 0 6px; border-radius: 4px;
+  font: 10px/1 var(--mono); color: var(--fg-3);
+  background: color-mix(in srgb, var(--fg) 5%, var(--surface));
+  border: 1px solid var(--edge);
+  transition: background 0.12s, color 0.12s;
+}
+.fold-step-btn:hover { background: var(--hover); color: var(--fg); }
 .diff-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 12px; color: var(--fg-2); }
 .diff-stat { display: inline-flex; gap: 8px; font: 500 11.5px var(--mono); }
 .diff-stat .add, .tab-stat .add { color: var(--hl-add-fg); }

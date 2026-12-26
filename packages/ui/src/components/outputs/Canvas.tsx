@@ -4,13 +4,13 @@ import type { ReactNode } from "react";
 import type { Artifact, StoredMessage } from "../../../../protocol/src/lib/shared";
 import { fileChanges, originalOf } from "../../lib/diff";
 import { artifactExt, extOf, iconForExt, type View } from "../../../../protocol/src/lib/outputs";
-import { KindIcon } from "../shared/KindIcon";
+import { FileExtBadge, KindIcon } from "../shared/KindIcon";
 import { Markdown } from "../chat/Markdown";
 import { WorkspaceAppCanvas } from "./WorkspaceAppCanvas";
 import { CodeLines, FileBody, fmtSize, useFile } from "./FileDrawer";
 import { SvgFrame } from "../shared/SvgFrame";
 import { FileDiff, diffStat } from "../chat/Code";
-import { ICheck, IClock, ICopy, IDownload, IFolder, IRetry, IX } from "../shared/Icons";
+import { ICheck, IChevron, IClock, ICopy, IDownload, IFolder, IRetry, IX } from "../shared/Icons";
 import { api, filesUrl } from "../../lib/client";
 import { FileTree } from "./FileTree";
 import { resolveCanvasModes, type CanvasMode } from "../workspace/workbench-fsm";
@@ -34,6 +34,8 @@ export function Canvas(props: {
   initialTreeOpen?: boolean;
   onTreeOpenChange?(open: boolean): void;
   onLocateTurn?(): void;
+  onBack?(): void;
+  embeddedInTab?: boolean;
   onRevisionAvailability?(available: boolean | null): void;
   outputSwitch?: ReactNode;
   onOpenFile(path: string): void;
@@ -73,26 +75,42 @@ export function Canvas(props: {
   const isBinaryFile = Boolean(file?.type === "file" && file.binary && !artifact);
   const isImageFile = Boolean(file?.type === "file" && /^(png|jpe?g|gif|webp|bmp|avif|pdf)$/.test(file.ext) && !artifact);
 
-  // 整体改动：对话开始前 → 现在（现在的内容来自刚读到的文件）
+  // 整体改动：对话开始前 → 现在（现在的内容来自刚读到的文件）；对于 create_artifact 新建文件支持空基线回退
+  const createdArtifact = view.type === "file" && changes.length === 0
+    ? props.artifacts.find((item) => item.file === view.path && item.fileCreated && !item.workspaceApp)
+    : undefined;
   const comparableFile = changes.length > 0 && file?.type === "file" && !file.binary && !file.truncated ? file : null;
   const original = useMemo(() => comparableFile ? originalOf(comparableFile.content, changes) : "", [changes, comparableFile]);
-  const total = useMemo(() => comparableFile ? diffStat(original, comparableFile.content) : null, [comparableFile, original]);
+  const createdAfter = createdArtifact
+    ? (file?.type === "file" && !file.binary && !file.truncated ? file.content : createdArtifact.content)
+    : null;
+  const total = useMemo(
+    () => comparableFile
+      ? diffStat(original, comparableFile.content)
+      : createdAfter !== null
+        ? diffStat("", createdAfter)
+        : null,
+    [comparableFile, original, createdAfter],
+  );
   const artifactHasVersion = Boolean(artifact && !artifact.workspaceApp && (content !== artifact.content || artifact.sourceToolCallId));
   const hasDiff = Boolean(total || artifactHasVersion);
   const canPreview = !isDir && (isPreviewable(ext) || isImageFile || isBinaryFile);
   const hasSource = !isDir && !isBinaryFile && !isImageFile;
   const split = Boolean(props.splitSource && isPreviewable(ext) && (file?.type === "file" && !file.binary || !!artifact && !loadingMarkdown));
 
+  // view.source 不再在首帧依赖异步 hasDiff，先请求 diff，待文件加载完成后无 diff 再自动回退到 source
   const [requestedMode, setRequestedMode] = useState<CanvasMode | undefined>(() => (
-    view.source ? (hasDiff ? "diff" : "source") : props.initialMode
+    view.source ? "diff" : props.initialMode
   ));
 
   useEffect(() => {
-    if (view.source) setRequestedMode(hasDiff ? "diff" : "source");
+    if (view.source) setRequestedMode("diff");
     else setRequestedMode(props.initialMode);
   }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const defaultPreferred: CanvasMode | undefined = !canPreview && changes.some((c) => !c.isNew) ? "diff" : undefined;
+  const defaultPreferred: CanvasMode | undefined = view.source
+    ? "source"
+    : (!canPreview && changes.some((c) => !c.isNew) ? "diff" : undefined);
   const { modes, active: mode } = resolveCanvasModes({
     canPreview,
     hasSource,
@@ -165,7 +183,7 @@ export function Canvas(props: {
     : undefined;
 
   if (artifact?.workspaceApp) {
-    return <WorkspaceAppCanvas {...artifact.workspaceApp} title={artifact.title} outputSwitch={props.outputSwitch} onClose={props.onClose} />;
+    return <WorkspaceAppCanvas {...artifact.workspaceApp} title={artifact.title} outputSwitch={props.outputSwitch} embeddedInTab={props.embeddedInTab} onBack={props.onBack} onClose={props.onClose} />;
   }
 
   const sourceContent = file?.type === "file" && !file.binary && !file.truncated ? file.content : artifact?.content ?? "";
@@ -175,25 +193,53 @@ export function Canvas(props: {
       : <ArtifactDiffView sessionId={props.sessionId} artifact={artifact} content={sourceContent} lang={artifact.language || ext} />
     : comparableFile
       ? <FileDiff before={original} after={comparableFile.content} lang={filePath} />
-      : <div className="view-empty">当前文件暂无可对比的改动记录。</div>;
+      : createdAfter !== null
+        ? <FileDiff before="" after={createdAfter} lang={filePath} />
+        : <div className="view-empty">当前文件暂无可对比的改动记录。</div>;
+
+  const breadcrumbPath = view.type === "file" ? view.path : artifact?.file ?? "";
+  const crumbParts = breadcrumbPath && breadcrumbPath !== "." ? breadcrumbPath.split("/").filter(Boolean) : [];
+  const crumbName = crumbParts.length ? crumbParts[crumbParts.length - 1] : title;
+  const crumbDirs = crumbParts.length > 1 ? crumbParts.slice(0, -1) : [];
 
   return (
     <section className="viewer">
-      <div className="viewer-head">
-        <KindIcon kind={isDir ? "folder" : iconForExt(ext)} tile className="viewer-icon" />
-        <div className="viewer-title">
-          <div className={`ellipsis ${view.type === "file" ? "mono" : ""}`}>{title}</div>
-          {artifact?.file && file?.type === "file" && <div className="viewer-sub ellipsis" title={artifact.file}>已保存到 {artifact.file}</div>}
-          {artifact && (!artifact.file || (fileRes && !file)) && <div className="viewer-sub">会话快照 · 可下载</div>}
-          {file?.type === "file" && (
-            <div className="viewer-sub">
-              {fmtSize(file.size)} · {new Date(file.mtime).toLocaleString()}
-              {file.truncated && " · 已截断"}
-            </div>
+      <div className={props.embeddedInTab ? "viewer-subbar" : "viewer-head"}>
+        {props.embeddedInTab && (
+          <div className="viewer-breadcrumb" title={breadcrumbPath || title}>
+            {crumbDirs.map((seg, idx) => (
+              <span key={`${idx}:${seg}`} className="viewer-crumb-seg">
+                <span className="ellipsis">{seg}</span>
+                <span className="viewer-crumb-sep" aria-hidden>›</span>
+              </span>
+            ))}
+            <span className="viewer-crumb-file">
+              {breadcrumbPath && breadcrumbPath !== "." && <FileExtBadge path={breadcrumbPath} />}
+              <span className="viewer-crumb-name ellipsis">{crumbName}</span>
+            </span>
+          </div>
+        )}
+        {!props.embeddedInTab && <>
+          {props.onBack && (
+            <button type="button" className="icon-btn viewer-back" onClick={props.onBack} title="返回列表" aria-label="返回列表">
+              <IChevron width={14} height={14} aria-hidden />
+            </button>
           )}
-        </div>
-        {ext && !isDir && <span className="tag">{ext.toUpperCase()}</span>}
-        <div className="spacer" />
+          <KindIcon kind={isDir ? "folder" : iconForExt(ext)} tile className="viewer-icon" />
+          <div className="viewer-title">
+            <div className={`ellipsis ${view.type === "file" ? "mono" : ""}`}>{title}</div>
+            {artifact?.file && file?.type === "file" && <div className="viewer-sub ellipsis" title={artifact.file}>已保存到 {artifact.file}</div>}
+            {artifact && (!artifact.file || (fileRes && !file)) && <div className="viewer-sub">会话快照 · 可下载</div>}
+            {file?.type === "file" && (
+              <div className="viewer-sub">
+                {fmtSize(file.size)} · {new Date(file.mtime).toLocaleString()}
+                {file.truncated && " · 已截断"}
+              </div>
+            )}
+          </div>
+          {ext && !isDir && <span className="tag">{ext.toUpperCase()}</span>}
+          <div className="spacer" />
+        </>}
         {!split && modes.length > 1 && (
           <div className="seg text canvas-mode-seg" role="tablist" aria-label="查看模式">
             {modes.includes("preview") && (
@@ -218,6 +264,11 @@ export function Canvas(props: {
               </button>
             )}
           </div>
+        )}
+        {props.embeddedInTab && sourcePath && (
+          <button type="button" className="icon-btn" onClick={reload} title="刷新文件" aria-label="刷新文件">
+            <IRetry width={14} height={14} />
+          </button>
         )}
         {props.onLocateTurn && (
           <button type="button" className="icon-btn" onClick={props.onLocateTurn} title="定位到生成轮次" aria-label="定位到生成轮次">
@@ -248,10 +299,12 @@ export function Canvas(props: {
             <IFolder />
           </button>
         )}
-        {props.outputSwitch}
-        <button type="button" className="icon-btn" onClick={props.onClose} title="关闭 Esc">
-          <IX />
-        </button>
+        {!props.embeddedInTab && props.outputSwitch}
+        {!props.embeddedInTab && (
+          <button type="button" className="icon-btn" onClick={props.onClose} title="关闭 Esc">
+            <IX />
+          </button>
+        )}
       </div>
 
       <div className="canvas-content">

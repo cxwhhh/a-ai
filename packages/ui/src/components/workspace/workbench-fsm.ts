@@ -7,7 +7,20 @@ export type SubagentDetailTab = "chat" | "contract" | "changes";
 
 export type WorkbenchSubagentRef = { id: string; name: string };
 
+/**
+ * 浏览器隐喻下的同构标签页判别联合：
+ * - 单例模块：changes / files / sources / outputs / agents / terminal（默认）
+ * - 多实例页签：newtab / browser / file / artifact / app / subagent
+ */
 export type WorkbenchTab =
+  | { id: string; kind: "newtab"; title: string }
+  | { id: string; kind: "changes"; title: string; selectedPath?: string }
+  | { id: string; kind: "files"; title: string }
+  | { id: string; kind: "sources"; title: string }
+  | { id: string; kind: "outputs"; title: string }
+  | { id: string; kind: "terminal"; title: string; terminalId?: string }
+  | { id: string; kind: "browser"; title: string; url: string }
+  | { id: string; kind: "agents"; title: string }
   | { id: string; kind: "artifact"; artifactId: string; title: string; source?: boolean; turnId?: string }
   | { id: string; kind: "file"; path: string; title: string; source?: boolean; turnId?: string }
   | { id: string; kind: "app"; app: WorkspaceAppSummary; title: string }
@@ -26,6 +39,7 @@ export interface NavEntry {
 
 export interface RightWorkbenchState {
   open: boolean;
+  maximized: boolean;
   activeSection: WorkbenchSection;
   tabs: WorkbenchTab[];
   activeTabId: string | null;
@@ -37,6 +51,7 @@ export interface RightWorkbenchState {
 /** 仅持久化恢复工作区所需的结构字段，临时导航栈与搜索弹窗不入 localStorage。 */
 export interface PersistedWorkbench {
   open: boolean;
+  maximized?: boolean;
   activeSection: WorkbenchSection;
   tabs: WorkbenchTab[];
   activeTabId: string | null;
@@ -44,6 +59,7 @@ export interface PersistedWorkbench {
 
 const MAX_TABS = 12;
 const MAX_NAV = 20;
+let seqCounter = 0;
 
 export const tabIdForView = (view: View): string =>
   view.type === "artifact" ? `artifact:${view.id}` : `file:${view.path}`;
@@ -51,6 +67,36 @@ export const tabIdForView = (view: View): string =>
 export const tabIdForApp = (appId: string): string => `app:${appId}`;
 
 export const tabIdForSubagent = (taskId: string): string => `subagent:${taskId}`;
+
+export const createNewTab = (id = `newtab:${Date.now()}:${++seqCounter}`): WorkbenchTab => ({
+  id,
+  kind: "newtab",
+  title: "新标签页",
+});
+
+export function createBrowserTab(url: string, id = `browser:${Date.now()}:${++seqCounter}`): WorkbenchTab {
+  let title = "浏览器";
+  try {
+    if (url.trim()) {
+      const parsed = new URL(url);
+      title = parsed.host || url;
+    }
+  } catch {
+    if (url.trim()) title = url.slice(0, 32);
+  }
+  return { id, kind: "browser", url, title };
+}
+
+export function singletonTab(kind: "changes" | "files" | "sources" | "outputs" | "terminal" | "agents"): WorkbenchTab {
+  switch (kind) {
+    case "changes": return { id: "changes", kind: "changes", title: "变更" };
+    case "files": return { id: "files", kind: "files", title: "文件" };
+    case "sources": return { id: "sources", kind: "sources", title: "引用源" };
+    case "outputs": return { id: "outputs", kind: "outputs", title: "产出物" };
+    case "terminal": return { id: "terminal", kind: "terminal", title: "终端" };
+    case "agents": return { id: "agents", kind: "agents", title: "子 Agent" };
+  }
+}
 
 export function tabFromView(view: View, title: string, turnId?: string): WorkbenchTab {
   if (view.type === "artifact") {
@@ -62,6 +108,7 @@ export function tabFromView(view: View, title: string, turnId?: string): Workben
 export function initialWorkbenchState(): RightWorkbenchState {
   return {
     open: false,
+    maximized: false,
     activeSection: "outputs",
     tabs: [],
     activeTabId: null,
@@ -74,11 +121,15 @@ export function initialWorkbenchState(): RightWorkbenchState {
 export type WorkbenchAction =
   | { type: "TOGGLE_SECTION"; section: WorkbenchSection }
   | { type: "OPEN_SECTION"; section: WorkbenchSection }
-  | { type: "OPEN_TAB"; tab: WorkbenchTab; pushNav?: boolean }
+  | { type: "OPEN_BROWSER_PANE" }
+  | { type: "OPEN_NEW_TAB"; tabId?: string }
+  | { type: "OPEN_TAB"; tab: WorkbenchTab; pushNav?: boolean; replaceNewTab?: boolean }
+  | { type: "UPDATE_TAB"; tabId: string; patch: Partial<WorkbenchTab> }
   | { type: "SELECT_TAB"; tabId: string }
   | { type: "CLOSE_TAB"; tabId: string }
   | { type: "SET_LINKED_VIEW"; tabId: string; view: View | null }
   | { type: "UPDATE_TAB_CACHE"; tabId: string; patch: Partial<TabViewCache> }
+  | { type: "TOGGLE_MAXIMIZE" }
   | { type: "GO_BACK" }
   | { type: "CLOSE_WORKBENCH" }
   | { type: "SET_QUICK_OPEN"; open: boolean }
@@ -86,7 +137,7 @@ export type WorkbenchAction =
   | { type: "RESET_SESSION" };
 
 function sectionForTab(tab: WorkbenchTab): WorkbenchSection {
-  return tab.kind === "subagent" ? "agents" : "outputs";
+  return tab.kind === "subagent" || tab.kind === "agents" ? "agents" : "outputs";
 }
 
 function pushNavEntry(stack: NavEntry[], entry: NavEntry): NavEntry[] {
@@ -97,19 +148,37 @@ function pushNavEntry(stack: NavEntry[], entry: NavEntry): NavEntry[] {
 }
 
 /** 限制常驻页签数量：超出上限时优先淘汰最早的非当前页签，保留当前编辑上下文。 */
-function upsertTab(tabs: WorkbenchTab[], tab: WorkbenchTab, tabCache: Record<string, TabViewCache>) {
-  const index = tabs.findIndex((item) => item.id === tab.id);
-  if (index >= 0) {
-    const prev = tabs[index];
+function upsertTab(tabs: WorkbenchTab[], tab: WorkbenchTab, tabCache: Record<string, TabViewCache>, replaceId?: string) {
+  const existingIndex = tabs.findIndex((item) => item.id === tab.id);
+  if (existingIndex >= 0) {
+    const prev = tabs[existingIndex];
     const merged: WorkbenchTab = prev.kind === "subagent" && tab.kind === "subagent"
       ? { ...prev, ...tab, linkedView: tab.linkedView !== undefined ? tab.linkedView : prev.linkedView }
       : { ...prev, ...tab } as WorkbenchTab;
-    const nextTabs = tabs.slice();
-    nextTabs[index] = merged;
-    return { tabs: nextTabs, tabCache };
+    let nextTabs = tabs.slice();
+    nextTabs[existingIndex] = merged;
+    let nextCache = tabCache;
+    // 从空白新标签页跳转到已存在页签时，顺带清除那个空白新标签页，避免垃圾页堆积。
+    if (replaceId && replaceId !== tab.id) {
+      nextTabs = nextTabs.filter((item) => item.id !== replaceId);
+      nextCache = { ...tabCache };
+      delete nextCache[replaceId];
+    }
+    return { tabs: nextTabs, tabCache: nextCache };
   }
-  const nextTabs = [...tabs, tab];
+
+  let nextTabs = tabs.slice();
   const nextCache = { ...tabCache };
+  if (replaceId) {
+    const replaceIdx = nextTabs.findIndex((item) => item.id === replaceId);
+    if (replaceIdx >= 0) {
+      nextTabs[replaceIdx] = tab;
+      delete nextCache[replaceId];
+      return { tabs: nextTabs, tabCache: nextCache };
+    }
+  }
+
+  nextTabs.push(tab);
   while (nextTabs.length > MAX_TABS) {
     const dropIndex = nextTabs.findIndex((item) => item.id !== tab.id);
     if (dropIndex < 0) break;
@@ -119,12 +188,30 @@ function upsertTab(tabs: WorkbenchTab[], tab: WorkbenchTab, tabCache: Record<str
   return { tabs: nextTabs, tabCache: nextCache };
 }
 
-/** 右侧工作台显式有限状态机：统一收口导航栈、页签驻留与非模态联动分屏，替代分散布尔标志抢占。 */
+/** 浏览器式右侧工作台 FSM：统一管理多页签实例、In-place New Tab 替换、最大化、导航栈与联动分屏。 */
 export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAction): RightWorkbenchState {
   switch (action.type) {
+    case "OPEN_BROWSER_PANE": {
+      if (state.tabs.length > 0) {
+        const activeTabId = state.activeTabId && state.tabs.some((t) => t.id === state.activeTabId)
+          ? state.activeTabId
+          : state.tabs[state.tabs.length - 1].id;
+        return { ...state, open: true, activeTabId, quickOpen: false };
+      }
+      const tab = createNewTab();
+      return { ...state, open: true, tabs: [tab], activeTabId: tab.id, activeSection: "outputs", quickOpen: false };
+    }
+    case "OPEN_NEW_TAB": {
+      const tab = createNewTab(action.tabId);
+      const { tabs, tabCache } = upsertTab(state.tabs, tab, state.tabCache);
+      const navStack = state.open && state.activeTabId !== null
+        ? pushNavEntry(state.navStack, { section: state.activeSection, activeTabId: state.activeTabId })
+        : state.navStack;
+      return { ...state, open: true, tabs, activeTabId: tab.id, navStack, quickOpen: false, tabCache };
+    }
     case "TOGGLE_SECTION": {
       if (state.open && state.activeSection === action.section && state.activeTabId === null) {
-        return { ...state, open: false, quickOpen: false };
+        return { ...state, open: false, maximized: false, quickOpen: false };
       }
       const navStack = state.open && state.activeTabId !== null
         ? pushNavEntry(state.navStack, { section: state.activeSection, activeTabId: state.activeTabId })
@@ -138,8 +225,12 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
       return { ...state, open: true, activeSection: action.section, activeTabId: null, navStack, quickOpen: false };
     }
     case "OPEN_TAB": {
-      const { tabs, tabCache } = upsertTab(state.tabs, action.tab, state.tabCache);
-      const shouldPush = action.pushNav !== false && state.open && state.activeTabId !== action.tab.id;
+      const currentTab = state.tabs.find((item) => item.id === state.activeTabId);
+      const replaceId = action.replaceNewTab !== false && currentTab?.kind === "newtab" && action.tab.kind !== "newtab"
+        ? currentTab.id
+        : undefined;
+      const { tabs, tabCache } = upsertTab(state.tabs, action.tab, state.tabCache, replaceId);
+      const shouldPush = action.pushNav !== false && !replaceId && state.open && state.activeTabId !== action.tab.id;
       const navStack = shouldPush
         ? pushNavEntry(state.navStack, { section: state.activeSection, activeTabId: state.activeTabId })
         : state.navStack;
@@ -149,10 +240,17 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         activeSection: sectionForTab(action.tab),
         tabs,
         activeTabId: action.tab.id,
-        navStack,
+        navStack: replaceId ? state.navStack.filter((e) => e.activeTabId !== replaceId) : navStack,
         quickOpen: false,
         tabCache,
       };
+    }
+    case "UPDATE_TAB": {
+      const index = state.tabs.findIndex((item) => item.id === action.tabId);
+      if (index < 0) return state;
+      const tabs = state.tabs.slice();
+      tabs[index] = { ...tabs[index], ...action.patch } as WorkbenchTab;
+      return { ...state, tabs };
     }
     case "SELECT_TAB": {
       const target = state.tabs.find((item) => item.id === action.tabId);
@@ -179,6 +277,9 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
       if (state.activeTabId !== action.tabId) {
         return { ...state, tabs, tabCache, navStack };
       }
+      if (tabs.length === 0) {
+        return { ...state, open: false, maximized: false, tabs: [], tabCache, navStack: [], activeTabId: null };
+      }
       const neighbor = tabs[index] ?? tabs[index - 1] ?? null;
       return {
         ...state,
@@ -202,6 +303,8 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
       const prev = state.tabCache[action.tabId] ?? {};
       return { ...state, tabCache: { ...state.tabCache, [action.tabId]: { ...prev, ...action.patch } } };
     }
+    case "TOGGLE_MAXIMIZE":
+      return { ...state, maximized: !state.maximized };
     case "GO_BACK": {
       const active = state.tabs.find((item) => item.id === state.activeTabId);
       if (active?.kind === "subagent" && active.linkedView) {
@@ -220,10 +323,10 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
       if (state.activeTabId !== null) {
         return { ...state, activeTabId: null, navStack: [], quickOpen: false };
       }
-      return { ...state, open: false, navStack: [], quickOpen: false };
+      return { ...state, open: false, maximized: false, navStack: [], quickOpen: false };
     }
     case "CLOSE_WORKBENCH":
-      return { ...state, open: false, quickOpen: false };
+      return { ...state, open: false, maximized: false, quickOpen: false };
     case "SET_QUICK_OPEN":
       return { ...state, quickOpen: action.open };
     case "RESTORE_SESSION": {
@@ -235,9 +338,10 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         const validTabIds = new Set(tabs.map((tab) => tab.id));
         const activeTabId = action.persisted.activeTabId && validTabIds.has(action.persisted.activeTabId)
           ? action.persisted.activeTabId
-          : null;
+          : (tabs.length ? tabs[tabs.length - 1].id : null);
         return {
-          open: Boolean(action.persisted.open),
+          open: Boolean(action.persisted.open && (tabs.length > 0 || activeTabId !== null)),
+          maximized: Boolean(action.persisted.maximized),
           activeSection: action.persisted.activeSection ?? "outputs",
           tabs,
           activeTabId,
@@ -246,7 +350,6 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
           tabCache: {},
         };
       }
-      // 兼容旧版 { view, list } 存储格式：避免升级后丢失用户的打开记录。
       const legacy = action.legacy;
       if (legacy?.view && (legacy.view.type === "file" || !valid || valid.has(legacy.view.id))) {
         const title = action.resolveTitle?.(legacy.view)
@@ -254,6 +357,7 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         const tab = tabFromView(legacy.view, title);
         return {
           open: true,
+          maximized: false,
           activeSection: "outputs",
           tabs: [tab],
           activeTabId: tab.id,
@@ -263,7 +367,8 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         };
       }
       if (legacy?.list) {
-        return { ...initialWorkbenchState(), open: true, activeSection: "outputs" };
+        const tab = singletonTab("outputs");
+        return { ...initialWorkbenchState(), open: true, tabs: [tab], activeTabId: tab.id, activeSection: "outputs" };
       }
       return initialWorkbenchState();
     }
@@ -275,8 +380,8 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
 export function toPersistedWorkbench(state: RightWorkbenchState): PersistedWorkbench {
   return {
     open: state.open,
+    maximized: state.maximized,
     activeSection: state.activeSection,
-    // 不持久化联动分屏文件句柄与已失效运行态，保持会话恢复干净可控。
     tabs: state.tabs.map((tab) => tab.kind === "subagent" ? { ...tab, linkedView: null } : tab),
     activeTabId: state.activeTabId,
   };

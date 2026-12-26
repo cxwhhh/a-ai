@@ -17,16 +17,19 @@ import {
  * 工作区布局 Hook：简化为 3 档确定性响应式模式（>=1400 三栏常驻、901-1399 中屏二栏、<=900 抽屉），
  * 消除旧版 1240/1540 双阈值隐式联动折叠与面板回弹。
  */
+const displayedMaxSide = (w: number) => Math.min(w, SIDEBAR_MAX);
+
 export function useWorkspaceLayout(params: {
   page: "chat" | "artifacts";
   curId: string;
   conversationView: ConversationView;
   workbenchOpen: boolean;
+  maximized: boolean;
   splitExpanded: boolean;
   hasActiveTab: boolean;
   chatWidth: Settings["chatWidth"];
 }) {
-  const { page, curId, conversationView, workbenchOpen, splitExpanded, hasActiveTab, chatWidth } = params;
+  const { page, curId, conversationView, workbenchOpen, maximized, splitExpanded, hasActiveTab, chatWidth } = params;
   const [leftOpen, setLeftOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT);
   const sidebarDrag = useRef<{ pointerId: number; x: number; width: number; next: number } | null>(null);
@@ -41,12 +44,18 @@ export function useWorkspaceLayout(params: {
   const rightDrawerOpen = rightOpen && winW <= 900;
 
   // 未手动固定宽度时：工作台首页紧凑（420px），打开页签适中，子 Agent 联动分屏自动加宽。
-  const defaultRightWidth = splitExpanded
-    ? Math.min(1080, Math.max(680, Math.round(winW * 0.6)))
-    : hasActiveTab
-      ? Math.max(460, Math.min(860, Math.round(winW * 0.45)))
-      : Math.max(360, Math.min(440, Math.round(winW * 0.3)));
-  const rightWidth = rightOpen ? (viewW ?? defaultRightWidth) : 0;
+  // 同时按当前视口实时约束上限，避免残留的 localStorage a.viewW 或窗口缩窄把主对话挤压过窄。
+  const reserveLeftForMax = winW >= 1400 && leftOpen ? displayedMaxSide(sidebarWidth) : 0;
+  const maxRightWidth = winW > 900 ? Math.max(320, winW - reserveLeftForMax - 360) : winW;
+  const defaultRightWidth = maximized
+    ? Math.max(680, winW - (leftOpen && winW > 900 ? displayedMaxSide(sidebarWidth) : 0) - 360)
+    : splitExpanded
+      ? Math.min(1080, Math.max(680, Math.round(winW * 0.6)))
+      : hasActiveTab
+        ? Math.max(460, Math.min(760, Math.round(winW * 0.42)))
+        : Math.max(400, Math.min(520, Math.round(winW * 0.34)));
+  const rawRightWidth = maximized ? defaultRightWidth : (viewW ?? defaultRightWidth);
+  const rightWidth = rightOpen ? Math.min(rawRightWidth, maxRightWidth) : 0;
 
   const sidebarLimit = Math.max(SIDEBAR_DEFAULT, Math.min(SIDEBAR_MAX, Math.floor(winW - rightWidth - 380)));
   const displayedSidebarWidth = winW > 900 ? Math.min(sidebarWidth, sidebarLimit) : SIDEBAR_DEFAULT;

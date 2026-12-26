@@ -1,23 +1,20 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { SubagentThread, TaskRecord } from "../../../../subagent/subagent-recovery/src/ownership-claim";
 import type { SubagentRole } from "../../../../subagent/subagent-contract/src/role-budget";
 import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
 import { api } from "../../lib/client";
 import { cx } from "../../utils/cx";
 import { IconPicker } from "../sidebar/IconPicker";
-import { ICards, IChart, IListRows, IPlus, IRetry, IStop } from "../shared/Icons";
+import { IArrowUp, IRetry, IStop, IThreads } from "../shared/Icons";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../shadcn/input-group";
 import { subagentRoleLabels, subagentStatusLabels } from "./SubagentTasks";
-import { traceDuration } from "../trace/TraceDetailContent";
-import type { SubagentSelection, ThreadLayout } from "./SubagentThreads";
+import type { SubagentSelection } from "./SubagentThreads";
 import "./SubagentConsole.css";
 
-type StatusFilter = "all" | "active" | "approval" | "completed" | "issue";
-
+const ROLE_ORDER: SubagentRole[] = ["research", "review", "analysis", "implementation"];
 const isActive = (status: SubagentThread["status"]) => status === "queued" || status === "running";
-const isIssue = (status: SubagentThread["status"]) =>
-  status === "failed" || status === "timed-out" || status === "interrupted" || status === "blocked" || status === "partial" || status === "cancelled";
 
 export function statusTone(status: SubagentThread["status"], awaitingApproval?: boolean): "approval" | "active" | "ok" | "warn" | "err" | "muted" {
   if (awaitingApproval) return "approval";
@@ -28,16 +25,28 @@ export function statusTone(status: SubagentThread["status"], awaitingApproval?: 
   return "muted";
 }
 
-const lines = (text: string) => text.split("\n").map((item) => item.trim()).filter(Boolean);
+function fmtCompactDuration(ms: number): string {
+  if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const m = Math.floor(ms / 60_000);
+  const s = Math.round((ms % 60_000) / 1000);
+  return `${m}m ${s}s`;
+}
+
+function fmtCompactTokens(tokens: number): string {
+  if (tokens < 1000) return `${tokens}`;
+  if (tokens < 100_000) return `${(tokens / 1000).toFixed(1)}k`;
+  return `${Math.round(tokens / 1000)}k`;
+}
 
 /**
- * 子 Agent Master 控制台：统一收口线程总览与独立任务管理。
- * - 状态筛选与真实终态语义保留，不再把 completed / failed / interrupted 折叠为“已暂停”。
- * - 列表/卡片布局与指标统计开关正交解耦。
- * - 支持行内停止、恢复/重试、审批直达及新建独立任务契约。
+ * 子 Agent 会话列表与底部输入页（对齐普通对话心智）：
+ * - 移除顶部表单与繁杂工具栏，仅留舒展的扁平会话列表（或居中空状态引导）与固定底部输入框。
+ * - 发送消息即可直接新建并打开对应子 Agent 对话（空草稿会话自动创建父会话）。
  */
 export function SubagentConsole(props: {
   sessionId: string;
+  ensureSession(): Promise<string>;
   threads: SubagentThread[];
   loading: boolean;
   loadingOlder: boolean;
@@ -45,49 +54,29 @@ export function SubagentConsole(props: {
   error: string;
   enabled: boolean;
   archived: boolean;
-  layout: ThreadLayout;
-  onLayout(layout: ThreadLayout): void;
+  sendKey: "enter" | "mod-enter";
   onSelect(task: SubagentSelection): void;
   onLoadOlder(): void;
   onRefresh(): void;
   onSyncTask(record: TaskRecord): void;
 }) {
-  const { threads, layout, enabled, archived } = props;
-  const [filter, setFilter] = useState<StatusFilter>("all");
-  const [showStats, setShowStats] = useState(false);
-  const [showForm, setShowForm] = useState(false);
+  const { threads, enabled, archived, sendKey } = props;
+  const [draft, setDraft] = useState("");
+  const [role, setRole] = useState<SubagentRole>("research");
+  const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // 新建独立任务表单状态
-  const [taskText, setTaskText] = useState("");
-  const [role, setRole] = useState<SubagentRole>("research");
-  const [paths, setPaths] = useState("");
-  const [writePaths, setWritePaths] = useState("");
-  const [contextFiles, setContextFiles] = useState("");
-  const [plan, setPlan] = useState("");
-  const [acceptance, setAcceptance] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const firstApproval = useMemo(() => threads.find((t) => t.awaitingApproval), [threads]);
+  const approvalCount = useMemo(() => threads.filter((t) => t.awaitingApproval).length, [threads]);
 
-  const counts = useMemo(() => ({
-    all: threads.length,
-    active: threads.filter((t) => isActive(t.status)).length,
-    approval: threads.filter((t) => t.awaitingApproval).length,
-    completed: threads.filter((t) => t.status === "completed").length,
-    issue: threads.filter((t) => isIssue(t.status)).length,
-  }), [threads]);
-
-  const filtered = useMemo(() => {
-    switch (filter) {
-      case "active": return threads.filter((t) => isActive(t.status));
-      case "approval": return threads.filter((t) => t.awaitingApproval);
-      case "completed": return threads.filter((t) => t.status === "completed");
-      case "issue": return threads.filter((t) => isIssue(t.status));
-      default: return threads;
-    }
-  }, [threads, filter]);
+  const cycleRole = () => {
+    setRole((current) => ROLE_ORDER[(ROLE_ORDER.indexOf(current) + 1) % ROLE_ORDER.length]);
+  };
 
   async function stopTask(task: SubagentThread) {
+    if (!props.sessionId) return;
     setBusyId(task.id);
     setActionError("");
     try {
@@ -101,6 +90,7 @@ export function SubagentConsole(props: {
   }
 
   async function retryTask(task: SubagentThread) {
+    if (!props.sessionId) return;
     setBusyId(task.id);
     setActionError("");
     try {
@@ -115,138 +105,66 @@ export function SubagentConsole(props: {
     }
   }
 
-  async function submitNew(event: FormEvent) {
-    event.preventDefault();
-    if (!taskText.trim() || submitting) return;
+  async function send() {
+    const text = draft.trim();
+    if (!text || submitting || archived || !enabled) return;
     setSubmitting(true);
     setActionError("");
     try {
-      const created = await api.submitSubagentTask(props.sessionId, {
-        task: taskText.trim(),
-        role,
-        ...(paths.trim() ? { paths: lines(paths) } : {}),
-        ...(role === "implementation" && writePaths.trim() ? { writePaths: lines(writePaths) } : {}),
-        ...(role === "implementation" && contextFiles.trim() ? { contextFiles: lines(contextFiles) } : {}),
-        ...(plan.trim() ? { plan: lines(plan) } : {}),
-        ...(acceptance.trim() ? { acceptance: lines(acceptance) } : {}),
-      });
-      setShowForm(false);
-      setTaskText(""); setPaths(""); setWritePaths(""); setContextFiles(""); setPlan(""); setAcceptance("");
+      const sid = props.sessionId || await props.ensureSession();
+      const created = await api.submitSubagentTask(sid, { task: text, role });
+      setDraft("");
       props.onRefresh();
-      props.onSelect({ id: created.id, name: created.contract.name || taskText.trim().slice(0, 24) });
+      props.onSelect({ id: created.id, name: created.contract.name || text.slice(0, 24) });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "无法创建独立子任务");
+      setActionError(err instanceof Error ? err.message : "无法发送给子 Agent");
     } finally {
       setSubmitting(false);
     }
   }
 
-  const filterChips: { key: StatusFilter; label: string; count: number; alert?: boolean }[] = [
-    { key: "all", label: "全部", count: counts.all },
-    { key: "active", label: "进行中", count: counts.active },
-    { key: "approval", label: "待审批", count: counts.approval, alert: counts.approval > 0 },
-    { key: "completed", label: "已完成", count: counts.completed },
-    { key: "issue", label: "异常", count: counts.issue },
-  ];
+  const canSend = enabled && !archived && !submitting && Boolean(draft.trim());
 
   return (
-    <section className="subagent-console" aria-label="子 Agent 控制台">
-      <div className="sc-toolbar">
-        <div className="sc-controls">
-          <div className="seg" role="group" aria-label="布局视图">
-            <button type="button" className={cx(layout === "list" && "on")} aria-pressed={layout === "list"}
-              aria-label="列表视图" title="列表视图" onClick={() => props.onLayout("list")}>
-              <IListRows width={14} height={14} />
-            </button>
-            <button type="button" className={cx(layout === "cards" && "on")} aria-pressed={layout === "cards"}
-              aria-label="卡片视图" title="卡片视图" onClick={() => props.onLayout("cards")}>
-              <ICards width={14} height={14} />
-            </button>
-          </div>
-          <button type="button" className={cx("icon-btn sc-stats-toggle", showStats && "on")}
-            aria-pressed={showStats} aria-label="显示指标统计" title={showStats ? "隐藏指标统计" : "显示指标统计"}
-            onClick={() => setShowStats((v) => !v)}>
-            <IChart width={14} height={14} />
+    <section className="subagent-console" aria-label="子 Agent">
+      <div className="sc-scroll">
+        {firstApproval && (
+          <button type="button" className="sc-approval-banner"
+            onClick={() => props.onSelect({ id: firstApproval.id, name: firstApproval.name })}>
+            <i aria-hidden />
+            <span className="ellipsis">
+              {approvalCount > 1 ? `${approvalCount} 个子 Agent 正在等待审批` : `「${firstApproval.name}」等待审批`}
+            </span>
+            <b>去处理</b>
           </button>
-          <button type="button" className="icon-btn" aria-label="刷新子 Agent" title="刷新" onClick={props.onRefresh}>
-            <IRetry width={14} height={14} />
-          </button>
-          <div className="spacer" />
-          {enabled && !archived && (
-            <button type="button" className={cx("btn sc-new-btn", showForm && "active")} onClick={() => setShowForm((v) => !v)}>
-              <IPlus width={12} height={12} />
-              {showForm ? "收起" : "新建任务"}
-            </button>
-          )}
-        </div>
-        <div className="sc-filters" role="tablist" aria-label="状态筛选">
-          {filterChips.map((chip) => (
-            <button key={chip.key} type="button" role="tab" aria-selected={filter === chip.key}
-              className={cx("sc-chip", filter === chip.key && "on", chip.alert && "alert")}
-              onClick={() => setFilter(chip.key)}>
-              {chip.label}
-              <span>{chip.count}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="sc-body">
-        {enabled && !archived && showForm && (
-          <form className="sc-form" onSubmit={submitNew}>
-            <label>
-              <span>任务目标</span>
-              <textarea className="set-input area" rows={3} maxLength={4000} value={taskText}
-                placeholder="描述希望子 Agent 独立完成的任务…"
-                onChange={(e) => setTaskText(e.target.value)} required />
-            </label>
-            <label>
-              <span>角色</span>
-              <select className="set-input select" value={role} onChange={(e) => setRole(e.target.value as SubagentRole)}>
-                {Object.entries(subagentRoleLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-              </select>
-            </label>
-            <details className="sc-form-adv">
-              <summary>计划、读写范围与验收条件</summary>
-              <label><span>执行步骤（每行一项）</span><textarea className="set-input area" rows={2} value={plan} onChange={(e) => setPlan(e.target.value)} /></label>
-              <label><span>允许读取的路径（每行一项）</span><textarea className="set-input area" rows={2} value={paths} onChange={(e) => setPaths(e.target.value)} /></label>
-              {role === "implementation" && <>
-                <label><span>允许写入的具体文件（每行一项）</span><textarea className="set-input area" rows={2} value={writePaths} onChange={(e) => setWritePaths(e.target.value)} /></label>
-                <label><span>引用的输入文件（每行一项）</span><textarea className="set-input area" rows={2} value={contextFiles} onChange={(e) => setContextFiles(e.target.value)} /></label>
-              </>}
-              <label><span>验收条件（每行一项）</span><textarea className="set-input area" rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} /></label>
-            </details>
-            <div className="sc-form-foot">
-              <button type="button" className="btn ghost" onClick={() => setShowForm(false)}>取消</button>
-              <button type="submit" className="btn primary" disabled={submitting || !taskText.trim()}>
-                {submitting ? "提交中…" : "提交任务"}
-              </button>
-            </div>
-          </form>
         )}
 
         {(actionError || props.error) && <p className="panel-empty sc-error" role="alert">{actionError || props.error}</p>}
 
-        {!filtered.length ? (
-          <div className="sc-empty">
-            {props.loading ? "正在读取子 Agent…" : threads.length ? "当前筛选下暂无子 Agent。" : "当前对话暂无子 Agent 线程。"}
-            {!props.loading && !threads.length && !enabled && (
-              <p className="sc-empty-hint">开启多智能体模式后，主 Agent 可委派子线程，你也可以手动创建独立任务。</p>
-            )}
+        {!threads.length ? (
+          <div className="sc-welcome">
+            <span className="sc-welcome-ico"><IThreads width={22} height={22} aria-hidden /></span>
+            <p className="sc-welcome-title">向子 Agent 发送消息</p>
+            <p className="sc-welcome-sub">
+              {props.loading ? "正在读取子 Agent…"
+                : !enabled ? "开启多智能体模式后，可在这里发起独立对话与任务"
+                : "开始一个独立对话与产出，不打断主对话"}
+            </p>
           </div>
         ) : (
-          <div className="sc-entries" data-layout={layout}>
-            {filtered.map((task) => {
+          <div className="sc-list">
+            {threads.map((task) => {
               const tone = statusTone(task.status, task.awaitingApproval);
-              const label = task.awaitingApproval ? "等待审批" : subagentStatusLabels[task.status];
+              const label = task.awaitingApproval ? "待审批" : subagentStatusLabels[task.status];
               const active = isActive(task.status);
               const canRetry = enabled && !archived && !active && task.status !== "completed";
               const busy = busyId === task.id;
               return (
                 <article key={task.id} className={cx("sc-item", `tone-${tone}`)}>
-                  <button type="button" className="sc-item-main" title={task.name} onClick={() => props.onSelect({ id: task.id, name: task.name })}>
+                  <button type="button" className="sc-item-main" title={task.name}
+                    onClick={() => props.onSelect({ id: task.id, name: task.name })}>
                     <div className="sc-item-head">
-                      <span className="sc-glyph"><IconPicker value={subagentIcon(task.id)} size={layout === "cards" ? 19 : 15} /></span>
+                      <span className="sc-glyph"><IconPicker value={subagentIcon(task.id)} size={15} /></span>
                       <span className="sc-name ellipsis">{task.name}</span>
                       <span className={cx("sc-status", `tone-${tone}`)}>
                         <i aria-hidden />
@@ -254,34 +172,33 @@ export function SubagentConsole(props: {
                       </span>
                     </div>
                     <div className="sc-item-meta">
-                      <span className="sc-role">{subagentRoleLabels[task.role]}</span>
+                      <span>{subagentRoleLabels[task.role]}</span>
                       <span className="sc-meta-sep">·</span>
-                      <span className="tnum">{task.estimated ? "约 " : ""}{task.tokens.toLocaleString()} tok</span>
+                      <span className="tnum">{task.estimated ? "~" : ""}{fmtCompactTokens(task.tokens)} tok</span>
                       {task.metrics && <>
                         <span className="sc-meta-sep">·</span>
-                        <span className="tnum">{traceDuration(task.metrics.durationMs)}</span>
+                        <span className="tnum">{fmtCompactDuration(task.metrics.durationMs)}</span>
                       </>}
                     </div>
-                    {showStats && task.metrics && <ConsoleMetrics metrics={task.metrics} />}
                   </button>
-
                   <div className="sc-item-actions">
                     {task.awaitingApproval && (
-                      <button type="button" className="btn sc-act-btn danger" onClick={() => props.onSelect({ id: task.id, name: task.name })}>
-                        去审批
+                      <button type="button" className="sc-link-action danger"
+                        onClick={() => props.onSelect({ id: task.id, name: task.name })}>
+                        审批
                       </button>
                     )}
                     {active && (
-                      <button type="button" className="icon-btn" title="停止任务" aria-label={`停止 ${task.name}`}
+                      <button type="button" className="icon-btn" title="停止" aria-label={`停止 ${task.name}`}
                         disabled={busy} onClick={() => void stopTask(task)}>
-                        <IStop width={13} height={13} />
+                        <IStop width={12} height={12} />
                       </button>
                     )}
                     {canRetry && (
-                      <button type="button" className="icon-btn" title={task.status === "interrupted" ? "恢复任务" : "重试任务"}
+                      <button type="button" className="icon-btn" title={task.status === "interrupted" ? "恢复" : "重试"}
                         aria-label={`${task.status === "interrupted" ? "恢复" : "重试"} ${task.name}`}
                         disabled={busy} onClick={() => void retryTask(task)}>
-                        <IRetry width={13} height={13} />
+                        <IRetry width={12} height={12} />
                       </button>
                     )}
                   </div>
@@ -293,24 +210,49 @@ export function SubagentConsole(props: {
 
         {props.hasMore && (
           <button type="button" className="btn ghost sc-more" disabled={props.loadingOlder} onClick={props.onLoadOlder}>
-            {props.loadingOlder ? "读取中…" : "加载更早线程"}
+            {props.loadingOlder ? "读取中…" : "加载更早"}
           </button>
         )}
       </div>
-    </section>
-  );
-}
 
-function ConsoleMetrics({ metrics }: { metrics: NonNullable<SubagentThread["metrics"]> }) {
-  const num = (v: number) => v.toLocaleString();
-  const dialogue = metrics.dialogue;
-  const messages = dialogue && dialogue.user + dialogue.agent;
-  return (
-    <div className="sc-metrics">
-      <span><small>请求</small><b>{num(metrics.modelCalls)}</b></span>
-      <span><small>工具</small><b>{num(metrics.toolCalls)}</b></span>
-      <span><small>消息</small><b>{messages === undefined ? "—" : num(messages)}</b></span>
-      <span><small>尝试</small><b>{num(metrics.attempts)}</b></span>
-    </div>
+      {/* 底部固定输入框：与普通对话页保持完全一致的输入习惯 */}
+      <div className="sc-composer-wrap">
+        <form className="composer prompt-composer sc-composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+          <InputGroup>
+            <InputGroupTextarea
+              ref={inputRef}
+              rows={1}
+              value={draft}
+              disabled={!enabled || archived || submitting}
+              placeholder={archived ? "已归档，恢复后可继续" : !enabled ? "请先开启多智能体模式" : "给子 Agent 发消息…"}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.key !== "Enter") return;
+                const mod = e.metaKey || e.ctrlKey;
+                if (sendKey === "enter" ? !e.shiftKey && !mod : mod) {
+                  e.preventDefault();
+                  void send();
+                }
+              }}
+            />
+            <InputGroupAddon align="block-end" className="prompt-toolbar sc-toolbar-end">
+              <button type="button" className="sc-role-btn" disabled={!enabled || archived}
+                title="点击切换子 Agent 角色" onClick={cycleRole}>
+                {subagentRoleLabels[role]}
+              </button>
+              <InputGroupButton
+                type="submit"
+                className="prompt-circle prompt-send sc-send-btn"
+                disabled={!canSend}
+                aria-label="发送给子 Agent"
+                title="发送给子 Agent"
+              >
+                <IArrowUp width={14} height={14} />
+              </InputGroupButton>
+            </InputGroupAddon>
+          </InputGroup>
+        </form>
+      </div>
+    </section>
   );
 }

@@ -1,118 +1,119 @@
 .subagent-console {
   display: flex; flex-direction: column; flex: 1; min-height: 0;
 }
-.sc-toolbar {
-  flex: none; display: flex; flex-direction: column; gap: 8px;
-  padding: 8px 10px; border-bottom: 1px solid var(--edge);
+.sc-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column; padding: 8px 10px 12px;
 }
-.sc-controls { display: flex; align-items: center; gap: 5px; }
-.sc-controls .seg { margin-right: 0; }
-.sc-stats-toggle { width: 28px; height: 28px; border: 1px solid transparent; }
-.sc-stats-toggle.on { border-color: var(--edge); background: var(--soft); color: var(--fg); }
-.sc-new-btn { height: 26px; padding: 0 9px; font-size: 12px; }
-.sc-new-btn.active { background: var(--soft); color: var(--fg); }
+.sc-error { color: var(--danger); margin: 4px 6px 8px; }
 
-.sc-filters {
-  display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none;
+/* 居中极简空状态引导（对齐主对话欢迎页心智） */
+.sc-welcome {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 24px 20px; text-align: center;
 }
-.sc-filters::-webkit-scrollbar { display: none; }
-.sc-chip {
-  flex: none; display: inline-flex; align-items: center; gap: 4px;
-  height: 24px; padding: 0 9px; border-radius: 999px;
-  font-size: 11.5px; color: var(--fg-2); background: transparent; border: 1px solid transparent;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
+.sc-welcome-ico {
+  display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 12px;
+  border-radius: 12px; background: var(--soft); color: var(--fg-2);
 }
-.sc-chip span { font-size: 10.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
-.sc-chip:hover { background: var(--hover); color: var(--fg); }
-.sc-chip.on { background: var(--soft); border-color: var(--edge); color: var(--fg); font-weight: 560; }
-.sc-chip.alert { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, transparent); background: color-mix(in srgb, var(--danger) 8%, transparent); }
-.sc-chip.alert span { color: var(--danger); }
+.sc-welcome-title { margin: 0 0 6px; font-size: 14px; font-weight: 560; color: var(--fg); }
+.sc-welcome-sub { margin: 0; font-size: 12.5px; color: var(--fg-3); line-height: 1.55; max-width: 240px; }
 
-.sc-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px; }
-.sc-error { color: var(--danger); margin: 0 0 8px; }
-.sc-empty { padding: 32px 12px; text-align: center; font-size: 12.5px; color: var(--fg-3); line-height: 1.6; }
-.sc-empty-hint { margin: 8px 0 0; font-size: 11.5px; }
-
-.sc-form {
-  display: flex; flex-direction: column; gap: 9px;
-  margin-bottom: 12px; padding: 10px; border-radius: 10px;
-  border: 1px solid var(--edge); background: var(--surface);
+/* 待审批置顶条 */
+.sc-approval-banner {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; text-align: left;
+  font-size: 12.5px; color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
 }
-.sc-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-2); }
-.sc-form .set-input.select {
-  min-width: 0; width: 100%; padding-right: 10px;
-  -webkit-appearance: auto; appearance: auto;
-  background-image: none;
-}
-.sc-form-adv { font-size: 12px; color: var(--fg-2); }
-.sc-form-adv summary { cursor: pointer; padding: 4px 0; user-select: none; }
-.sc-form-adv[open] { display: flex; flex-direction: column; gap: 8px; }
-.sc-form-foot { display: flex; justify-content: flex-end; gap: 6px; padding-top: 2px; }
+.sc-approval-banner i { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+.sc-approval-banner span { flex: 1; min-width: 0; }
+.sc-approval-banner b { flex: none; font-size: 12px; font-weight: 560; }
 
-.sc-entries[data-layout="list"] { display: flex; flex-direction: column; gap: 6px; }
-.sc-entries[data-layout="cards"] {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); gap: 8px;
-}
-
+/* 扁平极简会话列表 */
+.sc-list { display: flex; flex-direction: column; gap: 1px; }
 .sc-item {
-  position: relative; display: flex; align-items: stretch;
-  border: 1px solid var(--edge); border-radius: 10px; background: var(--surface);
-  transition: border-color 0.12s, background 0.12s;
+  position: relative; display: flex; align-items: center;
+  border-radius: 8px; background: transparent;
+  transition: background 0.1s;
 }
-.sc-item:hover { border-color: color-mix(in srgb, var(--fg) 22%, transparent); background: var(--hover); }
-.sc-item.tone-approval { border-color: color-mix(in srgb, var(--danger) 42%, transparent); }
+.sc-item:hover { background: var(--hover); }
+.sc-item.tone-approval { background: color-mix(in srgb, var(--danger) 5%, transparent); }
 .sc-item-main {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px;
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;
   padding: 9px 10px; text-align: left;
 }
-.sc-item-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.sc-item-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .sc-glyph { flex: none; display: grid; place-items: center; color: var(--fg-2); }
 .sc-glyph svg { display: block; }
-.sc-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 550; color: var(--fg); }
+.sc-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--fg); }
+
 .sc-status {
-  flex: none; display: inline-flex; align-items: center; gap: 4px;
-  height: 19px; padding: 0 7px; border-radius: 999px;
-  font-size: 10.5px; font-weight: 500; white-space: nowrap;
-  background: var(--soft); color: var(--fg-2);
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11px; font-weight: 500; white-space: nowrap; color: var(--fg-2);
 }
 .sc-status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
-.sc-status.tone-approval, .sc-status.tone-err {
-  color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent);
-}
-.sc-status.tone-active { color: var(--fg); background: var(--active); }
+.sc-status.tone-approval, .sc-status.tone-err { color: var(--danger); }
+.sc-status.tone-active { color: var(--fg); }
 .sc-status.tone-active i { animation: sc-pulse 1.3s ease-in-out infinite; }
-.sc-status.tone-ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, transparent); }
-.sc-status.tone-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.sc-status.tone-ok { color: var(--ok); }
+.sc-status.tone-warn { color: var(--warn); }
 .sc-status.tone-muted { color: var(--fg-3); }
 @keyframes sc-pulse { 50% { opacity: 0.35; } }
 
 .sc-item-meta {
-  display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 5px; padding-left: 23px;
   font-size: 11px; color: var(--fg-3);
 }
-.sc-role {
-  padding: 0 5px; border-radius: 4px; background: var(--soft);
-  color: var(--fg-2); font-size: 10.5px;
-}
-.sc-meta-sep { opacity: 0.55; }
-
-.sc-metrics {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
-  margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--edge);
-  font-variant-numeric: tabular-nums;
-}
-.sc-metrics > span { display: flex; flex-direction: column; gap: 1px; }
-.sc-metrics small { font-size: 10px; color: var(--fg-3); }
-.sc-metrics b { font-size: 12px; font-weight: 600; color: var(--fg); }
+.sc-meta-sep { opacity: 0.5; }
 
 .sc-item-actions {
-  display: flex; align-items: center; gap: 2px; padding: 0 6px 0 0;
+  flex: none; display: flex; align-items: center; gap: 2px; padding-right: 6px;
+  opacity: 0; transition: opacity 0.1s;
 }
-.sc-entries[data-layout="cards"] .sc-item { flex-direction: column; }
-.sc-entries[data-layout="cards"] .sc-item-actions {
-  justify-content: flex-end; padding: 0 6px 6px;
+.sc-item:hover .sc-item-actions, .sc-item:focus-within .sc-item-actions, .sc-item.tone-approval .sc-item-actions {
+  opacity: 1;
 }
-.sc-act-btn { height: 22px; padding: 0 7px; font-size: 11px; }
-.sc-more { width: 100%; justify-content: center; margin-top: 10px; }
+.sc-link-action {
+  padding: 2px 6px; border-radius: 5px; font-size: 11.5px; font-weight: 550;
+  color: var(--fg-2); background: transparent;
+}
+.sc-link-action.danger { color: var(--danger); }
+.sc-link-action:hover { background: var(--active); }
+.sc-more { width: 100%; justify-content: center; margin-top: 8px; }
+
+/* 底部固定输入框（对齐主对话 ComposerBar 风格） */
+.sc-composer-wrap {
+  flex: none; padding: 8px 12px 12px; background: var(--surface-2);
+}
+/* 子 Agent 输入框位于主聊天容器之外，需显式覆盖 .composer 的 flex 布局，与主对话圆角输入卡保持一致 */
+.composer.prompt-composer.sc-composer {
+  display: block; max-width: none; margin: 0; padding: 11px;
+  border: 1px solid var(--edge); border-radius: 22px;
+  background: var(--surface);
+  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-card);
+}
+.composer.prompt-composer.sc-composer:focus-within {
+  border-color: color-mix(in srgb, var(--fg) 7%, var(--edge));
+}
+.sc-composer [data-slot="input-group"] {
+  display: grid; width: 100%; min-width: 0; gap: 4px;
+}
+.sc-composer textarea {
+  display: block; width: 100%; min-width: 0; resize: none; border: 0; outline: 0;
+  background: transparent; padding: 4px 3px; field-sizing: content;
+  color: var(--fg); font-size: var(--chat-fs); line-height: 1.55;
+  min-height: 1.5lh; max-height: 180px;
+}
+.sc-toolbar-end { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; padding-top: 2px; }
+.sc-send-btn { margin-inline-start: auto; flex: none; border-radius: 999px; }
+.sc-role-btn {
+  height: 24px; padding: 0 8px; border-radius: 6px;
+  font-size: 11.5px; color: var(--fg-2); background: transparent; border: 0;
+  transition: background 0.12s, color 0.12s;
+}
+.sc-role-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.sc-role-btn:disabled { opacity: 0.45; }
 
 @media (prefers-reduced-motion: reduce) { .sc-status.tone-active i { animation: none; } }
