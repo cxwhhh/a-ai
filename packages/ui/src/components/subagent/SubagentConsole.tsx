@@ -9,7 +9,7 @@ import { cx } from "../../utils/cx";
 import { IconPicker } from "../sidebar/IconPicker";
 import { IArrowUp, IRetry, IStop, IThreads } from "../shared/Icons";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../shadcn/input-group";
-import { subagentRoleLabels, subagentStatusLabels } from "./SubagentTasks";
+import { formatSubagentStatus, subagentRoleLabels } from "./SubagentTasks";
 import type { SubagentSelection } from "./SubagentThreads";
 import "./SubagentConsole.css";
 
@@ -155,7 +155,7 @@ export function SubagentConsole(props: {
           <div className="sc-list">
             {threads.map((task) => {
               const tone = statusTone(task.status, task.awaitingApproval);
-              const label = task.awaitingApproval ? "待审批" : subagentStatusLabels[task.status];
+              const label = task.awaitingApproval ? "待审批" : task.writeReviewPending ? "待核验锁" : formatSubagentStatus(task.status, task.workflow);
               const active = isActive(task.status);
               const canRetry = enabled && !archived && !active && task.status !== "completed";
               const busy = busyId === task.id;

@@ -3,7 +3,7 @@ import type { TraceToolResult } from "../../../conversation-trace/src/types";
 import { parseToolArgs } from "../../../agent-loop/src/args";
 import { inferStatus } from "../../../protocol/src/lib/shared";
 import type { ApprovalRequest } from "../../../tool-runtime/src/types";
-import { checkArgs } from "../../../tool-runtime/src/validate";
+import { checkedToolArgs } from "../../../tool-runtime/src/validate";
 import { resolvePath } from "../../../workspace/src/access";
 import { readFileHash } from "../../../workspace/src/file-fingerprint";
 import { FILE_TOOLS, resolveRevisionFile, type CapabilityScope } from "../../subagent-guardrails/src/capability-scope";
@@ -12,7 +12,7 @@ import { WRITE_TOOLS } from "../../subagent-contract/src/role-budget";
 import { MAX_TOOL_RECEIPT_CHARS, type DelegatedLookupClaimer, type ResearchContext } from "../../subagent-recovery/src/runtime-types";
 import { SubagentRequestError } from "../../subagent-contract/src/task-contract";
 
-/** 当子任务声明了负责的 factKeys 时，要求每次工具调用标注其所属 factKey，防止跨事实混用证据。 */
+/** 多键任务要求每次工具调用标注其所属 factKey，单键可由调用方绑定，防止跨事实混用证据。 */
 export function scopedToolSpecs(specs: ToolSpec[], keys: string[]) {
   if (!keys.length) return specs;
   return specs.map((spec): ToolSpec => ({
@@ -20,7 +20,7 @@ export function scopedToolSpecs(specs: ToolSpec[], keys: string[]) {
     parameters: {
       ...spec.parameters,
       properties: { ...spec.parameters.properties, factKey: { type: "string", enum: keys } },
-      required: [...(spec.parameters.required ?? []), "factKey"],
+      required: [...(spec.parameters.required ?? []), ...(keys.length === 1 ? [] : ["factKey"])],
     },
   }));
 }
@@ -61,7 +61,7 @@ export async function executeScopedTool(
   let args;
   try {
     const { factKey: _factKey, ...toolArgs } = parsed.args;
-    args = checkArgs(tool.spec, toolArgs, { strict: WRITE_TOOLS.has(call.name) || call.name === "run_python" || call.name === "run_command" });
+    args = checkedToolArgs(tool, toolArgs);
   } catch (error) {
     return { content: String(error), isError: true, status: "error", errorKind: "args" };
   }

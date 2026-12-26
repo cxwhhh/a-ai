@@ -1,6 +1,7 @@
 import type { ChatRequest, LLMProvider, ModelRequestOptions, StreamChunk, ToolCall } from "../../llm/src/types";
 import { ModelStreamInterrupted, requireModelEnd } from "../../llm/src/stream";
-import { finishTraceEntry, insertTraceEntry } from "./store";
+import { finishTraceEntry, insertTraceEntry, saveToolSelection } from "./store";
+import type { ToolSelectionStats } from "./types";
 import type {
   RequestMetrics, RequestResponse, RequestSnapshot, SubagentTraceKind, TraceEntry, TraceEntryMeta, TraceFinishFacts,
   TraceLocation, TracePhase, TraceScope, TraceToolResult,
@@ -50,6 +51,10 @@ export function createConversationTrace(scope: TraceScope) {
   }
 
   return {
+    recordToolSelection(id: string, stats: ToolSelectionStats) {
+      try { saveToolSelection(scope, id, stats); }
+      catch { console.warn("[conversation-trace] 工具选用统计保存失败"); }
+    },
     /**
      * 快照保存交给适配器的请求。消费包装流时逐块转发，同时记录已收到的内容和首段输出时间。
      * 流被提前关闭时保留已有片段。快照未创建成功时，调用方仍消费原模型流。
@@ -71,7 +76,11 @@ export function createConversationTrace(scope: TraceScope) {
         const elapsed = () => Math.round(performance.now() - started);
         let outcome: NonNullable<TraceEntry["outcome"]> = "interrupted";
         try {
-          for await (const chunk of requireModelEnd(provider.stream(request), request.signal)) {
+          // 样本属于本次流。保留请求上的 Symbol 超时标记，快照和其他调用不共享回调。
+          const observedRequest: ChatRequest = location.taskId ? { ...request, onCapacity(sample) {
+            response.capacity = sample;
+          } } : request;
+          for await (const chunk of requireModelEnd(provider.stream(observedRequest), request.signal)) {
             const previous = response.blocks.at(-1);
             if (chunk.type === "text" || chunk.type === "reasoning") {
               if (chunk.delta) {

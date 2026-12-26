@@ -142,6 +142,9 @@ export function useSubagentSession(sessionId: string, options: { enabled: boolea
         estimated: record.progress.estimated,
         awaitingApproval: Boolean(record.pendingApproval),
         pendingApproval: record.pendingApproval,
+        // 操作回执可能省略工作流视图，详情刷新时再用完整快照替换。
+        workflow: record.workflow ?? item.workflow,
+        writeReviewPending: record.writeReviewPending ?? item.writeReviewPending,
       };
     };
     setRecent((items) => items.some((item) => item.id === record.id) ? items.map(patch) : items);

@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { SQLOutputValue } from "node:sqlite";
-import { db } from "../../../storage/src/db";
+import { claimQueued, finishWorkflow, inspectWorkflowTask, interruptWorkflow, ownsAttempt, reclaimWorkflow, restoreAccepted, revisePlan, type Lease, type TaskWorkflowView } from "./workflow-store";
+import { db, tx } from "../../../storage/src/db";
 import type { StoredMessage } from "../../../protocol/src/lib/shared";
 import type { ApprovalNotice } from "../../../permissions/src/approvals";
 import { emptyProgress, RETRYABLE_TASK_STATUSES, type TaskProgress, type TaskStatus } from "../../subagent-contract/src/progress-blockers";
 import { assessResult, readReviewConcern, savedToolExcerpts, type Evidence, type TaskResult, type TaskVerification } from "../../subagent-contract/src/result-contract";
-import { DEFAULT_IDLE_TIMEOUT_MS, type BudgetLimits, type SubagentRole } from "../../subagent-contract/src/role-budget";
+import { DEFAULT_FIRST_TOKEN_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS, type BudgetLimits, type SubagentRole } from "../../subagent-contract/src/role-budget";
 import { SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
 
 export interface TaskOwner {
@@ -21,6 +22,12 @@ export interface TaskOrigin {
 }
 
 interface TaskAssignment {
+  /** 会话内的用户目标、逻辑分工和首次预留额度。重试继承前两个，原地接管不重置预留。 */
+  goalId?: string;
+  logicalTaskId?: string;
+  reservedTokens?: number;
+  reservedSteps?: number;
+  reservedCalls?: number;
   /** 批内标识与整体目标供线程回读。子 Agent 仍只接收自己的执行契约。 */
   key?: string;
   objective?: string;
@@ -29,7 +36,10 @@ interface TaskAssignment {
   workflowId?: string;
   resumes?: number;
   channel?: string;
+  /** 仅同批配对任务可交换固定控制事件，不能传递正文或授权。 */
+  feedback?: { peer: string; side: "code" | "test" };
   priority?: number;
+  requiredFactKeys?: string[];
   stage?: { mode: "fact" | "artifact"; key: string };
   fallbackKey?: string;
   fallbackId?: string;
@@ -73,6 +83,10 @@ export interface TaskRecord extends TaskOrigin {
   revisionVerification?: { path?: string; status: "matches-expected" | "matches-before" | "changed" | "unreadable" | "not-started" | "unknown" };
   /** 多文件执行分支的逐文件核验结果，仅用于展示与受控恢复决策，不修改原终态。 */
   writeVerifications?: FileWriteVerification[];
+  /** 中断写入后仍处于待人工核验的文件锁定态，用于前端展示解锁入口。 */
+  writeReviewPending?: boolean;
+  /** 关联的工作流细粒度状态视图（仅由工作流引擎托管的新任务包含）。 */
+  workflow?: TaskWorkflowView;
   result?: TaskResult;
   createdAt: number;
   updatedAt: number;
@@ -116,7 +130,7 @@ function read(row: Row): TaskRecord {
     retryOf: row.retry_of ? String(row.retry_of) : undefined,
     role: row.role as SubagentRole, status: row.status as TaskStatus,
     chatActive: chatActive(row),
-    contract, assignment, dependencyIds, limits: { idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS, ...JSON.parse(String(row.limits)) },
+    contract, assignment, dependencyIds, limits: { firstTokenTimeoutMs: DEFAULT_FIRST_TOKEN_TIMEOUT_MS, idleTimeoutMs: DEFAULT_IDLE_TIMEOUT_MS, ...JSON.parse(String(row.limits)) },
     progress, evidence, messages, pendingMessages, interruptedFrom, verificationPending, writeAttempts: recordedWrites?.map(({ path }) => path),
     unansweredMessages: interruptedFrom ? unansweredMessages : undefined, result: row.result ? JSON.parse(String(row.result)) : undefined,
     createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
@@ -140,13 +154,17 @@ export function settleInterrupted(owner: TaskOwner) {
     // 最新任务的引用节选保存在检查点，工具正文也能从已配对的回执找回。
     for (const [id, excerpt] of snapshot.references ?? []) excerpts.set(id, excerpt);
     const assessed = assessResult(snapshot.candidate ?? "", task.contract.acceptance ?? [], evidence, task.contract.factKeys, excerpts, snapshot.carried);
-    if (snapshot.candidate && readReviewConcern(snapshot.candidate, excerpts)) assessed.unresolved.push("候选结果的证据歧义仍需复核");
+    if (snapshot.candidate && readReviewConcern(snapshot.candidate, excerpts,
+      !assessed.unresolved.length && assessed.acceptance.every((item) => item.met))) assessed.unresolved.push("候选结果的证据歧义仍需复核");
     const result: TaskResult = { status: "interrupted", ...assessed, progress: snapshot.progress, evidence,
       writtenPaths: snapshot.writtenPaths, verification: snapshot.verification };
-    db().prepare(`UPDATE subagent_tasks AS t SET status='interrupted', result=?, snapshot=?, updated_at=?
+    tx(() => {
+      const updated = db().prepare(`UPDATE subagent_tasks AS t SET status='interrupted', result=?, snapshot=?, updated_at=?
       WHERE ${owned} AND id=? AND executor=? AND status IN ('queued','running')`).run(
         JSON.stringify(result), JSON.stringify(snapshot),
         Date.now(), owner.sessionId, owner.userId, task.id, row.executor);
+      if (updated.changes) interruptWorkflow(owner, task.id);
+    });
   }
 }
 
@@ -302,6 +320,8 @@ export type SubagentThread = ReturnType<typeof listSubagentThreads>[number] & {
   awaitingApproval?: boolean;
   /** 将待审批明细随线程列表一并返回，便于主会话顶栏与 ApprovalDock 直接提升展示。 */
   pendingApproval?: ApprovalNotice;
+  writeReviewPending?: boolean;
+  workflow?: TaskWorkflowView;
 };
 
 export function subagentName({ name, purpose, task }: TaskContract) {
@@ -361,6 +381,12 @@ function summarizeAttempts(attempts: Row[], now: number) {
   };
 }
 
+/** 冲突提示只需当前状态，在委派事务中避免触发中断清算或加载整段会话。 */
+export function readTaskStatus(owner: TaskOwner, id: string): TaskStatus | undefined {
+  return db().prepare(`SELECT status FROM subagent_tasks t WHERE ${owned} AND id=?`)
+    .get(owner.sessionId, owner.userId, id)?.status as TaskStatus | undefined;
+}
+
 export function getSubagentTask(owner: TaskOwner, id: string) {
   settleInterrupted(owner);
   return lookup(owner, id);
@@ -392,6 +418,21 @@ export function getInterruptedWrites(owner: TaskOwner, id: string): TaskFileWrit
   return snapshot.fileWrite ? [snapshot.fileWrite] : [];
 }
 
+/** 进程锁消失后从写前检查点恢复隔离。仅已核对的显式重试或人工解除锁定后可以释放路径。 */
+export function pendingWriteReviews(owner: TaskOwner) {
+  const rows = db().prepare(`SELECT t.id, t.snapshot FROM subagent_tasks t JOIN workflow_tasks w ON w.id=t.id
+    WHERE ${owned} AND (t.role='implementation' OR t.role='research') AND
+      ((t.executor<>? AND t.status='running')
+       OR (json_extract(w.snapshot,'$.state')='blocked' AND json_extract(w.snapshot,'$.blocker')='external_effect'))
+      AND NOT EXISTS(SELECT 1 FROM subagent_tasks n WHERE n.retry_of=t.id AND n.dedupe_key='retry:'||t.id)`)
+    .all(owner.sessionId, owner.userId, worker);
+  return rows.map((row) => {
+    const saved = JSON.parse(String(row.snapshot)) as TaskWrites;
+    const paths = (saved.fileWrites ?? (saved.fileWrite ? [saved.fileWrite] : [])).map((file) => file.path);
+    return { id: String(row.id), name: "中断后待核验", writePaths: paths };
+  });
+}
+
 /** 暂停和恢复仅允许作用于该逻辑线程的当前代表尝试，拒绝旧标签页篡改已过期分叉节点。 */
 export function setSubagentChatActive(owner: TaskOwner, id: string, active: boolean) {
   const head = threadHead(owner, id);
@@ -416,12 +457,42 @@ export function listSubagentTasks(owner: TaskOwner, before?: string) {
   return rows.map(read);
 }
 
+/** 在批次登记事务中按目标合计已授予的上限。保留整笔预留，终态或重启都不能返还后反复申领。 */
+export function checkGoalBudget(owner: TaskOwner, records: TaskRecord[]) {
+  const limits = [
+    ["A_SUBAGENT_GOAL_TASKS", "tasks"],
+    ["A_SUBAGENT_GOAL_TOKENS", "tokens"],
+    ["A_SUBAGENT_GOAL_STEPS", "steps"],
+    ["A_SUBAGENT_GOAL_TOOL_CALLS", "calls"],
+  ] as const;
+  const enabled = limits.filter(([key]) => process.env[key]);
+  if (!enabled.length) return;
+  for (const goal of new Set(records.map((t) => t.assignment?.goalId ?? t.inputId))) {
+    const total = db().prepare(`SELECT count(*) AS tasks,
+      sum(coalesce(json_extract(t.contract,'$.assignment.reservedTokens'),json_extract(t.limits,'$.tokens'))) AS tokens,
+      sum(coalesce(json_extract(t.contract,'$.assignment.reservedSteps'),json_extract(t.limits,'$.steps'))) AS steps,
+      sum(coalesce(json_extract(t.contract,'$.assignment.reservedCalls'),json_extract(t.limits,'$.toolCalls'))) AS calls
+      FROM subagent_tasks t WHERE ${owned} AND coalesce(json_extract(t.contract,'$.assignment.goalId'),t.input_id)=?`)
+      .get(owner.sessionId, owner.userId, goal)!;
+    for (const [key, field] of enabled) {
+      const limit = Number(process.env[key]);
+      if (!Number.isSafeInteger(limit) || limit < 1) throw new SubagentRequestError(`${key} 必须为正整数`, 503);
+      if (Number(total[field]) > limit) throw new SubagentRequestError(
+        `目标预算不足，${field} 累计申请 ${total[field]}，上限 ${limit}。请减少分支或缩小任务预算，本批未启动`, 409);
+    }
+  }
+}
+
 /** 同一会话/去重键只登记一次。已有键的合法性由权限和契约快照共同决定。 */
 export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: TaskContract,
   role: SubagentRole, limits: BudgetLimits, key: string, fingerprint: string,
   dependencies?: { ids: string[]; queued: boolean }, assignment?: TaskAssignment) {
   const id = randomUUID();
   const at = Date.now();
+  // 旧入口没有 assignment。该缺省值也是恢复分叉的安全边界，不能仅为预算补出分工对象。
+  if (assignment) assignment = { ...assignment, goalId: assignment.goalId ?? origin.inputId,
+    logicalTaskId: assignment.logicalTaskId ?? id, reservedTokens: limits.tokens,
+    reservedSteps: limits.steps, reservedCalls: limits.toolCalls };
   const inserted = db().prepare(`INSERT INTO subagent_tasks (
     id, session_id, run_id, input_id, parent_call_id, retry_of, dedupe_key, fingerprint, executor,
     role, status, contract, limits, snapshot, created_at, updated_at)
@@ -438,7 +509,9 @@ export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: Tas
   // 保留旧的去重键，避免仅改分工编号就再次写文件。命中后还要核对实际传给模型的目标和回执编号。
   const record = read(row);
   if (record.assignment?.dispatch !== assignment?.dispatch || record.assignment?.channel !== assignment?.channel ||
+      JSON.stringify(record.assignment?.feedback) !== JSON.stringify(assignment?.feedback) ||
       (record.assignment?.priority ?? 0) !== (assignment?.priority ?? 0) || record.assignment?.fallbackKey !== assignment?.fallbackKey ||
+      JSON.stringify(record.assignment?.requiredFactKeys) !== JSON.stringify(assignment?.requiredFactKeys) ||
       record.assignment?.fallbackId !== assignment?.fallbackId || JSON.stringify(record.assignment?.stage) !== JSON.stringify(assignment?.stage)) {
     throw new SubagentRequestError("原任务的执行生命周期或协作频道已变化", 409);
   }
@@ -449,14 +522,18 @@ export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: Tas
 }
 
 /** 只改尚未领取的任务。旧参数重放不能认领新工作。 */
-export function updateQueuedPlan(owner: TaskOwner, record: TaskRecord, ids: string[], task = record.contract.task) {
-  const updated = db().prepare(`UPDATE subagent_tasks AS t
+export function updateQueuedPlan(owner: TaskOwner, record: TaskRecord, ids: string[], task = record.contract.task, version?: number) {
+  const next = tx(() => {
+    const updated = db().prepare(`UPDATE subagent_tasks AS t
     SET contract=json_set(contract,'$.dependencyIds',json(?),'$.task',?), fingerprint='replanned:' || id, updated_at=?
     WHERE ${owned} AND id=? AND executor=? AND status='queued'`)
     .run(JSON.stringify(ids), task, Date.now(), owner.sessionId, owner.userId, record.id, worker);
-  if (!updated.changes) throw new SubagentRequestError("分支已退出排队，不能再改变依赖", 409);
+    if (!updated.changes) throw new SubagentRequestError("分支已退出排队，不能再改变依赖", 409);
+    return revisePlan(owner, record.id, version);
+  });
   record.contract = { ...record.contract, task };
   record.dependencyIds = ids;
+  return next;
 }
 
 /** 单 Host 启动时只扫描显式交给后台的工作流。过期、已暂停或已有新尝试的任务不再领取。 */
@@ -481,7 +558,7 @@ export function backgroundGroups() {
 }
 
 /** 停机只交还本次由 Host 中止的后台工作。用户主动取消、已结算的任务不会进入此路径。 */
-export function releaseBackground(id: string) {
+function releaseBackground(id: string) {
   db().prepare(`UPDATE subagent_tasks SET executor='shutdown:' || executor,status='interrupted',
     result=json_set(result,'$.status','interrupted'),snapshot=json_set(snapshot,'$.interruptedFrom',
       CASE WHEN json_extract(snapshot,'$.messages') IS NULL THEN 'queued' ELSE 'running' END),updated_at=?
@@ -491,9 +568,10 @@ export function releaseBackground(id: string) {
 
 /** 原地认领保留任务 ID、幂等键及下游引用。剩余预算随每次接管递减，不能通过重启刷新。 */
 export function reclaimBackground(owner: TaskOwner, prior: TaskRecord, fingerprint: string) {
+  if (restoreAccepted(owner, prior, fingerprint)) return { record: lookup(owner, prior.id)!, created: false };
   const { steps, toolCalls, inputTokens, outputTokens } = prior.progress;
   const limits = { ...prior.limits, steps: prior.limits.steps - steps, toolCalls: prior.limits.toolCalls - toolCalls,
-    tokens: prior.limits.tokens - inputTokens - outputTokens };
+    tokens: prior.limits.unlimitedTokens ? prior.limits.tokens : prior.limits.tokens - inputTokens - outputTokens };
   const resumes = (prior.assignment?.resumes ?? 0) + 1;
   if (resumes > 3 || limits.steps < 1 || limits.tokens < 1 || limits.toolCalls < 0) throw new SubagentRequestError("后台恢复预算已耗尽", 409);
   const row = db().prepare(`UPDATE subagent_tasks AS t SET status=?, executor=?, result=NULL, limits=?,
@@ -503,27 +581,41 @@ export function reclaimBackground(owner: TaskOwner, prior: TaskRecord, fingerpri
     RETURNING *`).get(prior.dependencyIds?.length ? "queued" : "running", worker, JSON.stringify(limits), resumes,
       JSON.stringify(emptyProgress()), Date.now(), owner.sessionId, owner.userId, prior.id, worker, fingerprint, Date.now());
   if (!row) throw new SubagentRequestError("后台任务已变化或不能重新认领", 409);
-  return { record: read(row), created: true };
+  const record = read(row);
+  reclaimWorkflow(owner, record);
+  return { record, created: true };
 }
 
 /** 只有当前执行器可以领取仍在等待的任务。取消或结算后，迟到的上游无法重新启动它。 */
-export function startQueuedTask(owner: TaskOwner, id: string) {
-  const row = db().prepare(`UPDATE subagent_tasks AS t SET status='running', updated_at=?
+export function startQueuedTask(owner: TaskOwner, id: string, version?: number, provisional = false) {
+  return tx(() => {
+    const row = db().prepare(`UPDATE subagent_tasks AS t SET status='running', updated_at=?
     WHERE ${owned} AND id=? AND executor=? AND status='queued' RETURNING *`)
     .get(Date.now(), owner.sessionId, owner.userId, id, worker);
-  return row && read(row);
+    if (row) claimQueued(owner, id, version, provisional);
+    return row && read(row);
+  });
 }
 
-export function checkpointTask(owner: TaskOwner, id: string, snapshot: Checkpoint) {
+export function checkpointTask(owner: TaskOwner, id: string, snapshot: Checkpoint, lease?: Lease) {
+  if (!ownsAttempt(owner, id, lease)) return false;
   return !!db().prepare(`UPDATE subagent_tasks AS t SET snapshot=?, updated_at=?
     WHERE ${owned} AND id=? AND executor=? AND status='running'`).run(
       JSON.stringify(snapshot), Date.now(), owner.sessionId, owner.userId, id, worker).changes;
 }
 
 /** 比较状态再结算，迟到的进度或重复取消无法覆盖已经提交的结果。 */
-export function settleTask(owner: TaskOwner, id: string, result: TaskResult, messages?: StoredMessage[], writes?: TaskWrites) {
-  return !!db().prepare(`UPDATE subagent_tasks AS t SET status=?, snapshot=?, result=?, updated_at=?
+export function settleTask(owner: TaskOwner, id: string, result: TaskResult, messages?: StoredMessage[], writes?: TaskWrites, lease?: Lease, handoff = false) {
+  return tx(() => {
+    const saved = db().prepare(`UPDATE subagent_tasks AS t SET status=?, snapshot=?, result=?, updated_at=?
     WHERE ${owned} AND id=? AND executor=? AND status IN ('queued','running')`).run(
     result.status, JSON.stringify({ progress: result.progress, evidence: result.evidence, messages, ...writes }), JSON.stringify(result),
       Date.now(), owner.sessionId, owner.userId, id, worker).changes;
+    if (saved) {
+      const transfer = finishWorkflow(owner, id, result, lease, handoff);
+      // 旧行未关联工作流，沿用原停机移交协议。新行需要父轮已正式移交。
+      if (transfer || (handoff && !inspectWorkflowTask(owner, id))) releaseBackground(id);
+    }
+    return !!saved;
+  });
 }

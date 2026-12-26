@@ -5,6 +5,7 @@ import { workspaceOf } from "./files";
 
 /** 把可以长期使用的 HTML 应用部署到当前账号，下次可从产出物页打开。 */
 export const deployApp: Tool<{ title: string; html: string; app_id?: string }> = {
+  meta: { effect: "external_write" },
   spec: {
     name: "deploy_app",
     description:
@@ -44,6 +45,7 @@ export const deployApp: Tool<{ title: string; html: string; app_id?: string }> =
 /** 新对话也可以找到项目已有应用，读取当前源码后按原 ID 更新。 */
 export const inspectApp: Tool<{ app_id?: string }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "inspect_app",
     description: "列出当前项目的网页应用，或用 app_id 读取当前 HTML。修改已有应用时先读源码，再把原 app_id 传给 deploy_app。非项目对话列出账号应用。",

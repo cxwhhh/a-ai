@@ -16,6 +16,7 @@ export const askUser: Tool<{
   multiple?: boolean
 }> = {
   endsTurn: true,
+  meta: { effect: "control" },
   spec: {
     name: "ask_user",
     description:

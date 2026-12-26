@@ -1,3 +1,5 @@
+import { DEFAULT_FIRST_TOKEN_TIMEOUT_MS } from "./role-budget";
+
 export type TaskStatus = "queued" | "running" | "completed" | "partial" | "blocked" | "failed" | "timed-out" | "cancelled" | "interrupted";
 export type TerminalTaskStatus = Exclude<TaskStatus, "queued" | "running">;
 /** 恢复资格与写入检查点读取共用这组终态。已完成或正在执行的任务不参与重试核验。 */
@@ -56,7 +58,8 @@ export class TaskWatchdog {
   private waits = 0;
   private closed = false;
 
-  constructor(private readonly idleMs: number, private readonly stop: AbortController) {
+  constructor(private readonly idleMs: number, private readonly stop: AbortController,
+    readonly firstTokenTimeoutMs = DEFAULT_FIRST_TOKEN_TIMEOUT_MS) {
     this.arm(idleMs);
   }
 

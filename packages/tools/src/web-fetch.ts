@@ -13,6 +13,7 @@ export const webFetch: Tool<{
   purpose?: string
 }> = {
   parallelSafe: true,
+  meta: { effect: "readonly", rejectUnknownArgs: true },
   spec: {
     name: "web_fetch",
     description:

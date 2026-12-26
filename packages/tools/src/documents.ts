@@ -29,6 +29,7 @@ type Args = {
 
 export const readDocument: Tool<Args> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "read_document",
     description:

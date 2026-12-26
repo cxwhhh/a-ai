@@ -3,6 +3,7 @@ import { db } from "../../storage/src/db";
 import { SUBAGENT_REFERENCE_TAG } from "../../protocol/src/lib/message-tags";
 import { analyzeRequestContext } from "./analysis";
 import type { ToolCall } from "../../llm/src/types";
+import type { ToolSelectionStats, TraceScope } from "./types";
 import type { RequestResponse, RequestSnapshot, TraceEntry, TraceEntryMeta, TraceFinishFacts, TracePreview, TraceRecordDetail, TraceToolResult } from "./types";
 
 const encode = (value: unknown) => gzipSync(JSON.stringify(value));
@@ -46,6 +47,15 @@ export function finishTraceEntry(sessionId: string, id: string, outcome: NonNull
   db().prepare(`UPDATE conversation_trace_entries SET finished_at=?,outcome=?,result=?,meta=json_patch(meta,?)
     WHERE session_id=? AND id=? AND finished_at IS NULL`)
     .run(Date.now(), outcome, encode(result), JSON.stringify(facts ? { ...facts, preview: resultPreview(facts, result) } : {}), sessionId, id);
+}
+
+/** 仅补入本轮主请求的只读诊断，保留首个结算结果和已压缩的请求正文。 */
+export function saveToolSelection(scope: TraceScope, id: string, stats: ToolSelectionStats) {
+  db().prepare(`UPDATE conversation_trace_entries SET meta=json_set(meta,'$.options.toolSelection',json(?))
+    WHERE id=? AND session_id=? AND json_extract(meta,'$.kind')='request'
+    AND json_extract(meta,'$.phase')='chat' AND json_extract(meta,'$.runId')=?
+    AND json_extract(meta,'$.inputId')=? AND json_type(meta,'$.options.toolSelection') IS NULL`)
+    .run(JSON.stringify(stats), id, scope.sessionId, scope.runId, scope.inputId);
 }
 
 function toEntry(row: Record<string, unknown>): TraceEntry {

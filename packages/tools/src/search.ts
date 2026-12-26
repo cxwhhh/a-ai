@@ -110,6 +110,7 @@ export const glob: Tool<{
   path?: string
 }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "glob",
     description:
@@ -165,6 +166,7 @@ export const grep: Tool<{
   max_results?: number;
 }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "grep",
     description:

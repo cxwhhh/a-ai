@@ -13,7 +13,7 @@ import { Canvas } from "../outputs/Canvas";
 import { IconPicker } from "../sidebar/IconPicker";
 import { IChevron, IFile, IInfo, IPlus, IX } from "../shared/Icons";
 import { TraceMarkdown, TraceSection } from "../trace/TraceDetailContent";
-import { subagentStatusLabels } from "./SubagentTasks";
+import { formatSubagentStatus } from "./SubagentTasks";
 import { statusTone } from "./SubagentConsole";
 import type { SubagentSelection } from "./SubagentThreads";
 import type { SubagentDetailTab } from "../workspace/workbench-fsm";
@@ -176,6 +176,23 @@ export function SubagentConversation(props: {
     finally { setSending(false); }
   }
 
+  async function acknowledgeWrites() {
+    setSending(true);
+    setError(null);
+    try {
+      const { task: updated } = await api.acknowledgeSubagentWrites(sessionId, attemptId);
+      setTask((current) => current?.id === attemptId ? {
+        ...current, ...updated,
+        messages: current.messages,
+        revisionVerification: current.revisionVerification,
+        writeVerifications: current.writeVerifications,
+        writeReviewPending: false,
+      } : current);
+      onSyncTask?.({ ...updated, writeReviewPending: false });
+    } catch (error) { setError(error instanceof Error ? error.message : "无法解除文件锁定"); }
+    finally { setSending(false); }
+  }
+
   async function setChatActive(active: boolean) {
     setSending(true);
     setError(null);
@@ -215,7 +232,9 @@ export function SubagentConversation(props: {
   }, [task, verificationPath]);
 
   const tone = task ? statusTone(task.status, Boolean(task.pendingApproval)) : "muted";
-  const statusLabel = task ? (task.pendingApproval ? "待审批" : subagentStatusLabels[task.status]) : "读取中";
+  const statusLabel = task ? formatSubagentStatus(task.status, task.workflow, Boolean(task.pendingApproval)) : "读取中";
+  const liveStatus = task && (running || task.status === "queued") && task.workflow &&
+    ["waiting", "verifying", "stopping", "paused"].includes(task.workflow.state);
 
   const composerTop = (
     <>
@@ -300,19 +319,26 @@ export function SubagentConversation(props: {
                   : loadingFile ? "正在读取所选文件…"
                   : revisionPath ? `告诉子 Agent 如何调整 ${revisionPath.split("/").pop()}…`
                   : "给子 Agent 发消息…",
-                notice: verification ? (
-                  <p className="panel-empty" role="status">
-                    {revisionStatus[verification.status]}{" "}
-                    {verificationPath && <button type="button" className="btn ghost" onClick={() => openFile(verificationPath)}>打开文件</button>}
-                  </p>
-                ) : writeVerifications ? (
+                // 单文件核验与中断保护可同时存在，不能用互斥分支遮住人工解锁入口。
+                notice: verification || writeVerifications || task?.writeReviewPending || liveStatus ? (
                   <div className="panel-empty" role="status">
-                    {writeVerifications.map((item) => (
+                    {liveStatus && <div>当前状态：{statusLabel}{task.workflow && task.workflow.epoch > 0 ? `（第 ${task.workflow.epoch} 代）` : ""}</div>}
+                    {verification && <div>
+                      {revisionStatus[verification.status]}{" "}
+                      {verificationPath && <button type="button" className="btn ghost" onClick={() => openFile(verificationPath)}>打开文件</button>}
+                    </div>}
+                    {writeVerifications?.map((item) => (
                       <div key={item.path}>
                         <code>{item.path}</code> · {revisionStatus[item.status]}{" "}
                         <button type="button" className="btn ghost" onClick={() => openFile(item.path)}>打开文件</button>
                       </div>
                     ))}
+                    {task?.writeReviewPending && <div>
+                      中断后文件写入处于保护锁定状态，核对磁盘文件后可解除锁定。{" "}
+                      {!archived && <button type="button" className="btn ghost" disabled={sending} onClick={() => void acknowledgeWrites()}>
+                        已核对，解除文件锁定
+                      </button>}
+                    </div>}
                   </div>
                 ) : undefined,
               }}

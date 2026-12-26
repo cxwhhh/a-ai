@@ -33,21 +33,35 @@ export function parseToolArgs(raw: string | undefined): {
   const unfenced = s.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   // 取第一个括号配平的 {...}：解决“参数重复两遍”和“后面跟了多余文字”
   const first = firstObject(unfenced);
-  for (const candidate of [unfenced, first, first ? stripTrailingCommas(first) : null]) {
-    const v = candidate ? tryObject(candidate) : null;
-    if (v) return {
-      ok: true,
-      args: v
-    };
+  const source = first ?? unfenced;
+  const { out, offsets } = repairObject(source);
+  try {
+    const value = JSON.parse(out);
+    if (value === null) return { ok: true, args: {} };
+    if (typeof value === "object" && !Array.isArray(value)) return { ok: true, args: value };
+    return { ok: false, error: "参数必须是一个 JSON 对象，不能传数组或单个值。无参数时传 {}。" };
+  } catch (error) {
+    const message = error instanceof SyntaxError ? error.message : "JSON 解析失败";
+    const location = syntaxOffset(message, out);
+    const original = String(raw ?? "");
+    const start = original.indexOf(s) + s.indexOf(unfenced) + unfenced.indexOf(source);
+    const at = start + (offsets[location] ?? source.length);
+    const window = original.slice(Math.max(0, at - 80), at) + "⟦此处⟧" + original.slice(at, at + 80);
+    const reason = message.split(/ at position |, (?:\.\.\.)?"/)[0].slice(0, 120);
+    return { ok: false, error: `参数不是合法 JSON。原文偏移 ${at}（从 0 开始），${reason}。附近内容：${window}\n参数必须是一个 JSON 对象，无参数时传 {}。` };
   }
+}
 
-  const shown = s.length > 300 ? s.slice(0, 300) + "…" : s;
-  return {
-    ok: false,
-    error:
-      `参数不是合法 JSON。收到的原文是：${shown}\n` +
-      "参数必须是一个 JSON 对象，例如 {\"path\": \"a.txt\"}；这个工具不需要参数时传 {}。",
-  };
+/** V8 部分版本只给错误附近的片段，前置省略号表示保留了出错位置前十个字符。 */
+function syntaxOffset(message: string, text: string): number {
+  const position = /at position (\d+)/.exec(message);
+  if (position) return Number(position[1]);
+  const token = /^Unexpected token '(.)', (\.\.\.)?"([\s\S]*)"(?:\.\.\.)? is not valid JSON$/.exec(message);
+  if (token) {
+    const from = text.indexOf(token[3]);
+    if (from >= 0) return from + (token[2] ? 10 : Math.max(0, token[3].indexOf(token[1])));
+  }
+  return text.length;
 }
 
 function tryObject(s: string): Record<string, unknown> | null {
@@ -60,34 +74,31 @@ function tryObject(s: string): Record<string, unknown> | null {
   }
 }
 
-/** 只移除 JSON 结构层（字符串字面量之外）紧邻 } 或 ] 的尾逗号，避免误删文件代码内容中的逗号。 */
-function stripTrailingCommas(s: string): string {
+/** 保留已转义内容。只转义字符串中的裸换行和制表符、去掉结构尾逗号，并记录修复前的偏移。 */
+function repairObject(s: string) {
   let out = "";
+  const offsets: number[] = [];
   let inStr = false;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (inStr) {
-      out += c;
-      if (c === "\\" && i + 1 < s.length) {
-        out += s[++i];
-      } else if (c === '"') {
-        inStr = false;
-      }
-      continue;
-    }
-    if (c === '"') {
-      inStr = true;
-      out += c;
-      continue;
-    }
-    if (c === ",") {
+    if (!inStr && c === ",") {
       let j = i + 1;
       while (j < s.length && /\s/.test(s[j])) j++;
       if (s[j] === "}" || s[j] === "]") continue;
     }
-    out += c;
+    offsets.push(i);
+    if (inStr && c === "\\" && i + 1 < s.length) {
+      offsets.push(i + 1);
+      out += c + s[++i];
+    } else if (inStr && (c === "\n" || c === "\r" || c === "\t")) {
+      offsets.push(i);
+      out += c === "\n" ? "\\n" : c === "\r" ? "\\r" : "\\t";
+    } else {
+      if (c === '"') inStr = !inStr;
+      out += c;
+    }
   }
-  return out;
+  return { out, offsets };
 }
 
 /** 从头扫描，返回第一个括号配平的 {...}（会跳过字符串里的括号和转义） */
@@ -110,8 +121,8 @@ function firstObject(s: string): string | null {
 
 /**
  * 存进历史之前先把能修的参数修成标准 JSON：
- * 这条 assistant 消息下次会原样发回模型，带着 "{}{}" 这种参数，有的 API 会直接返回 400，模型也会照着学错。
- * 修不了的保持原样，执行时会报错并告诉模型原文。
+ * 避免模型下次照着 "{}{}" 这样的错误格式生成。修不了的保持原样，执行时按原文定位报错。
+ * 严格网关的历史回放兜底由 OpenAI 适配器单独处理，不能用出站占位值执行工具。
  */
 export function normalizeArgs(raw: string | undefined): string {
   const r = parseToolArgs(raw);

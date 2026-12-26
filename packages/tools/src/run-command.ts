@@ -37,6 +37,11 @@ export const runCommand: Tool<{
   temporary?: boolean;
   outputs?: string[];
 }> = {
+  meta: {
+    effect: "exec",
+    compatUnknownKeys: ["description"],
+    writeTargets: () => [{ raw: ".", includeDescendants: true }],
+  },
   spec: {
     name: "run_command",
     description:

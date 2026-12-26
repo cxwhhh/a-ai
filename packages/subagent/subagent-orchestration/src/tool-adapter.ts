@@ -44,7 +44,11 @@ async function manage(args: Record<string, unknown>, ctx: DelegationContext, ser
   const { action, taskIds } = args;
   if (action !== "status" && action !== "wait" && action !== "cancel" && action !== "send" && action !== "add_dependency" &&
       action !== "remove_dependency" && action !== "replace_task" && action !== "history") throw new SubagentRequestError("无效的管理操作");
-  const ids = taskIds === undefined && (action === "status" || action === "wait") ? board.ids : taskIds;
+  const requestedIds = taskIds === undefined && (action === "status" || action === "wait") ? board.ids : taskIds;
+  const ids = Array.isArray(requestedIds) ? requestedIds.map(id => typeof id === "string" ? board.resolveId(id) : id) : requestedIds;
+  if (taskIds === undefined && (!Array.isArray(ids) || !ids.length)) {
+    throw new SubagentRequestError("当前本轮没有已登记的异步任务，请先用 delegate_tasks(dispatch=\"async\") 派发，或显式指定 1 至 40 个不同的任务 ID");
+  }
   if (!Array.isArray(ids) || !ids.length || (taskIds !== undefined && ids.length > 40) || new Set(ids).size !== ids.length ||
       !ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 120)) throw new SubagentRequestError("指定 1 至 40 个不同的任务 ID");
   const options = {
@@ -62,7 +66,7 @@ async function manage(args: Record<string, unknown>, ctx: DelegationContext, ser
   if (action === "add_dependency" || action === "remove_dependency" || action === "replace_task") {
     const value = action === "replace_task" ? args.replacement : args.upstreamId;
     if (ids.length !== 1 || typeof value !== "string") throw new SubagentRequestError("指定单一目标任务和上游 ID 或新工作说明");
-    service.replan(ctx, ctx.parent, ids[0], action, value);
+    service.replan(ctx, ctx.parent, ids[0], action, action === "replace_task" ? value : board.resolveId(value));
     return { ...ok, content: "已更新排队分工" };
   }
   if (action === "send") {
@@ -170,7 +174,10 @@ export async function runSubagentTool(call: ToolCall, ctx: DelegationContext) {
       const batchStatus = results.every(({ status }) => status === "completed") ? "completed"
         : results.some(({ status, facts, writtenPaths }) => status === "completed" || facts.length || writtenPaths?.length) ? "partial" : "failed";
       const status = ctx.signal?.aborted ? "cancelled" as const : batchStatus === "failed" ? "unknown" as const : "ok" as const;
-      const content = delegationJson("按用户目标汇总已核验的事实。根据各分支的缺失事实键和验收项补齐必要证据；仍无法确认的事项如实说明。", {
+      const instruction = batchStatus === "completed" && results.every(r => r.facts.length && !r.writtenPaths?.length)
+        ? "各分支已完成，引用已匹配原文。直接依据下列事实和引文作答。仅在有矛盾、证据不足或用户要求独立复核时补读相关原文。"
+        : "按用户目标汇总已核验的事实。根据各分支的缺失事实键和验收项补齐必要证据，仍无法确认的事项如实说明。";
+      const content = delegationJson(instruction, {
         objective: plan.objective, synthesis: plan.synthesis, batchStatus, results,
       });
       return { status, isError: status !== "ok", content, writtenPaths: results.flatMap(({ writtenPaths }) => writtenPaths ?? []) };
@@ -180,7 +187,7 @@ export async function runSubagentTool(call: ToolCall, ctx: DelegationContext) {
     if (failed) return { status: "error" as const, isError: true, content: `子任务 ${task.id} 无法保存终态` };
     if (!task.result) return { status: "skipped" as const, isError: true, content: `子任务 ${task.id} 已登记，当前状态为 ${task.status}` };
     const status = resultToolStatus(task.result.status);
-    return { status, isError: status !== "ok", content: formatTaskResult(task.id, task.result) };
+    return { status, isError: status !== "ok", writtenPaths: task.result.writtenPaths, content: formatTaskResult(task.id, task.result) };
   } catch (error) {
     if (ctx.signal?.aborted || ctx.parent.signal.aborted) return { status: "cancelled" as const, isError: true, content: "父轮已停止或到期" };
     if (!(error instanceof SubagentRequestError)) return { status: "error" as const, isError: true, content: "子任务无法登记或保存结果" };

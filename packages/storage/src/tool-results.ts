@@ -107,7 +107,7 @@ export function describeToolResult(name: string, content: string): StoredMessage
   return { name, fields };
 }
 
-type DelegationRow = { taskId?: string; name?: string; status?: string; canRecover?: boolean; summary?: string;
+type DelegationRow = { taskKey?: string; taskId?: string; name?: string; status?: string; canRecover?: boolean; summary?: string;
   writtenPaths?: string[]; missingFactKeys?: string[]; facts?: { key: string; value: string }[];
   verification?: { command: string; exitCode: number | null; timedOut: boolean }[];
   acceptance?: { met: boolean }[]; blockers?: { detail: string }[]; unresolved?: string[]; dialogue?: { unanswered: number } };
@@ -119,12 +119,15 @@ function delegationPreview(content: string) {
   try {
     const rows = batch.results ?? [batch];
     const text = (value: string | undefined, max: number) => (value ?? "").replace(/\s+/g, " ").slice(0, max);
-    const statuses = rows.map((row) => `${text(row.name, 24) || "子任务"} ${row.status ?? "unknown"} ${row.taskId ?? ""}${row.canRecover ? " 可恢复" : ""}`);
+    const statuses = rows.map((row) => `${row.taskKey ? text(row.taskKey, 64) + " " : ""}${text(row.name, 24) || "子任务"} ${row.status ?? "unknown"} ${row.taskId ?? ""}${row.canRecover ? " 可恢复" : ""}`);
     const details = rows.map((row) => {
       const facts = row.facts?.map((fact) => `${text(fact.key, 100)}=${text(fact.value, 90)}`) ?? [];
       const files = row.writtenPaths?.slice(0, 6).map((file) => `文件 ${text(file, 140)}`) ?? [];
+      // 同一测试先失败再通过时，保留各次退出码，减少主模型为还原过程而分页回读。
       const verification = row.verification?.at(-1);
-      const checked = verification ? `验证 ${text(verification.command, 100)} · ${verification.timedOut ? "超时" : `退出码 ${verification.exitCode ?? "未知"}`}` : "";
+      const attempts = (row.verification?.length ?? 0) > 1
+        ? " · 历次退出码 " + row.verification!.map(v => v.timedOut ? "超时" : v.exitCode ?? "未知").join("→") : "";
+      const checked = verification ? `验证 ${text(verification.command, 100)} · ${verification.timedOut ? "超时" : `退出码 ${verification.exitCode ?? "未知"}`}${attempts}` : "";
       const gaps = row.missingFactKeys?.length ? [`缺 ${row.missingFactKeys.map((key) => text(key, 70)).join("、")}`] : [];
       const blocker = text(row.blockers?.[0]?.detail ?? row.unresolved?.[0], 115);
       const summary = facts.length ? "" : text(row.summary, 140);

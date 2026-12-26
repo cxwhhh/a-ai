@@ -403,7 +403,7 @@ test("大型委派结果落库提取分支字段，read_tool_result 支持按关
     objective: "调研三家竞品",
     batchStatus: "partial",
     results: [
-      { taskId: "sub-1", name: "查价格", status: "completed", facts: [{ key: "price", value: "99元", quote: "基础版99元".repeat(400) }], missingFactKeys: [] },
+      { taskId: "sub-1", taskKey: "price-check", verification: [1, 0].map(exitCode => ({ command: "test", exitCode, timedOut: false })), name: "查价格", status: "completed", facts: [{ key: "price", value: "99元", quote: "基础版99元".repeat(400) }], missingFactKeys: [] },
       { taskId: "sub-2", name: "查合规", status: "partial", facts: [], missingFactKeys: ["iso27001"] },
     ],
   }, null, 2)}\n\`\`\``;
@@ -411,6 +411,8 @@ test("大型委派结果落库提取分支字段，read_tool_result 支持按关
   assert.ok(ref);
   assert.equal(ref.fields.batchStatus, "partial");
   assert.equal(ref.fields.branchCount, 2);
+  assert.match(ref.preview, /price-check 查价格/);
+  assert.match(ref.preview, /历次退出码 1→0/);
   assert.ok(ref.fields.branches.some((line) => line.includes("查合规(partial,facts=0,missing=1)")));
 
   const msg = { id: "m-del-big", role: "tool", toolCallId: "del-1", status: "ok", content: delegationText, toolResult: ref, createdAt: 1 };

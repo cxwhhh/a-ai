@@ -3,6 +3,7 @@ import type { Tool } from "../../tool-runtime/src/types";
 /** 最简单的工具：没有副作用，用来理解“模型调用 → 程序执行 → 结果回给模型”的完整过程 */
 export const currentTime: Tool<{ timezone?: string }> = {
   parallelSafe: true,
+  meta: { effect: "readonly", deferredBrief: "精确到分钟的当前时间、其他时区的时间" },
   spec: {
     name: "current_time",
     description:

@@ -24,6 +24,7 @@ export const runPython: Tool<{
   temporary?: boolean;
   outputs?: string[];
 }> = {
+  meta: { effect: "exec", writeTargets: () => [{ raw: ".", includeDescendants: true }] },
   spec: {
     name: "run_python",
     description:

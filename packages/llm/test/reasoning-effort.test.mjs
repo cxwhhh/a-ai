@@ -133,3 +133,64 @@ test("官方 GPT-6 发送各档位，完成后重放工具调用和加密思考�
   globalThis.fetch.mock.mockImplementation(async () => sse({ type: "response.output_item.done", item: call }));
   await assert.rejects(read(model("max")), { name: "ModelStreamInterrupted" });
 });
+
+test("连接并发配置校验后仅传给本地调度器", () => {
+  for (const limit of [1, 4, 0, 2.5, 65, undefined]) {
+    const settings = config("custom", "sample", "default", { baseUrl: "https://example.com/v1" });
+    settings.connections[0].maxConcurrency = limit;
+    const provider = getProvider(normalizeSettings(settings));
+    assert.equal(provider.connectionId, "test");
+    assert.equal(provider.maxConcurrency, [1, 4].includes(limit) ? limit : undefined);
+    assert.equal(JSON.stringify(provider.requestOptions?.({ messages: [] }) ?? {}).includes("maxConcurrency"), false);
+  }
+});
+
+test("严格网关历史回放只替换非法出站参数，保留原始响应、并列调用及工具错误回执", async (t) => {
+  t.mock.method(dns, "lookup", async () => [{ address: "93.184.215.14", family: 4 }]);
+  const malformed = '{"assignments":[{"task":"' + "长".repeat(2050) + '"}';
+  const valid = '{ "n":9007199254740993, "line":"a\\nb" }';
+  const receipt = "参数不是合法 JSON。原文偏移 2070，⟦此处⟧";
+  const fixed = '{"assignments":[{"task":"重新核对"}]}';
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const body = JSON.parse(init.body);
+    requests.push(body);
+    const replay = body.messages?.find((m) => m.role === "assistant")?.tool_calls?.map((c) => c.function)
+      ?? body.input?.filter((item) => item.type === "function_call") ?? [];
+    try {
+      for (const item of replay) JSON.parse(item.arguments);
+    } catch {
+      return new Response("Assistant tool call function.arguments must be valid JSON.", { status: 400 });
+    }
+    const args = replay.length ? fixed : malformed;
+    if (body.input) return sse({ type: "response.completed", response: { output: [
+      { type: "function_call", call_id: "bad", name: "delegate_tasks", arguments: args },
+    ] } });
+    return sse({ choices: [{ delta: { tool_calls: [
+      { index: 0, id: "bad", function: { name: "delegate_tasks", arguments: args } },
+    ] }, finish_reason: "tool_calls" }] }, "[DONE]");
+  });
+  for (const settings of [config("deepseek", "deepseek-v4-pro", "default"),
+    config("custom", "gpt-6.2-sol", "default", { baseUrl: "https://api.openai.com/v1" })]) {
+    const model = getProvider(settings);
+    const first = await read(model);
+    const bad = first.find((chunk) => chunk.type === "tool_call").call;
+    assert.equal(bad.arguments, malformed);
+    const history = [...messages, { role: "assistant", content: "", reasoning: "检查", raw: first.find((x) => x.type === "raw")?.raw,
+      toolCalls: [bad, { id: "ok", name: "inspect", arguments: valid }] },
+      { role: "tool", toolCallId: "bad", content: receipt }, { role: "tool", toolCallId: "ok", content: "成功" }];
+    const before = structuredClone(history);
+    const second = await read(model, { ...request, messages: history });
+    assert.deepEqual(history, before);
+    assert.equal(second.find((chunk) => chunk.type === "tool_call").call.arguments, fixed);
+    const body = requests.at(-1);
+    const calls = body.input ? body.input.filter((c) => c.type === "function_call").map((c) => [c.call_id, c.name, c.arguments])
+      : body.messages.at(-3).tool_calls.map((c) => [c.id, c.function.name, c.function.arguments]);
+    assert.deepEqual(calls, [["bad", "delegate_tasks", "{}"], ["ok", "inspect", valid]]);
+    if (body.input) assert.deepEqual(body.input.at(-2), { type: "function_call_output", call_id: "bad", output: receipt });
+    else {
+      assert.equal(body.messages.at(-3).reasoning_content, "检查");
+      assert.deepEqual(body.messages.at(-2), { role: "tool", tool_call_id: "bad", content: receipt });
+    }
+  }
+});

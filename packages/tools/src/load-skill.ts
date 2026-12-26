@@ -17,6 +17,7 @@ export const SKILL_MARK = "【技能】";
  */
 export const loadSkill: Tool<{ name: string }> = {
   parallelSafe: true,
+  meta: { effect: "readonly" },
   spec: {
     name: "load_skill",
     description:

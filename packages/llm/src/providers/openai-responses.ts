@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatRequest, LLMProvider, ModelRequestOptions, StreamChunk, Usage } from "../types";
 import { ModelStreamInterrupted } from "../stream";
-import { joinUrl, readError, sseData } from "./openai-compatible";
+import { joinUrl, readError, replayArguments, sseData } from "./openai-compatible";
 import { fetchModel } from "./provider-fetch";
 
 interface ResponsesOptions {
@@ -140,14 +140,13 @@ export function toResponsesInput(message: ChatMessage, source: string, answeredT
     const out: unknown[] = [];
     for (const item of raw.items) {
       if (item.type === "function_call") {
-        if (hasExplicitCalls) {
-          const call = calls.get(item.call_id);
-          if (!call) continue;
-          calls.delete(item.call_id);
-          out.push(call.arguments === item.arguments ? item : { ...item, arguments: call.arguments });
-        } else if (!answeredToolIds || answeredToolIds.has(item.call_id)) {
-          out.push(item);
-        }
+        const call = calls.get(item.call_id);
+        if (hasExplicitCalls && !call) continue;
+        if (!hasExplicitCalls && answeredToolIds && !answeredToolIds.has(item.call_id)) continue;
+        calls.delete(item.call_id);
+        // 兼容仅保存原始块的历史。当前参数若被裁剪，不能回退到原始大参数。
+        const args = replayArguments(call ? call.arguments : item.arguments);
+        out.push(args === item.arguments ? item : { ...item, arguments: args });
       } else if (item.type === "message" && textTrimmed) {
         if (!emittedTrimmedText && message.content) {
           out.push({ role: "assistant", content: message.content });
@@ -158,14 +157,14 @@ export function toResponsesInput(message: ChatMessage, source: string, answeredT
       }
     }
     for (const call of calls.values()) {
-      out.push({ type: "function_call", call_id: call.id, name: call.name, arguments: call.arguments });
+      out.push({ type: "function_call", call_id: call.id, name: call.name, arguments: replayArguments(call.arguments) });
     }
     return out;
   }
   return [
     ...(message.content ? [{ role: "assistant", content: message.content }] : []),
     ...(message.toolCalls ?? []).map((call) => ({
-      type: "function_call", call_id: call.id, name: call.name, arguments: call.arguments,
+      type: "function_call", call_id: call.id, name: call.name, arguments: replayArguments(call.arguments),
     })),
   ];
 }

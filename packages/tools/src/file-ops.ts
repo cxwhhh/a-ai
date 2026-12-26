@@ -6,7 +6,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { resolvePath } from "../../workspace/src/access";
 import { sandboxInfo } from "../../sandbox/src/sandbox";
 import { httpHint, safeFetch, UA } from "./web-fetch";
-import type { Tool } from "../../tool-runtime/src/types";
+import type { Tool, WriteTarget } from "../../tool-runtime/src/types";
 
 /**
  * 整理文件：建目录、移动 / 改名、复制、删除。
@@ -21,7 +21,26 @@ type OpArgs = {
   purpose?: string
 };
 
+/** 移动同时改变源和目标。复制只读源，建目录和删除涵盖目录下的独占文件。 */
+function fileTargets({ action, path, to }: Record<string, unknown>): WriteTarget[] {
+  const targets: WriteTarget[] = [];
+  if (action === "delete" || action === "move" || action === "mkdir") targets.push({ raw: path, includeDescendants: true });
+  if (action === "move" || action === "copy") targets.push({ raw: to, includeDescendants: true });
+  return targets;
+}
+
+/** 未指定文件名时要等响应头，提前保护 downloads 子树，不阻塞其他工作目录。 */
+export function resolveDownloadLockTarget(args: { path?: unknown }): WriteTarget {
+  return typeof args.path === "string" && args.path.trim()
+    ? { raw: args.path, includeDescendants: false } : { raw: "downloads", includeDescendants: true };
+}
+
 export const fileOp: Tool<OpArgs> = {
+  meta: {
+    effect: "workspace_write",
+    deferredBrief: "建目录、移动、复制、重命名、删除文件",
+    approvalPolicy: "explicit", writeTargets: fileTargets,
+  },
   spec: {
     name: "file_op",
     description:
@@ -141,6 +160,11 @@ export const downloadFile: Tool<{
   path?: string;
   purpose?: string
 }> = {
+  meta: {
+    effect: "workspace_write",
+    deferredBrief: "从网址下载文件（PDF、表格、图片）到工作区",
+    writeTargets: args => [resolveDownloadLockTarget(args)],
+  },
   spec: {
     name: "download_file",
     description:
@@ -173,7 +197,7 @@ export const downloadFile: Tool<{
     const len = Number(res.headers.get("content-length") || 0);
     if (len > MAX_DOWNLOAD) throw new Error(`文件太大（${(len / 1048576).toFixed(1)} MB），超过 50 MB 上限。告诉用户文件太大，或者找一个更小的版本`);
 
-    const name = p || path.posix.join("downloads", fileNameOf(res, url));
+    const name = p?.trim() || path.posix.join("downloads", fileNameOf(res, url));
     const dst = resolvePath(ctx.workspace, name, "write");
     await fs.mkdir(/*turbopackIgnore: true*/ path.dirname(dst.full), { recursive: true });
     // 边下边数字节：content-length 可能没有或不准，超过上限就中断并删掉半个文件

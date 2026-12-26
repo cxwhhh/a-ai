@@ -27,6 +27,11 @@ type Args = {
 };
 
 export const writeDocument: Tool<Args> = {
+  meta: {
+    effect: "workspace_write",
+    deferredBrief: "生成 Word / Excel / PPT 文件（docx、xlsx、pptx）",
+    writeTargets: ({ path }) => [{ raw: path }],
+  },
   spec: {
     name: "write_document",
     description:

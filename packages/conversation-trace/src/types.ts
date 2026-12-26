@@ -1,4 +1,4 @@
-import type { ChatMessage, ModelRequestOptions, Role, ToolCall, ToolSpec, Usage } from "../../llm/src/types";
+import type { CapacitySample, ChatMessage, ModelRequestOptions, Role, ToolCall, ToolSpec, Usage } from "../../llm/src/types";
 import type { AgentConsumedInput, AgentWorkStatus, ReasoningEffort } from "../../protocol/src/agent-events";
 import type { ErrorKind, ToolStatus } from "../../protocol/src/lib/shared";
 
@@ -32,8 +32,17 @@ export interface TracePreview {
   result?: string;
 }
 
+/** 本轮最后一条主请求的诊断，只保存工具名，旧轨迹没有该字段。 */
+export interface ToolSelectionStats {
+  readonly suggested: readonly string[];
+  readonly hit: readonly string[];
+  readonly wasted: readonly string[];
+  readonly fallbackLoaded: readonly string[];
+}
+
 export type TraceEntryMeta = Omit<TraceScope, "sessionId"> & TraceLocation & { preview?: TracePreview } & (
-  | { kind: "request"; phase: TracePhase; subagentKind?: SubagentTraceKind; assistantId?: string; metrics?: RequestMetrics }
+  | { kind: "request"; phase: TracePhase; subagentKind?: SubagentTraceKind; assistantId?: string; metrics?: RequestMetrics;
+      options?: { readonly toolSelection: ToolSelectionStats } }
   | { kind: "tool"; callId: string; name: string; toolStatus?: ToolStatus; errorKind?: ErrorKind }
 );
 
@@ -78,6 +87,8 @@ export type ResponseBlock =
 
 /** 只把小型指标写入索引。旧记录的指标从已有压缩响应读取。 */
 export interface RequestMetrics {
+  /** 旧记录、未接入容量管理的调用以及排队中取消的请求没有领取样本。 */
+  capacity?: CapacitySample;
   providerStartedAt?: number;
   streamMs?: number;
   /** 首次可用增量，可能是思考、正文或工具参数。旧记录从轨迹创建时间计起。 */

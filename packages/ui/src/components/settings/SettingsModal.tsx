@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../lib/client";
 import { useDebouncedSave } from "../../lib/debounced-save";
-import { currentOption, DEFAULT_SETTINGS, MODEL_VENDORS, modelOptions, reasoningOptions, type ModelVendorId, type Settings } from "../../../../protocol/src/lib/settings";
+import { currentOption, DEFAULT_SETTINGS, MODEL_VENDORS, modelOptions, reasoningOptions, SUBAGENT_MODEL_ROLES, type ModelVendorId, type Settings, type SubagentModelRole } from "../../../../protocol/src/lib/settings";
 import type { ToolInfo, UserMemory } from "../../../../protocol/src/lib/shared";
 import { Avatar, type SettingsTab } from "../sidebar/UserMenu";
 import { VendorIcon } from "../shared/VendorIcon";
@@ -316,6 +316,10 @@ export function SettingsModal(props: {
                     <DefaultModelRows settings={s} update={update} portalContainer={modalLayer} />
                   </Section>
 
+                  <Section title="子 Agent 角色模型路由" hint="按子 Agent 角色指定专用模型（留空默认跟随主对话模型）。调研、压缩与复核可选轻量模型以降低成本与延迟。">
+                    <SubagentModelRows settings={s} update={update} portalContainer={modalLayer} />
+                  </Section>
+
                   <Section title="对话列表显示厂商" hint="关闭某个厂商开关后，该厂商的模型将不会出现在聊天输入框的模型选择列表中；不会删除已保存的服务连接。">
                     <VendorVisibilityGrid settings={s} update={update} />
                   </Section>
@@ -338,8 +342,8 @@ export function SettingsModal(props: {
               {props.tab === "agent" && (
                 <SandboxPane skillsEnabled={s.skills} onViewChange={() => { if (scrollBody.current) scrollBody.current.scrollTop = 0; }} tools={props.tools} policy={
                   <Section title="执行策略">
-                    <Row label="最大步数" hint="一轮对话最多调用模型几次，防止无限循环">
-                      <Stepper value={s.maxSteps} min={1} max={100} onChange={(v) => update({ maxSteps: v }, 400)} />
+                    <Row label="最大步数" hint="父任务基础步数，默认 128。重复无进展会提前收尾">
+                      <Stepper value={s.maxSteps} min={1} max={512} onChange={(v) => update({ maxSteps: v }, 400)} />
                     </Row>
                     <Row label="自动修复轮数" hint="代码运行报错时，把报错发回模型修改再运行；0 表示关闭">
                       <Stepper value={s.maxFixRounds} min={0} max={10} onChange={(v) => update({ maxFixRounds: v }, 400)} />
@@ -627,6 +631,45 @@ function VendorVisibilityGrid({ settings, update }: {
       })}
     </div>
   );
+}
+
+const SUBAGENT_MODEL_ROLE_META: Record<SubagentModelRole, { label: string; hint: string }> = {
+  research: { label: "调研角色", hint: "网页与资料检索" },
+  review: { label: "审阅角色", hint: "资料核对与缺口审查" },
+  analysis: { label: "分析角色", hint: "对比推导与指标整理" },
+  implementation: { label: "执行与验证角色", hint: "代码编写、修改与测试" },
+  maintenance: { label: "维护任务", hint: "子 Agent 压缩摘要与收尾复核" },
+};
+
+/** 复用 SettingsChoice 提供角色级模型覆盖，留空自动回退主对话模型。 */
+function SubagentModelRows({ settings: s, update, portalContainer }: { settings: Settings; update: (patch: Partial<Settings>, debounce?: number) => void; portalContainer: SettingsMenuPortal }) {
+  const options = modelOptions(s);
+  const items = [
+    { value: "", label: "跟随主对话模型（默认）" },
+    ...options.map((opt) => ({ value: opt.value, label: opt.label })),
+  ];
+  return <>
+    {SUBAGENT_MODEL_ROLES.map((role) => {
+      const meta = SUBAGENT_MODEL_ROLE_META[role];
+      const current = s.subagentModels?.[role] ?? "";
+      const selectedLabel = items.find((item) => item.value === current)?.label ?? (current ? `已删除或不可用 (${current})` : items[0].label);
+      return <Row key={role} label={meta.label} hint={meta.hint}>
+        <SettingsChoice
+          name={meta.label}
+          value={current}
+          text={selectedLabel}
+          portalContainer={portalContainer}
+          groups={[{ options: items }]}
+          onChange={(value) => {
+            const next = { ...(s.subagentModels ?? {}) };
+            if (value) next[role] = value;
+            else delete next[role];
+            update({ subagentModels: Object.keys(next).length ? next : undefined });
+          }}
+        />
+      </Row>;
+    })}
+  </>;
 }
 
 function ShortcutCard({ title, shortcuts }: { title: string; shortcuts: [string, string][] }) {

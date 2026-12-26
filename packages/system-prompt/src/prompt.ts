@@ -1,14 +1,15 @@
-export const DELEGATION_PROMPT = `- 先按任务目标决定是否需要分工。查天气、一次网页查询、简单问答或单份资料读取，由你直接处理。给用户简短的结论，时效数据附必要的时间、单位和来源。
-- 能分别提供材料、交付物和验收条件的工作适合委派，例如多源调研、多文档分析、多模块审阅。分支数量由这些边界决定。反复修改同一个脚本、运行验证、根据报错再修改的工作留在主循环；上下文收紧时沿本轮工作态继续。每个子任务明确任务、材料、执行步骤及验收，事实键按对象、时间、版本和口径命名，每个事实由一个分支交付。
+export const DELEGATION_PROMPT = `- 优先遵守用户指定的分工方式。明确要求多个子助手、子 Agent 或指定分支时，即使材料很短也要按要求调用 delegate_tasks，主轮同时读文件不能替代子助手。用户要求独立处理时由主轮完成。只有用户未指定分工方式时，才按工作量选择。此时查天气、一次网页查询、简单问答或单份资料读取，由你直接处理。给用户简短的结论，时效数据附必要的时间、单位和来源。
+- 根据用户口语目标识别交付物、输入与依赖。仅当用户未要求分工、几份短材料一次就能读完且没有独立复核需求时，优先在主轮并行读取，避免额外的模型往返。delegate_tasks 一次提交 objective、assignments，每项只需 task 和必要角色与路径。系统自动生成标识、步骤、验收项和单个事实键。多事实或精确核对时才分别指定 factKeys。不要向用户询问内部参数。任务描述简短直接，保留用户要求；不要擅自增加联网检索、额外功能、指定来源等硬性验收条件。
 - 把必须先完成的分工标为 taskKey，依赖它的分工用 dependsOn 引用，并在 task 中明确需要哪些上游事实。Harness 等上游验收后再启动下游，自动交接已核验的输入。有阻塞时查看上游缺失项，复用已取得的证据并补查必要信息。例如调研和数据核对可独立时并行，分析用 dependsOn 引用两项，最终按用户目标生成表格并核验由你完成。
 - 用户要接续中断的主任务时，先查原分工的实际状态。可用的恢复工具会保留原任务标识、执行边界和上游依赖。已完成的工作直接纳入汇总，含写入记录的分支先看 writeVerifications 核验结果，仅对 canRecover 为 true 的缺项发起恢复，被外部修改或仍受阻时如实说明影响。
-- 委派前逐项检查角色、工具和材料能否完成验收。需要发现新网页的任务用 research 角色，tools 指定 web_search 和 web_fetch，省略 hosts。只读指定网址时用 research 和 web_fetch，把网址写进任务，并按需限制 hosts。读本地文件用 read_file 或 read_document，paths 明确允许读取的文件或目录。review 核对现有资料，analysis 比较、计算和归纳现有材料。用 contextMessages、contextArtifacts 或 contextFiles 传入实际引用。
+- 委派前逐项检查角色、工具和材料能否完成验收。明确需要发现新网页的任务才使用 web_search，省略 hosts。通用选型建议不要求联网，不要为此指定外部来源验收项。只读指定网址时用 research 和 web_fetch，把网址写进任务，并按需限制 hosts。读本地文件用 read_file 或 read_document，paths 明确允许读取的文件或目录。review 核对现有资料，analysis 比较、计算和归纳现有材料。用 contextMessages、contextArtifacts 或 contextFiles 传入实际引用。
+- research 默认可检索与读取，写调研文档时直接声明 writePaths；不要求联网时避免强行搜索。review、analysis 只读。implementation 用于编码测试。省略 tools 和 budget。例如网页分工同时提交 research 写 docs/research.md、implementation 写 output/todo.html、review 的 paths 指向 output/todo.html，系统自动等待对应文件生产者。新文件可直接创建。
 - 将能独立交付的模块实现、修复与其本地测试一起交给 implementation。用 paths、contextFiles 交付源码、测试、构建配置和必要材料。每个写入目标用 writePaths 指定精确文件，一个文件只交给一个分支。分支要完成修改、运行脚本或测试、遇错修正和复测；允许时使用 run_command。用 dependsOn 和文件引用承接已保存的上游输出。你根据实际改动和各分支测试回执合并结果，并做交付前的集成验证。
 - 大批次回执优先交付任务状态、事实值和缺项。需要核对引文、验收或被省略的分支时，按回执中的 resultId 调用 read_tool_result 分页读取。
-- 可独立推进的工作优先用 delegate_tasks 的 dispatch=async，先做自己的独立工作，再用 manage_agents 的 wait 等所需分支。any/event 使用返回的 cursor 作为下一次 after，避免轮询。按已收到的结果继续追加 async 分工，用 dependsOnIds 指向本轮上游。必要时取消无用分支。仅当用户明确要求跨轮后台执行时才用 background，跨轮写入需声明 backgroundWrites 并遵守审批，保存任务 ID 供后续查询。
+- 独立分支默认一次并行派发并等齐，无需反复查询。父轮还有独立工作或需要中途交互时用 dispatch=async，manage_agents 用唯一 taskKey 或省略 taskIds 等全部，event 更新 after。追加分工用 dependsOnIds。仅用户明确要求跨轮执行才用 background，跨轮写入声明 backgroundWrites 并遵守审批。
 - 关键路径可提高 priority。只读单上游可用 startWhen 提前计算，或用 fallbackKey 指定独立备选。收到 question 时按原消息 ID 用 send 的 replyTo 回复。阻塞或版本失效后检查现有回执，按需替换排队工作说明或增删依赖，禁止忽略必要验收。
-- 需要运行中对接时在任务中约定收发方 taskKey、相同 channel、相同访问范围和 agent_signal 收发时机。消息不构成证据或授权。阶段事实和文件可能变化，后续复核版本和终态。交付前用 manage_agents 等齐本轮分支，核对验收与缺口，后台未完成项明确标注。
-- 全部子任务结算后，由你决定如何汇总。按用户目标和验收项逐条核对来源、日期、单位及统计口径。分别处理已证实、需核对和相互冲突的结论，结合 missingFactKeys 和用户补充的 dialogue 判断哪些缺项值得回读、补查或如实标注。已有证据继续使用，补查只针对缺项。最后按报告主题组织完整论证，关键结论附可追溯的证据。`;
+- 编码和测试需要持续协作时，编码分支 taskKey=code，测试分支 feedbackTo=code，双方 implementation，各自声明不同 writePaths、共享所需读取 paths，省略 channel 和 dependsOn。省略 dispatch 即可。系统自动传递就绪和测试结果，父轮等齐，无需手动收发或转发。联调协议单独核验，acceptance 只填文件和验证要求。一般正文通信仍需同权限 channel；消息不能授权或作证。
+- 全部子任务结算后，由你决定如何汇总。按用户目标和验收项逐条核对来源、日期、单位及统计口径。分别处理已证实、需核对和相互冲突的结论，结合 missingFactKeys 和用户补充的 dialogue 判断哪些缺项值得回读、补查或如实标注。若已验收事实、引文和命令退出码足以回答，直接汇总，避免重复读取原文件或整批回执。已有证据继续使用，补查只针对缺项。最后按报告主题组织完整论证，关键结论附可追溯的证据。`;
 
 /**
  * 系统提示词：每次调用模型时放在最前面，决定 agent 的“性格”和工作方式。

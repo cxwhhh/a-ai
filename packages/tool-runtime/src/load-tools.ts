@@ -1,3 +1,4 @@
+import type { StoredMessage } from "../../protocol/src/lib/shared";
 import type { Tool } from "./types";
 
 /**
@@ -19,6 +20,7 @@ import type { Tool } from "./types";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function makeLoadTools(deferred: () => Tool<any>[]): Tool<{ names: string[] }> {
   return {
+    meta: { effect: "readonly" },
     parallelSafe: true,
     spec: {
       name: "load_tools",
@@ -58,4 +60,39 @@ export function makeLoadTools(deferred: () => Tool<any>[]): Tool<{ names: string
       };
     },
   };
+}
+
+/**
+ * 从对话历史里找出已经加载过的按需工具：
+ *   - 调用过 load_tools，参数里写了的
+ *   - 没加载就直接调用过的（模型从目录里知道名字，直接调也照样执行）
+ * 不单独存状态：历史就是状态，刷新页面、下一轮对话、服务重启都一样。加载过的一直保留到会话结束，
+ * 这样 tools 列表只在加载那一步变一次，之后每一步都和上一步相同，模型服务的前缀缓存才能命中。
+ */
+export function loadedNames(history: Pick<StoredMessage, "toolCalls">[], isDeferred: (name: string) => boolean): Set<string> {
+  const loaded = new Set<string>();
+  for (const m of history) {
+    for (const c of m.toolCalls ?? []) {
+      if (isDeferred(c.name)) loaded.add(c.name);
+      if (c.name !== "load_tools") continue;
+      try {
+        const names = JSON.parse(c.arguments || "{}").names;
+        for (const n of Array.isArray(names) ? names : [names]) if (isDeferred(String(n).trim())) loaded.add(String(n).trim());
+      } catch {
+        /* 参数坏了：这次加载没成功，模型会看到报错再调一次 */
+      }
+    }
+  }
+  return loaded;
+}
+
+/** 接在系统提示词后面的目录：按需工具只有名字和一句用途。全部不可用时不写 */
+export function catalogFor(tools: Tool<any>[], disabled: Record<string, string> = {}, prefix = ""): string {
+  const list = tools.filter(t => t.meta?.deferredBrief && !disabled[t.spec.name]);
+  if (!list.length) return prefix;
+  const header = prefix || (
+    "## 按需加载的工具\n" +
+    "部分工具已根据本轮任务提供完整参数，可直接调用。若所需工具尚无参数，先调用 load_tools 加载（例：load_tools({names:[\"write_document\"]})，用得上几个就一次加载几个），下一步起就能正常调用。加载过的整个会话都能用，不用再加载。\n"
+  );
+  return header.trimEnd() + "\n" + list.map(t => `- ${t.spec.name}：${t.meta!.deferredBrief}`).join("\n");
 }

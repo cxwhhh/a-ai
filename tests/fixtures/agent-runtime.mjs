@@ -105,7 +105,10 @@ const fixtureSettings = { ...load("packages/protocol/src/lib/settings.ts").DEFAU
 function routeFixture(runtime = defaultRuntime) {
   // 路由、Agent、存储和事务使用实际源码；仅登录、设置、环境和模型使用受控值。
   Object.assign(overrides, {
-    "packages/llm/src/index.ts": { getProvider: (settings) => { routeState.selectedProvider = { model: settings.currentModel, effort: settings.reasoningEffort }; return routeState.provider; } },
+    "packages/llm/src/index.ts": {
+      getProvider: (settings) => { routeState.selectedProvider = { model: settings.currentModel, effort: settings.reasoningEffort }; return routeState.provider; },
+      makeSubagentResolver: () => undefined,
+    },
     "packages/application/users/src/auth.ts": { currentUser: async () => routeState.caller ? { id: routeState.caller } : null, unauthorized: () => new Response(null, { status: 401 }), notFound: () => new Response(null, { status: 404 }) },
     "packages/application/settings/src/settings.ts": { getSettings: () => fixtureSettings },
     "packages/tools/src/files.ts": { workspaceOf: () => data },

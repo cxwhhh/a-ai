@@ -7,6 +7,7 @@ import type { Tool } from "../../tool-runtime/src/types";
  */
 export const calculator: Tool<{ expression: string }> = {
   parallelSafe: true,
+  meta: { effect: "readonly", deferredBrief: "精确计算单个算式（百分比、单位换算、日期差）" },
   spec: {
     name: "calculator",
     description:

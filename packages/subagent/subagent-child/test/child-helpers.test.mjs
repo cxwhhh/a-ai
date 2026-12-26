@@ -19,6 +19,9 @@ test("subagent-child：makePrompt 按微调、执行、只读续聊与调研正�
   assert.match(impl, /明确可写的文件为 \["src\/a\.ts"\]/);
   assert.match(impl, /1\. 改代码/);
   assert.match(impl, /只负责这些事实：fact:ok/);
+  assert.match(impl, /严禁新增、改名或输出其他分支的事实键/);
+  assert.ok(impl.includes('"facts":[{"key":"fact:ok"'));
+  assert.ok(makePrompt("核对", ["验收"], [], []).includes('"facts":[]'));
 
   const followup = makePrompt("只读回答", [], [], [], undefined, undefined, true);
   assert.match(followup, /本次续聊只读，不得修改文件或执行命令/);
@@ -48,7 +51,8 @@ test("subagent-child：lookupSignature 忽略 purpose/factKey 并对参数键稳
 test("subagent-child：scopedToolSpecs 与 documentExcerpt 正确追加 factKey 约束和分页提示", () => {
   const specs = scopedToolSpecs([{ name: "read_file", description: "", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }], ["k1"]);
   assert.deepEqual(specs[0].parameters.properties.factKey, { type: "string", enum: ["k1"] });
-  assert.deepEqual(specs[0].parameters.required, ["path", "factKey"]);
+  assert.deepEqual(specs[0].parameters.required, ["path"]);
+  assert.deepEqual(scopedToolSpecs(specs, ["k1", "k2"])[0].parameters.required, ["path", "factKey"]);
 
   const excerpt = documentExcerpt(JSON.stringify({ content: "hello", totalChars: 10 }), 0);
   assert.equal(excerpt.text, "hello");

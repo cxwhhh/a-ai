@@ -36,6 +36,7 @@ type Table = {
 
 export const queryData: Tool<Args> = {
   parallelSafe: true,
+  meta: { effect: "readonly", deferredBrief: "用 SQL 查询 CSV / Excel 表格：汇总、筛选、排序、关联" },
   spec: {
     name: "query_data",
     description:

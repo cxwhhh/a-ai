@@ -85,12 +85,12 @@
 | `name` | `string` | 否 | 原值不超过120字符；trim、折叠空白、截断24字符；指纹排除名称。 |
 | `role` | `SubagentRole` | 否 | research/review/analysis/implementation；默认 research；research 入口禁止 implementation。 |
 | `purpose` | `string` | 否 | 最多200字符；用途描述。 |
-| `acceptance` | `string[]` | 否 | 最多8项，每项500字符；验收项；批量计划要求非空。 |
-| `plan` | `string[]` | 否 | 最多8项，每项500字符；有序步骤；批量计划要求非空。 |
+| `acceptance` | `string[]` | 否 | 最多8项，每项500字符；验收项；批量计划省略时补齐、显式空数组拒绝。 |
+| `plan` | `string[]` | 否 | 最多8项，每项500字符；有序步骤；批量计划省略时补齐、显式空数组拒绝。 |
 | `factKeys` | `string[]` | 否 | 最多8项，每项120字符；NFKC、trim、lowercase，字符集与唯一性检查。 |
 | `tools` | `string[]` | 否 | 最多12项，每项64字符；省略使用角色默认，空数组不授予工具。 |
 | `paths` | `string[]` | 否 | 最多12项，每项500字符；读范围，仍受 resolvePath 与敏感路径限制。 |
-| `writePaths` | `string[]` | 否 | 最多12项，每项500字符；仅 implementation 精确写目标；禁止目录/通配符。 |
+| `writePaths` | `string[]` | 否 | 最多12项，每项500字符；research 和 implementation 精确写目标；禁止目录/通配符。 |
 | `hosts` | `string[]` | 否 | 最多12项，每项253字符；明确主机名；声明后关闭通用 web_search。 |
 | `contextMessages` | `string[]` | 否 | 最多8项，每项120字符；当前会话消息 ID。 |
 | `contextArtifacts` | `string[]` | 否 | 最多8项，每项120字符；当前会话产物 ID。 |
@@ -108,13 +108,15 @@
 
 | 字段 | TypeScript 类型 | 必填 | 来源 / 约束 / 消费用途 |
 |---|---|:---:|---|
-| `steps` | `number` | 是 | 角色上限 research 8/review 6/analysis 7/implementation 24。 |
-| `tokens` | `number` | 是 | 累计输入+输出额度；手动512–256000，非执行角色默认 max(48000, contextWindow)，执行角色默认 min(256000,max(48000,2×window))。 |
-| `timeoutMs` | `number` | 是 | 600000–1800000毫秒；默认600000；排队期间不启动自身总时限。 |
-| `idleTimeoutMs` | `number` | 是 | 默认30000；显式10–180000毫秒；审批及脚本等待期间可暂停 idle。 |
-| `toolCalls` | `number` | 是 | 只读默认16/上限24，执行默认36/上限48；允许0。 |
+| `steps` | `number` | 是 | 各角色默认及上限 96。 |
+| `tokens` | `number` | 是 | 目标预留量或指定的累计额度，手动 512–256000。非执行角色预留 min(256000,max(48000,contextWindow))，执行角色默认 min(256000,max(48000,2×window))。 |
+| `timeoutMs` | `number` | 是 | 600000–1800000毫秒；implementation 默认 1200000，其他默认 600000；排队期间不启动自身总时限。 |
+| `firstTokenTimeoutMs` | `number` | 是 | 每次取得配额后起算，默认 90000 毫秒，显式 10–180000。 |
+| `idleTimeoutMs` | `number` | 是 | 默认 45000 毫秒，显式 10–180000。首片前、审批及脚本等待期间可暂停。 |
+| `toolCalls` | `number` | 是 | 各角色默认 192，上限 384；允许0。 |
+| `unlimitedTokens` | `true` | 否 | 2026-12-26，`703728f` 工作区。由 budgetLimits 在未配置单项 tokens 和 A_SUBAGENT_GOAL_TOKENS 时生成，序列化到 limits，模型不能传入。子任务运行与后台接管保留统计但不扣累计余额。旧行缺失仍按有限额度执行。 |
 
-**运行边界：** 单次 contextWindow 和累计 tokens 不等价。非执行角色默认 token 分支没有显式 MAX_TASK_TOKENS 截断；不要把手动上限误作所有默认路径的绝对上限。
+单次窗口、协议要求、服务端实际额度、任务时限仍有效。
 
 ## TaskAssignment（内部）
 
@@ -124,7 +126,8 @@
 
 | 字段 | TypeScript 类型 | 必填 | 来源 / 约束 / 消费用途 |
 |---|---|:---:|---|
-| `key` | `string` | 否 | 批内 taskKey。 |
+| `key` | `string` | 否 | 批内 taskKey，省略自动分配 t1、t2 等。 |
+| `feedback` | `{ peer: string; side: "code" \| "test" }` | 否 | PlanCompiler 根据测试端 feedbackTo 建立双向短键，存入两行 contract.assignment。只在同一 workflowId 有效。TaskBoard、child-runner 读取，不提供正文授权，不能单端续跑协议。 |
 | `objective` | `string` | 否 | 父分工目标，仅供线程回读。 |
 | `mode` | `"retry" \| "followup" \| "revision"` | 否 | 区分恢复、普通续聊、微调。 |
 | `recoveryInputId` | `string` | 否 | 原中断父输入 ID。 |
@@ -153,7 +156,7 @@
 | `contract` | `TaskContract` | 是 | contract JSON（解出依赖与 assignment 后的契约）。 |
 | `assignment` | `TaskAssignment` | 否 | contract JSON 中的编排元数据。 |
 | `dependencyIds` | `string[]` | 否 | contract JSON 中直接上游任务 ID。 |
-| `limits` | `BudgetLimits` | 是 | limits JSON；兼容旧记录缺 idleTimeoutMs。 |
+| `limits` | `BudgetLimits` | 是 | limits JSON；缺 firstTokenTimeoutMs、idleTimeoutMs 时分别补默认值，保留已存数值。 |
 | `progress` | `TaskProgress` | 是 | snapshot 中执行进度。 |
 | `evidence` | `Evidence[]` | 是 | snapshot 中证据元数据。 |
 | `messages` | `StoredMessage[]` | 否 | snapshot 中对话和工具回执。 |
@@ -165,6 +168,17 @@
 | `writeAttempts` | `string[]` | 否 | 由 snapshot.fileWrites/fileWrite 派生路径，不等同成功写入。 |
 | `revisionVerification` | `{ path?: string; status: FileWriteVerification["status"] }` | 否 | 单文件微调核验视图，类型等价简写。 |
 | `writeVerifications` | `FileWriteVerification[]` | 否 | 多文件核验视图，不改变原终态。 |
+| `writeReviewPending` | `boolean` | 否 | 2026-12-25 P0 修复新增的只读视图字段。当 `implementation` 或有写入检查点的 `research` 任务在 `workflow_tasks` 中处于 `blocked` 且 `blocker === "external_effect"`（或失主仍显示 `running`）且尚未创建 `retry:<id>` 时为 `true`，供前端提示人工核对并提供解锁入口。 |
+| `workflow` | `TaskWorkflowView` | 否 | 2026-12-25 P1 新增的细粒度工作流视图（由 `inspectWorkflowTasks` 批量查询附加，不含 `N+1`）。含 `workflowId`、`workflowState`、`state`、`epoch`、`taskVersion`、`revision`、可选 `wait`（`kind` / `expiresAt`）、`retryAt`、`blocker`、`background`、`handedOff`。 |
+
+### 角色化模型路由与重试策略配置
+
+| 字段 | 类型 | 必填 | 默认值与说明 |
+| --- | --- | --- | --- |
+| `Settings.subagentModels` | `Partial<Record<SubagentModelRole, string>>` | 否 | 角色（`research`/`review`/`analysis`/`implementation`/`maintenance`）→ 模型标识映射；留空或连接已删除时自动回退主对话模型。 |
+| `ResearchContext.retryPolicy` | `{ maxRetries?: number; baseDelayMs?: number; maxDelayMs?: number }` | 否 | 瞬时模型错误（429/500/502/503/504、`ModelStreamInterrupted`、网络断开错误码）的指数退避参数；默认最多 2 次、500ms 起步、封顶 4000ms。 |
+| `ResearchContext.resolveProvider` | `(role: SubagentRole \| "maintenance") => { provider: LLMProvider; contextWindow?: number } \| undefined` | 否 | 由入口通过 `makeSubagentResolver(settings, models)` 注入；按角色或维护任务解析专用模型与窗口。 |
+| `ResearchContext.maintenanceProvider` | `LLMProvider` | 否 | `TaskScheduler.launch` 绑定容量队列后注入的压缩/复核专用模型，超时通过 `withStreamTimeout` 在获取额度后起算。 |
 | `result` | `TaskResult` | 否 | result JSON，最终结算结果。 |
 | `createdAt` | `number` | 是 | 创建 Unix 毫秒时间戳。 |
 | `updatedAt` | `number` | 是 | 最近登记/领取/检查点/结算时间。 |
@@ -496,7 +510,7 @@ launch 传给实际执行器的内部对象。
 | `PendingApprovalStore` | runtime-types.ts L43 | get/set/delete 审批记录接口，内存 Map |
 | `DelegatedLookupClaimer` | runtime-types.ts L50 | claim(signature, taskId): boolean |
 | `RunningDelegation` | ownership-claim.ts L232 | listRunningDelegations 返回元素类型 |
-| `SubagentThread` | ownership-claim.ts L282 | listSubagentThreads 返回元素与 awaitingApproval 可选字段交集 |
+| `SubagentThread` | ownership-claim.ts | listSubagentThreads 返回元素与审批、工作流、写锁视图的交集，见下方 2026-12-26 合并说明 |
 | `TaskWrites` | ownership-claim.ts L73 | fileWrite/fileWrites/writtenPaths/verification/verificationPending（均可选） |
 | `Assignment` | delegation-inbox.ts L3 | record + finished Promise |
 
@@ -528,13 +542,13 @@ launch 传给实际执行器的内部对象。
 
 | 定义与字段 | TypeScript 类型、默认值 | 创建、消费与校验 | 生命周期和数据边界 |
 |---|---|---|---|
-| subagent-contract/src/task-contract.ts 的 DELEGATE_SPEC，顶层 dispatch | 可选 `"all" \| "async" \| "background"`，默认 all | parseDelegationPlan 将 all 归一为 undefined。后台 implementation 要求 backgroundWrites，异步管理禁用时不派发 | 原始参数随工具历史保存，非默认值写入 TaskAssignment.dispatch |
+| subagent-contract/src/task-contract.ts 的 DELEGATE_SPEC，顶层 dispatch | 可选 `"all" \| "async" \| "background"`，默认 all | parseDelegationPlan 将 all 归一为 undefined。后台 implementation 及写文档的 research 要求 backgroundWrites，异步管理禁用时不派发 | 原始参数随工具历史保存，非默认值写入 TaskAssignment.dispatch |
 | 分工项 dependsOnIds、channel | 可选 `string[]`、`string`，默认空数组、无频道 | async 可用，依赖与 dependsOn 合计不超过 8 项。频道为 1–64 位标识，必须提供非 parent 的 taskKey | 原始 ID 合并到 TaskRecord.dependencyIds，频道写入 assignment.channel，同频道内键唯一 |
 | subagent-recovery/src/ownership-claim.ts 的 TaskAssignment | `dispatch?: "async" \| "background"`，`channel?: string` | registerTask 比较旧行，生命周期或频道变化时拒绝。attachBackground 要求后台标记、有效后台写声明或只读角色和当前会话归属 | SQLite contract JSON，旧行兼容。只有协作分支获得自己的键和频道提示 |
 | subagent-recovery/src/runtime-types.ts 的 ResearchContext | `acquireCommand?: () => Promise<() => void>`，`collaboration?: { pending(): string, exchange(args: Record<string, unknown>, signal: AbortSignal): Promise<string>, fact(value: VerifiedFact): void, file(path: string, version: string): void }`，默认缺省 | launch 绑定，child-runner 消费。用完释放命令配额，取消可中断信箱等待 | 本次执行独占，回执可存入子线程，回调不保存 |
 | RunningTask.replan | `replan?(ids: string[], replacement?: string): void` | queueAfter 创建，replan 查验后调用。数据库更新成功再切换等待版本 | 领取时替换运行句柄，终态删除 |
-| subagent-orchestration/src/capacity.ts 的 CapacityLimits | 必填正整数 `global: number` 24、`user: number` 16、`session: number` 10、`provider: number` 12、`commands: number` 2 | 构造器接受 Partial 覆盖，零、负数、非安全整数报错。provider 按 provider.id 区分 | 同一编排器的子模型共享，命令单列，不控制主模型、其他进程或计费总量 |
-| ChildCapacity.used、queue、Ticket | `Map<string, number>`、`Set<Ticket>`，初始空。Ticket 的 `keys: string[]`、`priority: number`、`arrived: number`、`grant(): void` 必填 | acquire 注册取消并暂停 idle，pump 同步一次领取多维额度，abort 或 finally 幂等归还 | 内存可变，计数归零删除，关闭流后唤醒后续请求 |
+| subagent-orchestration/src/capacity.ts 的 CapacityLimits | 必填正整数 `global: number` 24、`user: number` 16、`session: number` 10、`provider: number` 6、`commands: number` 2 | 构造器接受 Partial 覆盖，零、负数、非安全整数报错。有连接时按用户和连接共享，无连接时沿用 provider.id | 同一编排器的子模型共享，命令单列，不控制主模型、其他进程或计费总量 |
+| ChildCapacity.used、queue、Ticket | `Map<string, number>`、`Set<Ticket>`，初始空。Ticket 的 `keys: string[]`、`priority: number`、`arrived: number`、`grant(): void` 必填，`maxConcurrency?: number` 沿用连接值 | acquire 注册取消并暂停 idle，pump 同步一次领取多维额度，abort 或 finally 幂等归还 | 内存可变，计数归零删除，关闭流后唤醒后续请求 |
 | subagent-orchestration/src/task-board.ts 的 Handle 和 Entry | Handle 必填 `record: TaskRecord`、`finished: Promise<TaskRecord>`。Entry 为 Handle 交叉类型，增加 `scope: string`、`sequence: number`、`settled: boolean`、`failed: boolean`、`read: boolean`、`inbox: Letter[]`、`reports: Letter[]`、`facts: Map<string, VerifiedFact>`、`files: Map<string, string>` | attach 按 ID 去重。scope 缺省空串，显式频道才计算。序号初始 0，标志初始 false，容器初始空。failed 标记句柄拒绝，业务失败查看 record.status | 父轮独占。inspect 和 drain 标记终态已读，结算清空临时事实与文件。独立后台组按 ID 再订阅 |
 | TaskBoard.entries、listeners、waitingFor、cursor、owner | `Map<string, Entry>`、`Set<() => void>`、`Map<string, string>`、`number`、`TaskOwner \| undefined` | 初始空、游标 0，bind 首次绑定归属，until 注册回调，notify 递增序号。等待消息时登记接收方到发送方的边 | finally 移除等待边，定时器、取消监听、订阅按竞争结果一起释放。游标仅在本父轮内有效 |
 | Letter | `replyTo?: string`，必填 `id: string`、`kind: LetterKind`、`from: string`、`text: string`、`sequence: number` | send 写入，receive 按来源取一条。每个队列最多 20 条，每条 1–1000 字，子分支等候最多 30000 毫秒 | 队列在内存，信件另存 SQLite，已记录的工具参数与回执服从原会话保留策略。消息无证据或授权效力 |
@@ -556,7 +570,7 @@ launch 传给实际执行器的内部对象。
 | TaskAssignment 调度 | `priority?: number` 默认 0，`fallbackKey?: string`、`fallbackId?: string` 缺省无备用 | 优先级 0 至 3 交给 bind。fallbackKey 解析成实际根任务 ID，切换时只更新 dependencyIds。去重时校验策略 |
 | TaskAssignment 阶段 | `stage?: { mode: "fact" \| "artifact", key: string }`，默认缺省 | 来自分工 startWhen，核对上游声明。queueAfter 交付阶段材料，禁止进一步临时传播。未配置时等完整验收 |
 | TaskAssignment 生命周期 | `workflowId?: string`、`deadline?: number`、`providerId?: string`、`backgroundWrites?: boolean`、`resumes?: number` | 异步批次 UUID，后台另存到期毫秒、模型 ID 及写入声明。接管次数默认 0，上限 3。只记录标识，不存密钥。接管不延长期限 |
-| ChildCapacity | `served: Map<string, number>`、`round: number`、`pressure: Map<string, {limit: number, successes: number}>` | 构造时空表和 0。服务轮次按模型领取递增。流结束反馈调整单模型上限，显式 provider 调整重置压力。进程内独占 |
+| ChildCapacity | `served: Map<string, number>`、`round: number`、`pressure: Map<string, {limit: number, successes: number, slow: number}>` | 构造时空表和 0。服务轮次按模型领取递增。慢首片、失败或完整成功反馈调整连接上限，显式 provider 调整重置压力。进程内独占 |
 | TaskBoard | `decisions: Map<string, string>`，初始为空 | 以任务或信件 ID 保存未反馈的失败或消息。inspect 和 takeDecisions 消费，主模型通过工具结果或检查提示获知。游标不跨轮 |
 | RunSubagentTaskInput | `recompute?: {progress: TaskRecord["progress"], budget: TokenBudget}` | 同一只读任务重算时复用活对象。无新任务行。进度进入快照，预算对象不序列化 |
 
@@ -574,3 +588,89 @@ validateStage?(signal: AbortSignal): Promise<boolean | {
 packages/storage/src/db.ts 定义 subagent_mail，subagent-recovery/src/mail.ts 写入及查询。每行 id 和 session_id 为必填 string，sender、recipient 为 string 或 null，null 表示父端，两者不可同时为空。kind 为 LetterKind，取值 message、question、reply。body 为必填 string，created_at 为创建毫秒时间 number。reply_to 为原问题 ID 或 null，必须由相反端点答复，唯一索引防止重复。received_at 为 number 或 null，仅真正领取时赋值。任务、会话或原问题删除时外键级联。history 按创建时间和 rowid 排序，映射 body 为 text，时间和 replyTo 使用驼峰字段名。历史仅作资料，不授予权限。
 
 manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 replacement，send 可传 replyTo，history 显式指定一个任务。分支 agent_signal 可 question、reply、receive，按 peer 与可选 replyTo 过滤。消息先写表再通知。示例中父模型对问题 Q 的答复为 `{"action":"send","taskIds":["T"],"replyTo":"Q","message":"按原文核对"}`。
+
+## 2026-12-25 · 工作流数据字典
+
+基线 `feat/subagent-recovery@7b764b5` 加工作区修改。下表为当前 TypeScript 及 SQLite 实现。[P0 类型草案](subagent-design.md)仅说明设计目标。除 ? 标识外字段必需，时间单位为毫秒。所有接口为普通结构，无继承。内部令牌、事件和执行者编号不进入模型或旧客户端。数据库可跨进程重读，同一时刻只支持一个服务进程。
+
+### 纯状态机与运行对象
+
+源码相对 `packages/subagent/`。枚举的完整取值见[状态转换表](../architecture/subagent-12-state.md)及 `subagent-contract/src/task-machine.ts`。
+
+| 对象 | 字段及准确类型 | 来源、默认值、消费与生命周期 |
+| --- | --- | --- |
+| MachineTask | state: TaskState、taskVersion: number、epoch: number、deadline: number | initial 建立 pending、1、0 及服务端绝对期限。reduce 返回新快照，claim 增加 epoch，save 按版本提交。快照随任务持久化 |
+| MachineTask | activeAttemptId?: string、retryAt?: number、stopIntent?: StopIntent、blocker?: string | 初始均无。分别为唯一活动 ID、退避截止、停止意图、阻塞原因。StopIntent 为 pause、cancel、timeout、replan。退避目前只在纯函数推演 |
+| MachineTask.wait? | { id: string, kind: WaitKind, resume: "active" 或 "verifying", expiresAt: number } | park 创建，使用工作流原期限。模型额度 capacity、审批 approval、协作 message、最终输入 final_input 已接入。write_lock 和 user_input 仅类型预留。resume_step 或 resume_check 匹配后移除 |
+| TransitionFacts | now、version、epoch 均为 number。attemptId?、waitId?、reason? 均为 string。kind?: WaitKind、intent?: StopIntent、retryAt?: number。verified?、authorized?、budget?、safe? 均为 boolean | 调用方按事件提供，不持久化。未提供的许可和核验条件视为未通过。版本不符或守卫失败抛错，状态不变 |
+| Lease | { attemptId: string, epoch: number } | `subagent-recovery/src/workflow-store.ts` 从活动快照构造。RunSubagentTaskInput.lease?: Lease 仅在托管执行中存在，换版时更换。检查点和结算时验证。不得从外部请求构造 |
+| Cursor | id: string、workflowId: string、revision: number、seq: number、task: MachineTask、workflowState: string、background: boolean、handedOff: boolean | inspectWorkflowTask 从归属校验后的关联查询生成。事务内局部可变，事务外只供观察，不在进程间传递 |
+| Assignment | { record: TaskRecord, finished: Promise<TaskRecord> } | task-scheduler.ts 返回。仅本进程共享。完成、取消或失败后释放运行项和计时器。调用方等待 finished，重放复用已有句柄 |
+| Prepared | record: TaskRecord、created: boolean、scope: ReturnType&lt;typeof capabilityScope&gt;、inherited: ReturnType&lt;typeof selectContext&gt;、prompt: string、prior?: TaskRecord、followup: boolean、verifiedWrites?: readonly FileWriteVerification[] | WorkflowEngine.prepare 按实际授权生成。只在当前执行链内传递。子模型接收经范围过滤的提示与材料。created=false 不重新执行 |
+| ShadowReport | { id: string, matches: boolean, unknownPhase: boolean } | shadow.ts 在原 Promise 结束后做一次诊断，无法观察细分阶段时 unknownPhase 为真。可给订阅者，不写入数据库 |
+
+### SQLite 事实与投影
+
+`packages/storage/src/db.ts` 创建表。TEXT 字段在 TS 中为 string，INTEGER 为 number，两个标志位读成 boolean。可空列以 ? 标识。默认无其他隐含值。通过 sessions.user_id 和 session_id 限制读取，删除会话级联释放表行。可用 `inspectWorkflowTask(ctx, id)?.task.wait?.kind` 检查等待原因。
+
+| 表 | 列、键和变更规则 |
+| --- | --- |
+| workflows | id、session_id、state 为 TEXT。state 初始 active，批内归并可为 succeeded、failed、cancelled，仍有 blocked 时保持 active。revision、seq、deadline、background、handed_off 为 INTEGER，版本初值 1，序号和移交标志初值 0，登记时确定期限与后台属性 |
+| workflow_tasks | id 为兼容行主键，workflow_id 指向所属批次，version 为整数，snapshot 为 MachineTask JSON。登记后按旧版本条件更新，失败回滚 |
+| workflow_plans | task_id 和 revision 为联合主键。contract 保存登记或改图后的契约 JSON，含依赖和原分工声明。仅追加修改节点版本 |
+| workflow_attempts | id、task_id、executor、inputs、state 为 TEXT，epoch、revision、started_at、ended_at? 为 INTEGER，usage? 为 TEXT。inputs 保存来源及正式版本摘要或临时阶段声明，验收后绑定正式输入。usage 为该代结束时的进度快照，重算时进度累计，禁止直接相加。task_id 与 epoch 唯一，ended_at 为空的行按任务唯一 |
+| workflow_events | workflow_id、task_id、kind、wait_id?、wait_kind? 为 TEXT。seq、version、epoch、at、revision 为 INTEGER。每个工作流的 seq 连续递增，同一任务版本唯一，登记及改图也记事件。与父轮游标独立 |
+| workflow_outputs | task_id 与 version 为联合主键，version 为正式交付代次，attempt_id 指向生产尝试。digest 为结果 JSON 摘要，result 保存正式验收内容以便修复旧投影。不得用摘要替代磁盘权限与文件核验 |
+
+旧 subagent_tasks 保留契约、检查点、写前记录、会话重试链、实际用量、去重键和九状态。subagent_mail 继续使用原外键。审批回调、模型流、运行 Map、AbortController 和 Timer 不落库。没有迁移或推测历史等待事件。
+
+## 连接、预算与评测字段（2026-12-25，`243ccba` 工作区）
+
+| 对象及定义位置 | 字段、默认值与所有权 | 使用和生命周期 |
+|---|---|---|
+| `Connection`，`packages/protocol/src/lib/settings.ts` | `maxConcurrency?: number`，用户可设 1–64 整数。缺省沿用进程配置，默认 6 | 设置表单写入，服务端归一化后随账号设置保存。无效值在表单阻止保存，直接提交的非法值被忽略 |
+| `LLMProvider`，`packages/llm/src/types.ts` | `readonly connectionId?: string`、`readonly maxConcurrency?: number`，未配置为 undefined | `getProvider` 创建适配器时附加，传给本进程的调度器。同用户同连接跨模型共享。无连接 ID 回退显示标识，两个字段均不进入请求载荷 |
+| `ChildCapacity`，`capacity.ts` | `providerCap?: number` 保存显式进程限制。`pressure` 的 limit 为当前额度，slow 为连续慢首片数，successes 为连续快速完整流数 | 实例独占。取连接配置与显式限制的较小值，再叠加动态降额和其余维度。恢复至上限后清除降额记录 |
+| `TaskWatchdog`，`progress-blockers.ts` | `readonly firstTokenTimeoutMs: number`，默认 90000 | 由调度器从已存 limits 构造，等待由每次流自己的控制器实现，首片或 finally 清除定时器 |
+| `evals/run.mjs` 的 checks | `answerNumber?: number \| string \| (number \| string)[]`、`traceSelection?: boolean`、`subagentTasks.allCompleted?: boolean`，缺省不检查 | 分别要求所有目标数出现、每轮只有末次主请求含选用统计、任务列表非空且全为 completed。检查结果写测评报告，轨迹正文不复制进判分说明 |
+
+## 2026-12-25 历史调用和裁决字段（`243ccba` 工作区）
+
+| 位置 | 字段类型与所有者 | 数据边界 |
+|---|---|---|
+| `packages/llm/src/types.ts` 的 ToolCall | `arguments: string`，由模型产生，保存于工具调用历史 | 无法修复时保留原文。仅 OpenAI 历史请求序列化时，对不能解析为 JSON 的参数使用字符串 `"{}"`。原调用的 id、name 与错误回执不变，出站占位值不写回数据库 |
+| `evals/subagent-stress.json` 的 ST04 | `checks.answerJson` 指定 `version: string` 与 `color: string`。回答另可提供 `reason?: string` | 核对有效版本和颜色的字段值，解释文本不参与匹配。其他题的 answerNone 规则不变 |
+| `evals/run.mjs` 的 `checks.subagentTasks` | `maxCount?: number`，省略时不限制上界 | 统计当前测评会话返回的子任务数，独立于 minCount 和 allCompleted。ST04 要求恰好两个任务且均完成 |
+
+## 2026-12-25 目标、事实选择与容量样本（基线 `cbfd0f0` 加本轮修改）
+
+| 对象与定义位置 | 类型及缺省值 | 写入、读取和生命周期 |
+|---|---|---|
+| `subagent-recovery/src/ownership-claim.ts` 的 `TaskAssignment` | `goalId?: string`，`logicalTaskId?: string`，有分工记录时分别取输入 ID 与首次任务 ID | `WorkflowEngine.prepare` 在受控重试继承，`registerTask` 写入会话的 `contract.assignment`。续聊和微调使用新指令。旧入口无分工对象则保持缺省，不能据此恢复有分叉的旧任务 |
+| 同上 | `reservedTokens?: number`、`reservedSteps?: number`、`reservedCalls?: number` | 保存登记时任务上限，旧行读取 limits。目标检查只统计本会话，后台接管不覆盖，任务行删除时随之删除。内部计量，不作授权凭证 |
+| 同上与 `subagent-contract/src/task-contract.ts` 的 `DELEGATE_SPEC` | `requiredFactKeys?: string[]`，缺省全量依赖 | 父模型可提出 1–8 项，计划编译后归一化、排序、去重校验。存入 assignment 和执行尝试 inputs。消费者收到匹配的事实、引文与证据引用 |
+| `subagent-contract/src/result-contract.ts` 的 `TaskResult` | `omittedFactKeys?: string[]`，缺省无例外 | 由程序验收生成。只在有已验收项且唯一缺口为未返回某些事实时标记，模型不能自授。写入 result，重试重新验收，选择性交接时检查阻塞原因 |
+| `subagent-recovery/src/workflow-store.ts` 的 `TaskWorkflowView` | `goalId: string`、`logicalTaskId: string` | 批量查询时投影，经原有会话接口返回。旧行取自身 input_id 和 id。工作流事件仍按 workflowId、seq 读取 |
+| `packages/llm/src/types.ts` 的 `ChatRequest` | `onCapacity?: (sample: CapacitySample) => void`，缺省无 | 轨迹记录器建立的单次回调，容量层消费后移除。不会序列化到模型请求或 SQLite |
+| 同文件 `CapacitySample` 与 `packages/conversation-trace/src/types.ts` 的 `RequestMetrics.capacity?: CapacitySample` | `queued: boolean`、`queueMs: number`、`active: number`、`limit: number`、`firstTokenMs?: number` | 同步领取时创建，首片到达补写时长，单位毫秒。连接占用含本次。请求收尾时随 metrics 持久化，可跨进程只读分析。旧数据、未领取和未跟踪请求缺省，无连接密钥 |
+
+### 协作字段补充（2026-12-26，703728f 工作区）
+
+| 对象与字段 | 类型与缺省 | 来源、所有权与生命周期 |
+|---|---|---|
+| delegate_tasks.assignments[].feedbackTo | `string`，可选 | 测试分支声明编码分支 taskKey。模型可见，编译器检查同批互异、可写、独立、无频道、非后台后构造双方 TaskAssignment.feedback。原始调用随父消息存储。 |
+| TaskBoard 内部 Entry.control | `{ id: string; event: "READY" \| "FAIL" \| "FIXED" }`，可选 | 同批对端写、接收方清除。仅存进程内，不接受模型输入。事件与领取时间保存在 subagent_mail。PASS 由最终测试状态和命令回执判定。 |
+| Entry.versions | `number`，可选，初始按 0 处理 | 编码端每次发布增加一，只允许首版与三次修复。随 TaskBoard 释放，不跨进程恢复。 |
+| ResearchContext.collaboration.sync | `(action: "ready" \| "failed" \| "next", signal: AbortSignal) => Promise<"READY" \| "FAIL" \| "FIXED" \| "PASS" \| "STOP">`，可选 | 仅由配对 endpoint 注入。child-runner 在等待前挂起、结束后恢复。使用本任务取消信号，不进入模型工具列表。中断、对端失败或版本上限阻止联调成功。 |
+| Settings.maxSteps | `number`，默认 128 | 由 normalizeSettings 限定 1 至 512，设置页更改后持久化，聊天入口传给主循环。仅用于父轮基础步数。 |
+
+### 2026-12-26 · 工作台线程视图（7acf541 + dbb6121）
+
+`packages/subagent/subagent-recovery/src/ownership-claim.ts` 的 `SubagentThread` 扩展 `ReturnType<typeof listSubagentThreads>[number]`。会话授权后的 GET 在线程列表响应中装配下列可选属性。视图经过 HTTP 传递给当前会话的工作台，不回写任务记录，不进入模型上下文。新响应按任务 ID 替换前端快照，切换会话时清空。字段缺省不能视为操作授权。
+
+| 字段 | TypeScript 类型 | 默认和用途 |
+| --- | --- | --- |
+| awaitingApproval | boolean | 服务端取 Boolean(pendingApproval)，无通知为 false。控制台显示待审批标记。 |
+| pendingApproval | ApprovalNotice | 默认 undefined。来自当前运行时的 pendingApproval(owner, id)，工作台据此建立审批卡片。 |
+| workflow | TaskWorkflowView | 默认 undefined。inspectWorkflowTasks 批量读取，缺失时 formatSubagentStatus 使用旧状态。 |
+| writeReviewPending | boolean | 按 pendingWriteReviews 的 ID 集合求值，未命中为 false。交由用户核对，成功 PATCH 后为 false。 |

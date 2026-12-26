@@ -585,6 +585,18 @@ test("normalizeSettings 校验自定义字号、对比度与独立浅/深主题�
   });
 });
 
+test("主题设置保存后保留子 Agent 角色路由、并发额度和父轮步数", () => {
+  const settings = normalizeSettings({
+    ...normalizeSettings({ maxSteps: 512, subagentModels: { review: "local/check" },
+      connections: [{ ...PRESETS.openai, preset: "openai", id: "local", maxConcurrency: 3 }] }),
+    theme: "dark", themeColors: { dark: { preset: "midnight", accent: "#58a6ff" } },
+  });
+  assert.equal(settings.themeColors.dark.accent, "#58A6FF");
+  assert.equal(settings.maxSteps, 512);
+  assert.equal(settings.connections[0].maxConcurrency, 3);
+  assert.equal(settings.subagentModels.review, "local/check");
+});
+
 test("computeThemeVariables 与 contrastTextFor 派生独立色板并保障对比度", () => {
   assert.equal(normalizeHexColor("#abc"), "#AABBCC");
   assert.equal(normalizeHexColor("zzz"), null);

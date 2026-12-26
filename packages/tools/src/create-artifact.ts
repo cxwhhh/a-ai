@@ -1,3 +1,4 @@
+import { artifactTarget } from "../../tool-runtime/src/targets";
 import type { ArtifactKind } from "../../protocol/src/lib/shared";
 import type { Tool } from "../../tool-runtime/src/types";
 import { lintHtml, polishHtml } from "./html-polish";
@@ -11,7 +12,7 @@ type Args = {
 
 /** 把成品放进右栏 */
 export const createArtifact: Tool<Args> = {
-  parallelSafe: true,
+  meta: { effect: "workspace_write", writeTargets: (_, ctx) => [artifactTarget(ctx.sessionId)] },
   spec: {
     name: "create_artifact",
     description:

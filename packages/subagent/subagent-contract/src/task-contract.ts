@@ -1,6 +1,6 @@
 import type { ToolSpec } from "../../../llm/src/types";
 import { withPurpose } from "../../../tool-runtime/src/validate";
-import { DEFAULT_TASK_TOKENS, MAX_TASK_TIMEOUT_MS, MAX_TASK_TOKENS, MIN_TASK_TIMEOUT_MS, ROLES } from "./role-budget";
+import { MAX_TASK_TIMEOUT_MS, MAX_TASK_TOKENS, MIN_TASK_TIMEOUT_MS, ROLES } from "./role-budget";
 import type { BudgetLimits, SubagentRole } from "./role-budget";
 
 export interface TaskContract {
@@ -26,7 +26,7 @@ const strings = (description: string) => ({ type: "array" as const, description,
 
 export const RESEARCH_SPEC: ToolSpec = withPurpose({
   name: "research",
-  description: "把需要多次读取或搜索的任务交给只读子 Agent。用 task 说明具体目标，给出验收项和必要的资源范围。简单的一次读取请直接调用工具。",
+  description: "把需要多次读取或搜索的任务交给调研子 Agent，可通过 writePaths 交付文档。用 task 说明具体目标，给出验收项和必要的资源范围。简单的一次读取请直接调用工具。",
   parameters: {
     type: "object",
     properties: {
@@ -37,6 +37,7 @@ export const RESEARCH_SPEC: ToolSpec = withPurpose({
       plan: strings("给子 Agent 的有序执行计划。"),
       factKeys: strings("归本子任务发布的事实键，例如 weather:tokyo:2026-11-20:temp:c。"),
       tools: strings("执行本项所需的工具名。列出的工具须在当前会话启用，并符合角色与资源范围。省略时用角色默认清单，空列表表示不开放工具。"),
+      writePaths: strings("research 可写的工作区相对文件，省略时只读。"),
       paths: strings("允许读取的文件或目录，仅限当前用户的已有授权。空列表禁用文件访问。"),
       hosts: strings("允许直接访问的网页主机名，包含重定向检查。指定后关闭通用网页搜索。"),
       contextMessages: strings("当前会话中要交给子 Agent 的有效消息 ID。"),
@@ -45,11 +46,12 @@ export const RESEARCH_SPEC: ToolSpec = withPurpose({
       budget: {
         type: "object",
         properties: {
-          steps: { type: "integer", description: "执行角色最多 24 步。按任务规模分配，预留修改、运行测试和修正的步骤。" },
-          toolCalls: { type: "integer", description: "工具调用次数上限：只读角色默认 16（最高 24），执行角色默认 36（最高 48）。" },
-          tokens: { type: "integer", description: `整项累计输入和输出额度。省略时使用模型上下文长度与 ${DEFAULT_TASK_TOKENS} 中的较大值（执行角色按双倍窗口预留，最高 ${MAX_TASK_TOKENS}）。手动值上限 ${MAX_TASK_TOKENS}。` },
-          timeoutMs: { type: "integer", description: `单项总时限，单位为毫秒，范围 ${MIN_TASK_TIMEOUT_MS}–${MAX_TASK_TIMEOUT_MS}，省略时用 ${MIN_TASK_TIMEOUT_MS}。` },
-          idleTimeoutMs: { type: "integer", description: "单个子任务持续无有效进展的毫秒数。默认 30000。" },
+          steps: { type: "integer", description: "默认最多 96 步，通常省略。" },
+          toolCalls: { type: "integer", description: "工具调用次数上限：默认 192，最多 384。" },
+          tokens: { type: "integer", description: `整项累计输入和输出额度。未配置目标额度时默认不限累计用量。手动值上限 ${MAX_TASK_TOKENS}。` },
+          timeoutMs: { type: "integer", description: `单项总时限，单位为毫秒，范围 ${MIN_TASK_TIMEOUT_MS}–${MAX_TASK_TIMEOUT_MS}，implementation 默认 1200000，其他默认 ${MIN_TASK_TIMEOUT_MS}。` },
+          firstTokenTimeoutMs: { type: "integer", description: "取得模型额度后等待首个有效片段的毫秒数。默认 90000。" },
+          idleTimeoutMs: { type: "integer", description: "流中或工具执行持续无有效进展的毫秒数。默认 45000。" },
         },
       },
       idempotencyKey: { type: "string", description: "同一会话和来源下去重。重用时任务内容需要相同。" },
@@ -126,12 +128,12 @@ export function parseTaskContract(input: unknown): TaskContract {
     const roleDef = ROLES[contract.role ?? "research"];
     const limits = {
       steps: [1, roleDef.steps], tokens: [512, MAX_TASK_TOKENS], timeoutMs: [MIN_TASK_TIMEOUT_MS, MAX_TASK_TIMEOUT_MS],
-      toolCalls: [0, roleDef.maxToolCalls], idleTimeoutMs: [10, 180_000],
+      toolCalls: [0, roleDef.maxToolCalls], firstTokenTimeoutMs: [10, 180_000], idleTimeoutMs: [10, 180_000],
     } as const;
     const budget: Partial<BudgetLimits> = {};
     for (const [key, value] of Object.entries(raw.budget)) {
       if (!Object.hasOwn(limits, key)) throw new SubagentRequestError(`未知预算字段：${key}`);
-      const field = key as keyof BudgetLimits;
+      const field = key as keyof typeof limits;
       const [minimum, maximum] = limits[field];
       if (typeof value !== "number" || !Number.isSafeInteger(value) || value < minimum || value > maximum) {
         throw new SubagentRequestError(`预算 ${key} 必须是 ${minimum} 至 ${maximum} 的整数`);
@@ -149,7 +151,7 @@ export function normalizeFactKey(key: string) {
 
 export const DELEGATE_SPEC: ToolSpec = withPurpose({
   name: "delegate_tasks",
-  description: "按独立交付物分工。优先 dispatch=async 后继续自己的工作，用 manage_agents 等待，再用本工具追加分工。每个事实指定唯一负责人。",
+  description: "按独立交付物分工。给出 purpose、objective 和 assignments，每项填 task、按需填 role、paths、writePaths。通常省略 plan、acceptance、budget、tools、reason、synthesis。无需中途交互时默认并行等齐。仅对尚未分配的工作追加分工，禁止换键重复委派同一交付物。每个事实指定唯一负责人。",
   parameters: {
     type: "object",
     properties: {
@@ -163,22 +165,26 @@ export const DELEGATE_SPEC: ToolSpec = withPurpose({
           ...RESEARCH_SPEC.parameters,
           properties: {
             ...RESEARCH_SPEC.parameters.properties,
-            role: { type: "string", enum: Object.keys(ROLES), description: "调研、审阅、分析，或 implementation 文件制作与验证。" },
-            writePaths: strings("implementation 的精确可写文件，相对工作区。目录或通配符无效。同一批每个文件只有一个负责项。"),
+            role: { type: "string", enum: Object.keys(ROLES), description: "默认 research 可调研并写指定文件，review/analysis 只读；implementation 专用于写文件与本地验证（不含 web_search/web_fetch，须声明 writePaths）。" },
+            tools: strings("可选；建议优先省略，由系统自动开放该角色在当前沙箱下的全部可用工具（例如非 Docker 环境不开放 run_python）。仅在需主动收紧权限时显式指定，且不得跨角色混用。"),
+            factKeys: strings("可省略自动生成单一事实键，多事实时，按对象与口径命名；implementation 角色以 writePaths 交付，建议省略 factKeys。"),
+            writePaths: strings("research 或 implementation 的精确可写文件，相对工作区。目录或通配符无效。同一批每个文件只有一个负责项。"),
             taskKey: { type: "string", description: "本次分工内唯一的任务标识，例如 requirements。被其它项依赖时必填。" },
             priority: { type: "integer", description: "模型排队优先级 0 至 3，默认 0，关键路径可提高。" },
             fallbackKey: { type: "string", description: "单一只读上游未通过时，自动切换到本批独立只读备用分支。仅 async 只读任务。" },
             startWhen: { type: "object", required: ["mode", "key"], description: "async 只读分支可在唯一上游发布指定阶段事实或文件时启动，提交结果前复核版本。",
               properties: { mode: { type: "string", enum: ["fact", "artifact"] }, key: { type: "string" } } },
+            requiredFactKeys: strings("仅 async 只读且有一个批内只读上游。只接收这些已核验事实，允许上游仅缺失其他事实。省略则要求整体通过。"),
             dependsOnIds: strings("async 追加分工可引用同一父轮早先异步派发的任务 ID。与 dependsOn 合计最多 8 项。"),
+            feedbackTo: { type: "string", description: "持续联调时仅测试分支填写编码分支 taskKey，两者均 implementation，分别声明可写文件和所需读取范围。自动交换就绪、失败、修复、通过事件，不填 dependsOn/channel。" },
             channel: { type: "string", description: "async 显式允许同权限分支互通的频道名，需同时指定 taskKey。消息不作为证据。" },
             dependsOn: strings("写最多 8 个直接上游的 taskKey。所有上游交付已核验结果后才启动，独立分工省略。"),
           },
-          required: ["task", "role", "plan", "acceptance"],
+          required: ["task"],
         },
       },
     },
-    required: ["objective", "reason", "synthesis", "assignments"],
+    required: ["objective", "assignments"],
   },
 });
 
@@ -189,13 +195,13 @@ export const MANAGE_SPEC: ToolSpec = withPurpose({
     action: { type: "string", enum: ["status", "wait", "send", "cancel", "add_dependency", "remove_dependency", "replace_task", "history"] },
     upstreamId: { type: "string", description: "给排队中的普通分支增加或移除一个上游，不能破坏写入顺序。" },
     replacement: { type: "string", description: "replace_task 替换排队中的工作说明，保留验收、事实归属和权限。" },
-    taskIds: strings("本轮异步任务 ID，省略选本轮全部。跨轮后台任务和 history 消息回读须显式指定。"),
+    taskIds: strings("本轮可用唯一 taskKey 或任务 ID，省略选本轮全部。跨轮后台任务和 history 消息回读须显式指定。"),
     replyTo: { type: "string", description: "回复问题的原消息 ID" },
     mode: { type: "string", enum: ["all", "any", "first_success", "quorum", "fact", "artifact", "event"], description: "all/any 等终态，first_success/quorum 等验收，fact 等指定事实，artifact 等已写文件，event 等新进展或结算。" },
     count: { type: "integer", description: "quorum 所需成功数" },
     key: { type: "string", description: "fact 的事实键或 artifact 的相对路径" },
     after: { type: "integer", description: "any/event 只接收大于此游标的更新" },
-    timeoutMs: { type: "integer", description: "等待 1 至 120000 毫秒，默认 30000。超时不取消任务。" },
+    timeoutMs: { type: "integer", description: "等待 1 至 120000 毫秒，默认 30000，联调 all 默认 120000。超时不取消任务。" },
     message: { type: "string", description: "发给一个分支的协作消息，最多 1000 字" },
   } },
 });

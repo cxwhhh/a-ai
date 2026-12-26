@@ -787,7 +787,8 @@ export async function summarize(
       for await (const chunk of requireModelEnd(provider.stream({
         messages,
         temperature: 0,
-        maxOutputTokens,
+        // 2048 是摘要输入装配的预留量。常规窗口不把推理预算也锁死在这个数。
+        ...(contextWindow && contextWindow < 8192 ? { maxOutputTokens } : {}),
         signal,
       }), signal)) {
         if (chunk.type === "text") text += chunk.delta;

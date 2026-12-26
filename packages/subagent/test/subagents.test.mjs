@@ -12,6 +12,7 @@ const { collectSettlements } = load("packages/subagent/subagent-orchestration/sr
 const { budgetLimits, ROLES, TokenBudget } = load("packages/subagent/subagent-contract/src/role-budget.ts");
 const { assessResult } = load("packages/subagent/subagent-contract/src/result-contract.ts");
 const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
+const { sandboxInfo } = load("packages/sandbox/src/sandbox.ts");
 const { getSubagentTask, listSubagentTasks, registerTask } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
 const { agentSessions } = load("packages/session/src/agent-session.ts");
 
@@ -58,6 +59,7 @@ test("简单天气任务由父轮直接查询并简短回应，不登记子任�
   routeState.provider = model(async function* ({ messages }) {
     if (++calls === 1) {
       assert.match(messages[0].content, /查天气、一次网页查询.*由你直接处理/);
+      assert.match(messages[0].content, /即使材料很短也要按要求调用 delegate_tasks/);
       yield toolCall("read_file", { path: "tokyo-weather.txt" });
       yield toolEnd;
     } else {
@@ -266,6 +268,115 @@ test("计划验收前拒绝规范化后的重复事实及不完整分工，登�
   await service.close();
 });
 
+test("角色与工具 403 错误返回可定位的任务名、越界项和修正指引", async () => {
+  const service = new SubagentOrchestrator();
+  const ctx = setup(model(async function* () { assert.fail("非法角色/工具配置不应启动"); }));
+  const parent = new ParentDelegation();
+  const base = {
+    objective: "完成待办应用",
+    reason: "分工测试",
+    synthesis: "汇总",
+    dispatch: "async",
+  };
+  assert.throws(
+    () => service.startPlan({
+      ...base,
+      assignments: [{ name: "调研文档", task: "写调研报告", role: "review", plan: ["整理"], acceptance: ["已落盘"], factKeys: ["doc:a"], writePaths: ["docs/research.md"] }],
+    }, ctx, makeOrigin("wp-err"), parent),
+    /调研文档.*role=review.*writePaths.*只有 research 和 implementation 可声明 writePaths.*role="implementation"/,
+  );
+  assert.throws(
+    () => service.startPlan({
+      ...base,
+      assignments: [{ name: "调研文档", task: "写调研报告", role: "research", plan: ["整理"], acceptance: ["已落盘"], factKeys: ["doc:a"], tools: ["write_file"] }],
+    }, ctx, makeOrigin("wf-err"), parent),
+    /调研文档.*无法使用所选工具 write_file.*声明 writePaths/,
+  );
+  assert.throws(
+    () => service.startPlan({
+      ...base,
+      assignments: [{ name: "实现应用", task: "实现待办应用", role: "implementation", plan: ["编码"], acceptance: ["可用"], writePaths: ["output/todo.html"], tools: ["web_search"] }],
+    }, ctx, makeOrigin("ws-err"), parent),
+    /实现应用.*role=implementation.*请求的工具超出子 Agent 角色范围：web_search.*role="research"/,
+  );
+  if (sandboxInfo().mode !== "docker") {
+    assert.throws(
+      () => service.startPlan({
+        ...base,
+        assignments: [{ name: "实现应用", task: "实现待办应用", role: "implementation", plan: ["编码"], acceptance: ["可用"], writePaths: ["output/todo.html"], tools: ["write_file", "run_python"] }],
+      }, ctx, makeOrigin("rp-err"), parent),
+      /实现应用.*无法使用所选工具 .*run_python.*Docker 沙箱.*省略 tools/,
+    );
+  }
+  await parent.close();
+  await service.close();
+});
+
+test("implementation 未声明 paths 时不暴露 list_files/glob，plan-compiler 与 manage_agents 返回可操作指引", async () => {
+  const { parseDelegationPlan } = load("packages/subagent/subagent-orchestration/src/plan-compiler.ts");
+  const { TaskBoard } = load("packages/subagent/subagent-orchestration/src/task-board.ts");
+  const catalog = load("packages/tool-runtime/src/index.ts");
+  const origToolSpecs = catalog.toolSpecs;
+  const fakeSpecs = ["read_file", "write_file", "edit_file", "list_files", "glob"].map((name) => ({ name, description: "", parameters: { type: "object", properties: {} } }));
+  const fakeRegistry = { toolSpecs: () => fakeSpecs };
+  catalog.toolSpecs = () => fakeSpecs;
+  const roleTools = ROLES.implementation.tools;
+  try {
+    const noPaths = capabilityScope(
+      { task: "新建待办应用", role: "implementation", writePaths: ["output/todo.html"] },
+      roleTools,
+      { workspace: data, disabled: {}, registry: fakeRegistry },
+    );
+    const noPathsNames = noPaths.specs.map(({ name }) => name);
+    assert.ok(!noPathsNames.includes("list_files"), "roots 为空时不应暴露 list_files");
+    assert.ok(!noPathsNames.includes("glob"), "roots 为空时不应暴露 glob");
+    assert.ok(noPathsNames.includes("write_file"));
+
+    const withPaths = capabilityScope(
+      { task: "重构代码", role: "implementation", paths: ["."], writePaths: ["output/todo.html"] },
+      roleTools,
+      { workspace: data, disabled: {}, registry: fakeRegistry },
+    );
+    const withPathsNames = withPaths.specs.map(({ name }) => name);
+    assert.ok(withPathsNames.includes("list_files"));
+    assert.ok(withPathsNames.includes("glob"));
+  } finally {
+    catalog.toolSpecs = origToolSpecs;
+  }
+
+  // plan-compiler 指出具体缺失任务与字段；implementation 不强制 factKeys。
+  assert.throws(
+    () => parseDelegationPlan({
+      objective: "测试", reason: "测试", synthesis: "测试", dispatch: "async",
+      assignments: [{ taskKey: "doc-a", role: "research", task: "调研存储方案", factKeys: [], plan: ["整理"], acceptance: ["完成"] }],
+    }),
+    /分工「doc-a」缺少必填项.*factKeys/,
+  );
+  assert.doesNotThrow(() => parseDelegationPlan({
+    objective: "测试", reason: "测试", synthesis: "测试", dispatch: "async",
+    assignments: [{ taskKey: "impl-b", role: "implementation", task: "写待办页面", plan: ["写入"], acceptance: ["存在"], writePaths: ["output/todo.html"] }],
+  }));
+
+  // manage_agents 空看板与超时边界返回可操作提示。
+  const service = new SubagentOrchestrator();
+  const ctx = setup(model(async function* () { assert.fail("不应调用模型"); }));
+  const parent = new ParentDelegation();
+  const emptyRes = await runSubagentTool(
+    { id: "m1", name: "manage_agents", arguments: JSON.stringify({ action: "wait", mode: "all" }) },
+    { ...ctx, orchestrator: service, parent, origin: makeOrigin("m1") },
+  );
+  assert.equal(emptyRes.isError, true);
+  assert.match(emptyRes.content, /没有已登记的异步任务.*请先用 delegate_tasks/);
+
+  const board = new TaskBoard();
+  const rec = { id: "t1", userId: "u", sessionId: ctx.sessionId, status: "running", role: "research", contract: { task: "x" }, assignment: { dispatch: "async" } };
+  board.bind(ctx);
+  board.attach({ record: rec, finished: new Promise(() => {}) }, "");
+  await assert.rejects(() => board.inspect(["t1"], { mode: "all", timeoutMs: 200_000 }, new AbortController().signal), /等待期限无效.*1 至 120000/);
+  await parent.close();
+  await service.close();
+});
+
 test("同源分工分别核对事实，部分失败时父轮只补缺项", async () => {
   const service = new SubagentOrchestrator();
   const fixture = routeFixture({ agents, agentSessions, subagents: service });
@@ -423,7 +534,7 @@ for (const action of ["revise", "accept"]) {
       if (messages[0].content.startsWith("你只负责子 Agent 收尾复核")) {
         reviews++;
         assert.equal(tools, undefined);
-        assert.equal(maxOutputTokens, 256);
+        assert.equal(maxOutputTokens, undefined);
         const review = JSON.parse(messages[1].content);
         assert.deepEqual(review.concern.cited, [{ id: "E1.1", excerpt: "现场测量 29°C" }]);
         assert.ok(!JSON.stringify(review).includes("不存在的证据"));
@@ -652,7 +763,7 @@ test("各自结算 token，单子任务工具额用完后拒绝额外执行", as
   assert.equal(first.reserve(100).output, 130);
   const service = new SubagentOrchestrator();
   const ctx = setup(model(async function* ({ messages, tools, maxOutputTokens }) {
-    assert.ok(maxOutputTokens > 0 && maxOutputTokens <= 2048);
+    assert.equal(maxOutputTokens, undefined);
     if (!messages.some(({ role }) => role === "tool")) {
       yield toolCall("read_file", { path: "first" }, "first");
       yield toolCall("read_file", { path: "second" }, "second");
@@ -718,7 +829,8 @@ test("子任务总时限默认 10 分钟，只接受 10 至 30 分钟的配置",
     }
     const defaultTask = await service.start({ task: "默认预算" }, ctx, makeOrigin()).finished;
     assert.equal(defaultTask.limits.timeoutMs, 600_000);
-    assert.equal(defaultTask.limits.idleTimeoutMs, 30_000);
+    assert.equal(defaultTask.limits.firstTokenTimeoutMs, 90_000);
+    assert.equal(defaultTask.limits.idleTimeoutMs, 45_000);
     assert.equal(defaultTask.limits.tokens, 48_000);
     for (const timeoutMs of [600_000, 1_200_000, 1_800_000]) {
       const task = await service.start({ task: "检查有效时限", budget: { timeoutMs } }, ctx, makeOrigin()).finished;
@@ -746,7 +858,8 @@ test("子任务使用模型配置的大窗口，显式累计预算仍能收紧",
     assert.equal(wide.limits.tokens, 128_000);
     assert.equal(wide.status, "completed");
     assert.ok(inputs[0].tokens > 16_000);
-    assert.ok(inputs[0].tokens + inputs[0].maxOutputTokens <= ctx.contextWindow);
+    assert.equal(inputs[0].maxOutputTokens, undefined);
+    assert.ok(inputs[0].tokens < ctx.contextWindow);
     for (const [input, context] of [
       [task, { ...ctx, contextWindow: 12_000 }],
       [{ ...task, budget: { tokens: 12_000 } }, ctx],
@@ -771,7 +884,7 @@ test("模型截断后用最后一次只读证据收尾，已截断的工具参�
       yield { type: "done", finishReason: "length" };
     } else {
       assert.equal(tools, undefined);
-      assert.ok(maxOutputTokens > 2048);
+      assert.equal(maxOutputTokens, undefined);
       assert.match(messages.at(-1).content, /简短 JSON/);
       assert.ok(messages.some(({ content }) => content.includes("[E1.1]")));
       yield response([{ key: costs, value: "已核对", quote: "受控工具结果", evidenceIds: ["E1.1"] }]);
@@ -838,7 +951,8 @@ test("升级预算后旧提交保持幂等，旧短时限任务可按新下限�
   const seedLegacyTask = (contract, dedupeKey) => {
     const scope = capabilityScope(contract, ROLES.research.tools, ctx);
     const limits = { ...budgetLimits("research", {}, 128_000), tokens: 24_000, timeoutMs: contract.budget?.timeoutMs ?? 120_000 };
-    const { idleTimeoutMs: _omitted, ...oldLimits } = limits;
+    const { unlimitedTokens: _unlimited, firstTokenTimeoutMs: _first, idleTimeoutMs: _omitted, ...oldLimits } = limits;
+    Object.assign(oldLimits, { steps: 8, toolCalls: 16 });
     const fingerprint = createHash("sha256").update(JSON.stringify([contract, oldLimits, scope.identity, "", ctx.provider.id])).digest("hex");
     const { record } = registerTask(ctx, makeOrigin(), contract, "research", limits, dedupeKey, fingerprint);
     db().prepare("UPDATE subagent_tasks SET status='timed-out' WHERE id=?").run(record.id);
@@ -906,7 +1020,8 @@ for (const count of [4, 7, 40]) {
 }
 
 test("聊天入口在同一步并发启动超过普通工具批次上限的独立委派", { timeout: 3000 }, async () => {
-  const service = new SubagentOrchestrator();
+  // 显式提供九个槽位，验证工具批次限制不会截断并行委派。
+  const service = new SubagentOrchestrator({ provider: 9 });
   const fixture = routeFixture({ agents, agentSessions, subagents: service });
   const release = gate();
   const started = new Set();
@@ -1023,8 +1138,8 @@ test("工具在 A、B 之间循环且结果不变时停止，重复结果沿用�
   }));
   try {
     const result = await service.start({ task: "循环读取两份材料" }, ctx, makeOrigin()).finished;
-    assert.equal(requests, 4);
-    assert.equal(executed, 4);
+    assert.equal(requests, 8);
+    assert.equal(executed, 8);
     assert.equal(result.status, "partial");
     assert.equal(result.progress.blockers[0].code, "tool-loop");
     assert.deepEqual(result.evidence.map(({ id }) => id), ["E1.1", "E2.1"]);
@@ -1449,6 +1564,144 @@ test("子线程单文件微调沿用历史，对其它文件和父对话没有�
   } finally { fixtureSettings.commandApproval = approvalMode; Object.assign(catalog, old); await service.close(); }
 });
 
+test("HTTP subagents 路由支持 writeReviewPending、workflow 视图、增量事件与 acknowledgeWrites 解锁", async () => {
+  const session = store.createSession("u");
+  store.setMultiAgent(session.id, "u", true);
+  const service = new SubagentOrchestrator();
+  const owner = { sessionId: session.id, userId: "u" };
+  const runtime = { agents, agentSessions, subagents: service, models: () => ({ id: "mock", async *stream() {} }) };
+  const { GET, PATCH } = load("apps/server/src/routes/api/sessions/[id]/agent/subagents/route.ts");
+  const { inspectWorkflowTask } = load("packages/subagent/subagent-recovery/src/workflow-store.ts");
+  const { pendingWriteReviews } = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
+  const context = { params: Promise.resolve({ id: session.id }), runtime };
+  try {
+    // 构造一个带 external_effect 锁定的 interrupted implementation 任务。
+    const started = service.start({ task: "写文件", role: "implementation", writePaths: ["lock.txt"], tools: [] },
+      { ...owner, session, workspace: data, disabled: {}, provider: { id: "mock", async *stream() {} } },
+      { runId: "r-lock", inputId: "i-lock" });
+    await started.finished;
+    const id = started.record.id;
+    const flow = inspectWorkflowTask(owner, id);
+    db().prepare("UPDATE subagent_tasks SET status='interrupted', snapshot=json_set(snapshot,'$.fileWrite',json(?)) WHERE id=?")
+      .run(JSON.stringify({ path: "lock.txt", beforeHash: null, expectedHash: "abc" }), id);
+    db().prepare("UPDATE workflow_tasks SET snapshot=json_set(snapshot,'$.state','blocked','$.blocker','external_effect') WHERE id=?")
+      .run(id);
+    assert.equal(pendingWriteReviews(owner).some((r) => r.id === id), true);
+
+    // 校验 GET 返回 writeReviewPending 与 workflow 视图。
+    const detail = await (await GET(new Request(`http://localhost/subagents?taskId=${id}`), context)).json();
+    assert.equal(detail.task.writeReviewPending, true);
+    assert.equal(detail.task.workflow.state, "blocked");
+    assert.equal(detail.task.workflow.blocker, "external_effect");
+
+    // 模拟审批服务返回通知，确保工作台列表没有丢弃审批正文或工作流投影。
+    const notice = { id: "approval-card", command: "test" };
+    const list = await (await GET(new Request("http://localhost/subagents?threads=1"), {
+      ...context, runtime: { ...runtime, subagents: { pendingApproval: (_, key) => key === id ? notice : undefined } },
+    })).json();
+    const thread = list.tasks.find(item => item.id === id);
+    assert.equal(thread.awaitingApproval, true);
+    assert.deepEqual(thread.pendingApproval, notice);
+    assert.equal(thread.writeReviewPending, true);
+    assert.equal(thread.workflow.state, "blocked");
+
+    // 校验 GET ?workflowId=&after= 增量事件与参数校验。
+    assert.equal((await GET(new Request(`http://localhost/subagents?workflowId=${flow.workflowId}&after=-1`), context)).status, 400);
+    const ev1 = await (await GET(new Request(`http://localhost/subagents?workflowId=${flow.workflowId}&after=0`), context)).json();
+    assert.ok(ev1.events.length > 0);
+    const filtered = (taskId) => GET(new Request(`http://localhost/subagents?workflowId=${flow.workflowId}&after=0&taskId=${taskId}`), context);
+    assert.equal((await filtered("")).status, 400);
+    assert.deepEqual(await (await filtered("missing")).json(), { events: [], nextAfter: 0 });
+    assert.deepEqual((await (await filtered(id)).json()).events, ev1.events.filter((e) => e.task_id === id));
+    const ev2 = await (await GET(new Request(`http://localhost/subagents?workflowId=${flow.workflowId}&after=${ev1.nextAfter}`), context)).json();
+    assert.equal(ev2.events.length, 0);
+
+    // 校验 PATCH acknowledgeWrites 参数校验、成功解锁及幂等冲突 409。
+    assert.equal((await PATCH(new Request(`http://localhost/subagents?taskId=${id}`, {
+      method: "PATCH", body: JSON.stringify({ acknowledgeWrites: false }),
+    }), context)).status, 400);
+    const unlocked = await PATCH(new Request(`http://localhost/subagents?taskId=${id}`, {
+      method: "PATCH", body: JSON.stringify({ acknowledgeWrites: true }),
+    }), context);
+    assert.equal(unlocked.status, 200);
+    const unlockedJson = await unlocked.json();
+    assert.equal(unlockedJson.task.writeReviewPending, false);
+    assert.equal(pendingWriteReviews(owner).some((r) => r.id === id), false);
+    assert.equal((await PATCH(new Request(`http://localhost/subagents?taskId=${id}`, {
+      method: "PATCH", body: JSON.stringify({ acknowledgeWrites: true }),
+    }), context)).status, 409);
+
+    // 跨用户隔离：未知用户会话返回 404 / 空事件。
+    db().prepare("INSERT OR IGNORE INTO users(id, username, password_hash, created_at) VALUES(?, ?, ?, ?)").run("other", "other", "x", 0);
+    const otherSession = store.createSession("other");
+    const otherCtx = { params: Promise.resolve({ id: otherSession.id }), runtime };
+    assert.equal((await GET(new Request(`http://localhost/subagents?taskId=${id}`), otherCtx)).status, 404);
+  } finally { await service.close(); }
+});
+
+test("同一子任务单次读取受控工具证据可复用支撑多个 factKey，同时拒绝域外或无标签工具证据", async () => {
+  const service = new SubagentOrchestrator();
+  const keys = ["service_a:port", "service_a:concurrency", "service_a:timeout"];
+  const doc = "# 服务 A\n\n默认端口：8080\n最大并发：64\n超时时间：15s\n";
+  const original = tool.run;
+  let readCalls = 0;
+  tool.run = async () => { readCalls++; return { content: doc }; };
+  let step = 0;
+  const ctx = setup(model(async function* ({ messages }) {
+    step++;
+    if (step === 1) {
+      assert.match(messages[0].content, /直接复用同一证据编号/);
+      yield toolCall("read_file", { path: "service-a.md", factKey: keys[0] }, "read-a");
+      yield toolEnd;
+      return;
+    }
+    yield response([
+      { key: keys[0], value: "8080", quote: "默认端口：8080", evidenceIds: ["E1.1"] },
+      { key: keys[1], value: "64", quote: "最大并发：64", evidenceIds: ["E1.1"] },
+      { key: keys[2], value: "15s", quote: "超时时间：15s", evidenceIds: ["E1.1"] },
+    ]);
+    yield stop;
+  }));
+  try {
+    const settled = await service.start({
+      task: "核对服务 A 三项指标",
+      role: "research",
+      plan: ["读取 service-a.md 并提取三项指标"],
+      acceptance: ["三项指标均有原文证据"],
+      factKeys: keys,
+      paths: ["service-a.md"],
+    }, ctx, makeOrigin("single-file-multi-fact")).finished;
+    assert.equal(readCalls, 1);
+    assert.equal(settled.progress.toolCalls, 1);
+    assert.equal(settled.status, "completed");
+    assert.equal(settled.result.facts.length, 3);
+    assert.deepEqual(settled.result.facts.map(({ key, value }) => [key, value]), [
+      ["service_a:port", "8080"],
+      ["service_a:concurrency", "64"],
+      ["service_a:timeout", "15s"],
+    ]);
+    assert.ok(settled.result.facts.every((fact) => fact.evidenceIds.length === 1 && fact.evidenceIds[0] === "E1.1"));
+
+    // 反向隔离校验：域外 factKey 与无标签工具证据均不能支撑本任务事实，越界声明事实仍被过滤。
+    const quotes = new Map([["E1.1", doc], ["E1.2", doc]]);
+    const foreign = assessResult(response([
+      { key: keys[0], value: "8080", quote: "默认端口：8080", evidenceIds: ["E1.1"] },
+      { key: keys[1], value: "64", quote: "最大并发：64", evidenceIds: ["E1.2"] },
+      { key: "foreign:secret", value: "999", quote: "默认端口：8080", evidenceIds: ["E1.1"] },
+    ]).delta, ["三项指标"], [
+      { id: "E1.1", kind: "tool", source: "service-a.md", factKey: "foreign:key" },
+      { id: "E1.2", kind: "tool", source: "service-a.md" },
+    ], keys, quotes);
+    assert.deepEqual(foreign.facts, []);
+    assert.match(foreign.unresolved.join(" "), /分工范围以外的事实/);
+    assert.match(foreign.unresolved.join(" "), /service_a:port 缺少可回读的证据/);
+    assert.match(foreign.unresolved.join(" "), /service_a:concurrency 缺少可回读的证据/);
+  } finally {
+    tool.run = original;
+    await service.close();
+  }
+});
+
 function gate() {
   let open;
   const wait = new Promise((resolve) => { open = resolve; });
@@ -1459,3 +1712,92 @@ function untilAborted(signal) {
   if (signal.aborted) return Promise.resolve();
   return new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
 }
+
+test("首片排队后独立计时，空白心跳无效，超时只重试一次且不终止父轮", { timeout: 4000 }, async (t) => {
+  const service = new SubagentOrchestrator();
+  t.after(() => service.close());
+  for (const success of [true, false]) {
+    let calls = 0;
+    const ctx = setup(model(async function* ({ signal }) {
+      if (++calls === 2 && success) {
+        yield { type: "text", delta: "恢复成功" };
+        yield stop;
+        return;
+      }
+      yield { type: "raw", raw: {} };
+      yield { type: "text", delta: "  " };
+      await untilAborted(signal);
+    }), { retryPolicy: { maxRetries: 5, baseDelayMs: 5 } });
+    const job = service.start({ task: "首包测试", budget: { firstTokenTimeoutMs: 45, idleTimeoutMs: 160 } }, ctx, makeOrigin());
+    const final = await job.finished;
+    assert.equal(calls, 2);
+    assert.equal(final.status, success ? "completed" : "timed-out");
+    if (!success) assert.match(final.progress.blockers[0].detail, /首个有效/);
+    assert.equal(db().prepare("SELECT count(*) AS n FROM workflow_attempts WHERE task_id=? AND ended_at IS NULL").get(job.record.id).n, 0);
+  }
+});
+
+test("首个推理片段可晚于空闲阈值，随后停滞仅按流中时限结算", { timeout: 3000 }, async (t) => {
+  const service = new SubagentOrchestrator();
+  t.after(() => service.close());
+  let calls = 0;
+  const ctx = setup(model(async function* ({ signal }) {
+    calls++;
+    await delay(95, undefined, { signal });
+    yield { type: "reasoning", delta: "核验事实" };
+    await untilAborted(signal);
+  }));
+  const final = await service.start({ task: "分段超时", budget: { firstTokenTimeoutMs: 600, idleTimeoutMs: 50 } }, ctx, makeOrigin()).finished;
+  assert.equal(final.status, "timed-out");
+  assert.equal(final.progress.lastProgressKind, "reasoning");
+  assert.equal(final.progress.blockers[0].code, "idle-timeout");
+  assert.equal(calls, 1);
+});
+
+test("首片前主动取消、总时限和禁用重试都只请求一次", { timeout: 4000 }, async (t) => {
+  const service = new SubagentOrchestrator();
+  t.after(() => service.close());
+  for (const name of ["AbortError", "TimeoutError", "no-retry"]) {
+    let calls = 0;
+    const controller = new AbortController();
+    const ctx = setup(model(async function* ({ signal }) {
+      calls++;
+      if (name !== "no-retry") controller.abort(new DOMException("主动结束", name));
+      await untilAborted(signal);
+    }), { signal: controller.signal, retryPolicy: { maxRetries: name === "no-retry" ? 0 : 3, baseDelayMs: 10 } });
+    const final = await service.start({ task: name, budget: { firstTokenTimeoutMs: 50 } }, ctx, makeOrigin()).finished;
+    assert.equal(final.status, name === "AbortError" ? "cancelled" : "timed-out");
+    assert.equal(calls, 1);
+  }
+});
+
+test("核验不全时不能清除占位词，真实歧义和缺口始终保留", () => {
+  const { readReviewConcern } = load("packages/subagent/subagent-contract/src/result-contract.ts");
+  const body = { unresolved: ["无"], checks: [{ index: 1, met: true, evidenceIds: ["C1"] }] };
+  assert.deepEqual(assessResult(JSON.stringify(body), ["原文"], []).unresolved, ["无"]);
+  assert.deepEqual(assessResult(JSON.stringify(body), ["原文"], [{ id: "C1" }]).unresolved, []);
+  body.unresolved = ["暂无证据", "none of these"];
+  assert.deepEqual(assessResult(JSON.stringify(body), ["原文"], [{ id: "C1" }]).unresolved, body.unresolved);
+  assert.ok(readReviewConcern(JSON.stringify({ review: { reason: "两种口径" } }), new Map(), true));
+});
+
+test("连续有效执行超过十次模型请求且累计超出原预留值仍然可以收尾", async () => {
+  const service = new SubagentOrchestrator();
+  const original = tool.run;
+  let requests = 0;
+  tool.run = async ({ path }) => ({ content: "证据 " + path });
+  const ctx = setup(model(async function* ({ maxOutputTokens }) {
+    requests++;
+    assert.equal(maxOutputTokens, undefined);
+    if (requests <= 14) yield toolCall("read_file", { path: requests + ".txt" }, "r" + requests);
+    else yield { type: "text", delta: "已完成" };
+    yield { ...stop, usage: { inputTokens: 10_000, outputTokens: 9000, reasoningTokens: 8900 } };
+  }), { contextWindow: 32_000 });
+  try {
+    const task = await service.start({ task: "逐份检查" }, ctx, makeOrigin()).finished;
+    assert.equal(task.status, "completed");
+    assert.equal(requests, 15);
+    assert.equal(task.progress.outputTokens, 135_000);
+    assert.ok(task.progress.inputTokens + task.progress.outputTokens > task.limits.tokens);
+  } finally { tool.run = original; await service.close(); }
+});
