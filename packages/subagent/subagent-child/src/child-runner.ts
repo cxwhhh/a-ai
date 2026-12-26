@@ -111,10 +111,14 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   const priorMessageCount = chat.messages.length - (followup ? 1 : 0);
   const historyLength = chat.messages.length;
   const progress = input.recompute?.progress ?? emptyProgress();
-  const budget = input.recompute?.budget ?? new TokenBudget(limits.tokens);
+  const budget = input.recompute?.budget ?? new TokenBudget(limits.tokens, limits.unlimitedTokens);
   const toolRepetition = new ToolRepetition();
   const allowedTools = [...scopedToolSpecs(scope.specs, facts)];
-  if (ctx.collaboration) allowedTools.push(SIGNAL_SPEC);
+  const feedback = record.assignment?.feedback;
+  // 配对协议只有框架能产生状态事件，不同时开放手动收发，避免双方重复等待。
+  if (ctx.collaboration && !feedback) allowedTools.push(SIGNAL_SPEC);
+  let passedVersion = -1;
+  let pendingFix = false;
   const output = (text: string) => ctx.onOutput?.(text + "\n");
   // 只登记真正的等待边界。令牌绑定本次尝试，唤醒不会创建第二个执行者。
   // 同一轮多个只读协作调用可同时等待，最后一个回调才结束本次等待。
@@ -226,12 +230,26 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     // 首次进展即时可查，后续流片段按 2.5s 节流合并；调用方若紧接写入完整快照则跳过重复落盘。
     if (!skipCheckpoint && (first || now - lastCheckpoint >= STREAM_CHECKPOINT_INTERVAL_MS)) checkpoint();
   };
+  // 版本握手单独验收。失败后可并行补测试，下一次运行命令前必须等到修复版本。
+  class FeedbackStopped extends Error {}
+  const sync = async (action: "ready" | "failed" | "next") => {
+    const resume = suspend("message");
+    try {
+      const event = await ctx.collaboration?.sync?.(action, signal);
+      if (!event || event === "STOP") throw new FeedbackStopped("联调分支已退出或修复达到上限");
+      output("联调事件 " + event);
+      return event;
+    } finally { resume(); }
+  };
   const { messages, referenceIndex, prefixCount } = buildInitialMessages({
-    record, rolePrompt: ctx.collaboration ? rolePrompt + "\n可用 agent_signal 与 parent 联系，按需 receive 领取协作消息。分支和频道 " +
+    record, rolePrompt: ctx.collaboration && !feedback ? rolePrompt + "\n可用 agent_signal 与 parent 联系，按需 receive 领取协作消息。分支和频道 " +
       JSON.stringify([record.assignment?.key, record.assignment?.channel]) : rolePrompt,
     criteria, facts, scope, inherited, followup, prior, verificationPending: inheritedPending,
     chatMessages: chat.messages, priorMessageCount, reusableFacts, cachedEvidence, previousToolText, excerpts, verifiedWrites,
   });
+  if (feedback) messages.push({ role: "user", content: feedback.side === "test"
+    ? "框架自动等待代码并传递测试结果。请创建测试，直接执行测试命令保留真实退出码。失败时可以补充测试，框架会在复测前等待修复。不要手动收发消息。"
+    : "框架自动在文件写完后通知测试分支并等待结果。不要手动收发消息。收到失败后检查代码和授权范围内的测试，修改原文件，再自行验证。" });
   const maintenanceEnv = { record, ctx, window, budget, progress, signal, watchdog, excerpts, checkpoint };
 
   let summary = "";
@@ -251,12 +269,16 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     return deadline !== undefined && Date.now() >= deadline;
   };
   try {
+    if (feedback?.side === "test") await sync("next");
     status = await runSteps();
   } catch (error) {
     if (signal.aborted) ({ status, blocker } = stopReason(signal, hasPartialResult()));
     else if (workflowExpired()) {
       status = "timed-out";
       blocker = { code: "timeout", detail: "子任务达到截止时间" };
+    } else if (error instanceof FeedbackStopped) {
+      status = hasPartialResult() ? "partial" : "blocked";
+      blocker = { code: "dependency", detail: error.message };
     } else if (error instanceof Error && error.name === "FirstTokenTimeoutError") {
       status = "timed-out";
       blocker = { code: "timeout", detail: error.message };
@@ -301,6 +323,13 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     } else if (status === "completed" && !criteria.length && anyToolFailed) {
       status = "partial";
       blocker = { code: "tool", detail: "至少一次工具执行失败，调研结果可能不完整" };
+    }
+    if (status === "completed" && (feedback || record.role === "research" && !followup) &&
+        (scope.writablePaths.some(path => !writtenPaths.has(path)) ||
+          (feedback?.side === "code" && passedVersion !== changes) ||
+          (feedback?.side === "test" && (pendingFix || !verification.length || needsVerification())))) {
+      status = "partial";
+      blocker = { code: "acceptance", detail: "缺少指定交付文件或当前版本的联调通过记录" };
     }
     // 模型可能在提醒后又漏填验收项。两种缺口同时保留，优先让调用方看到需要复测。
     if (isImplementation && needsVerification() && (status === "completed" || status === "partial")) {
@@ -394,9 +423,11 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     let repairedOutput = false;
     let verificationReminded = 0;
     let compactedSteps = 0;
-    const stepMaxOutput = isImplementation ? 8_192 : structured ? 4_096 : 2_048;
-    const maxCallArgsChars = isImplementation ? 128_000 : 32_000;
-    const maxTurnChars = isImplementation ? 64_000 : 32_000;
+    let failedSteps = 0;
+    let published = 0;
+    let truncations = 0;
+    const stepMaxOutput = window;
+    const maxCallArgsChars = scope.writablePaths.length ? 128_000 : 32_000;
     const needsHistoricalRead = !!prior && evidence.some(({ id: evidenceId }) => previousToolText.has(evidenceId) &&
       excerpts.get(evidenceId) !== cachedEvidence.find((item) => item.id === evidenceId)?.excerpt);
     for (let step = progress.steps + 1; step <= limits.steps; step++) {
@@ -446,7 +477,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
               (closing && facts.length ? `\nfacts 仅允许这些 key：${JSON.stringify(facts)}。删除清单外的条目，保留清单内的值、引文、证据编号和验收项。` : "")
             : "现在直接交付最终结果。简洁总结已完成的工作、实际改动、验证结果与未解决的问题，不要再调用工具。",
         });
-        attempt = prepareStep(0, structured ? 8_192 : isImplementation ? 4_096 : 2_048);
+        attempt = prepareStep(0, stepMaxOutput);
       }
       if (!attempt?.reserved && (last || !reserveForFinal)) {
         const prepared = fit(Math.min(window - 128, budget.inputRoom));
@@ -482,7 +513,11 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         assistant = { id: randomUUID(), role: "assistant", content: "", createdAt: t0 };
         chat.messages.push(assistant);
         checkpoint();
-        const request = { messages: prepared.messages, tools, maxOutputTokens: Math.min(activeReserved.output, window - prepared.tokens), signal };
+        // 默认不下发生成长度，显式预算及要求 max_tokens 的提供方仍按窗口余量收紧。
+        const providerLimit = ctx.provider.requestOptions?.({ messages: prepared.messages, tools, signal })?.maxOutputTokens;
+        const room = Math.min(activeReserved.output, window - prepared.tokens);
+        const request = { messages: prepared.messages, tools, signal,
+          ...(!limits.unlimitedTokens || room < 4096 || providerLimit !== undefined && providerLimit > room ? { maxOutputTokens: room } : {}) };
         const observed = trace?.recorder.request(ctx.provider, request, {
           phase: "research", subagentKind: traceKind, step: trace.step, childStep: step, parentId: parentCallId, taskId: id,
           referenceIndex,
@@ -561,8 +596,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
               advance("tool-call");
             } else if (chunk.type === "raw") raw = chunk.raw;
             else if (chunk.type === "done") { usage = chunk.usage; finishReason = chunk.finishReason; }
-            // 适配器可能不支持输出上限。限制本地接收，截断或超量的工具请求不会启动。
-            if (text.length + reasoning.length > maxTurnChars || calls.length > 64) {
+            // 工具批次有独立边界，正文与推理不再按字符数截断。
+            if (calls.length > 64) {
               finishReason = "length";
               break;
             }
@@ -640,7 +675,13 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         activeReserved = nextReserved;
       }
       signal.throwIfAborted();
-      if (finishReason === "length" && structured && !repairedOutput && step < limits.steps && budget.inputRoom >= 1_536) {
+      // 上游截断不能执行半条参数。尚无有效交付时保留工具做两轮独立恢复。
+      if (finishReason === "length" && !last && !closing && tools?.length && (!evidence.length || scope.writablePaths.length > 0) &&
+          !writtenPaths.size && truncations++ < 2 && step + 1 < limits.steps && !budget.exhausted()) {
+        messages.push({ role: "user", content: "上次响应被截断，未执行任何工具。立即调用一个必要工具，分小步交付，不要重复展开规划。" });
+        continue;
+      }
+      if (finishReason === "length" && structured && (!scope.writablePaths.length || writtenPaths.size) && !repairedOutput && step < limits.steps && budget.inputRoom >= 1_536) {
         // 截断可能发生在工具参数内部，整步都不派发。下一步用已保存的证据独立收尾一次。
         repairedOutput = true;
         closing = true;
@@ -802,7 +843,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             return remember({ ...toolMessage, status: "denied", isError: true, content: (error as Error).message }, true);
           }
         }
-        const rawKey = parsed.ok ? parsed.args.factKey : undefined;
+        // 唯一事实键可直接绑定；多键或显式越界仍走严格归属校验。
+        const rawKey = parsed.ok ? (parsed.args.factKey === undefined && facts.length === 1 ? facts[0] : parsed.args.factKey) : undefined;
         const factKey = typeof rawKey === "string" ? normalizeFactKey(rawKey) : undefined;
         let signature = parsed.ok ? lookupSignature(call.name, parsed.args) : JSON.stringify([call.name, call.arguments]);
         const toolOutput = new StreamRepetition();
@@ -828,6 +870,10 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           },
         });
         const runsCode = call.name === "run_command" || call.name === "run_python";
+        if (runsCode && pendingFix) {
+          await sync("next");
+          pendingFix = false;
+        }
         const resume = runsCode ? watchdog.pause() : undefined;
         const changesBefore = changes;
         let result: TraceToolResult;
@@ -852,8 +898,13 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           executionFailed = result.isError || !execution || execution.exitCode !== 0 || execution.timedOut;
           // 若本次命令通过 outputs 提交了新文件，不能同时将这批新文件标为“已验证”，须后续再运行测试。
           if (changes === changesBefore) lastCheckedChange = changes;
+          // 先保留命令回执，达到联调上限或对端退出时也能说明最后一次失败。
           if (execution) verification.push({ command: call.name === "run_command" && parsed.ok
             ? String(parsed.args.command).slice(0, 240) : "run_python", ...execution });
+          if (feedback?.side === "test" && execution && executionFailed && writtenPaths.size) {
+            await sync("failed");
+            pendingFix = true;
+          }
         }
         signal.throwIfAborted();
         const details = { ...toolMessage, status: result.status, isError: result.isError, errorKind: result.errorKind, durationMs: Date.now() - createdAt };
@@ -888,6 +939,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           for (const [index, call] of calls.entries()) {
             if (signal.aborted) break;
             results.push(...await Promise.allSettled([runCall(call, index)]));
+            if (results.at(-1)?.status === "rejected") break;
           }
           return results;
         })() : Promise.allSettled(calls.map(runCall));
@@ -898,8 +950,19 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         const { role, toolCallId, content } = response.value;
         messages.push({ role, toolCallId, content });
       }
-      if (toolRepetition.endStep(hasNewResult)) {
-        watchdog.stopLoop("tool-loop", "连续两轮工具调用只得到已见过的结果，已停止子任务");
+      if (feedback?.side === "code" && changes > 0 && changes !== published &&
+          scope.writablePaths.every(path => writtenPaths.has(path))) {
+        published = changes;
+        const event = await sync("ready");
+        if (event === "PASS") passedVersion = changes;
+        messages.push({ role: "user", content: event === "PASS" ? "联调测试已通过，请完成本分支验证和交付。"
+          : "联调测试失败，请读取已授权测试定位失败，修复你负责的文件。测试分支会自动复测。" });
+        hasNewResult = true;
+      }
+      // 失败参数不断变化也不能掩盖无进展。明确的消息等待不按重复失败处理。
+      failedSteps = responses?.some(r => r.status === "fulfilled" && r.value.status === "ok") ? 0 : failedSteps + 1;
+      if (failedSteps >= 12 || toolRepetition.endStep(hasNewResult)) {
+        watchdog.stopLoop("tool-loop", failedSteps >= 12 ? "连续 12 轮工具均未成功" : "连续 6 轮工具只得到重复结果");
         signal.throwIfAborted();
       }
     }

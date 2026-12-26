@@ -85,7 +85,7 @@ export async function compactChildHistory(
     : null;
   if (!reserved) return false;
   const { provider, bound, requestSignal: compactSignal } = prepareMaintenanceCall(ctx, signal, CHILD_COMPACT_TIMEOUT_MS);
-  const request = { messages: compactMessages, maxOutputTokens: Math.min(reserved.output, maxCompactOutput), signal: compactSignal };
+  const request = { messages: compactMessages, ...(limits.unlimitedTokens ? {} : { maxOutputTokens: Math.min(reserved.output, maxCompactOutput) }), signal: compactSignal };
   if (bound) withStreamTimeout(request, CHILD_COMPACT_TIMEOUT_MS);
   const observed = ctx.trace?.recorder.request(provider, request, {
     phase: "compact", subagentKind: "compact", step: ctx.trace.step, childStep: step, parentId: parentCallId, taskId: id,
@@ -117,7 +117,7 @@ export async function compactChildHistory(
         usage = chunk.usage;
         valid = chunk.finishReason !== "length" && chunk.finishReason !== "refusal";
       }
-      if (!valid || text.length + reasoning.length > MAX_REVIEW_CHARS * 2 || chunk.type === "tool_call" || chunk.type === "tool_call_delta") return false;
+      if (!valid || text.length > MAX_REVIEW_CHARS * 2 || chunk.type === "tool_call" || chunk.type === "tool_call_delta") return false;
     }
     if (compactSignal.aborted || !valid || !text.trim()) return false;
     const verifiedState = validateChildCompaction(text, excerpts);
@@ -164,7 +164,7 @@ export async function reviewCandidate(
   const reserved = prepared.tokens <= window - 128 ? budget.reserve(prepared.tokens, Math.min(256, window - prepared.tokens)) : null;
   if (!reserved) return;
   const { provider, bound, requestSignal: reviewSignal } = prepareMaintenanceCall(ctx, signal, REVIEW_TIMEOUT_MS);
-  const request = { messages: prepared.messages, maxOutputTokens: Math.min(reserved.output, 256), signal: reviewSignal };
+  const request = { messages: prepared.messages, ...(record.limits.unlimitedTokens ? {} : { maxOutputTokens: Math.min(reserved.output, 256) }), signal: reviewSignal };
   if (bound) withStreamTimeout(request, REVIEW_TIMEOUT_MS);
   const observed = ctx.trace?.recorder.request(provider, request, {
     phase: "research", subagentKind: "review-check", step: ctx.trace.step, childStep: step, parentId: parentCallId, taskId: id,
@@ -198,7 +198,7 @@ export async function reviewCandidate(
         usage = chunk.usage;
         valid = chunk.finishReason !== "length" && chunk.finishReason !== "refusal";
       }
-      if (!valid || text.length + reasoning.length > MAX_REVIEW_CHARS || chunk.type === "tool_call" || chunk.type === "tool_call_delta") return;
+      if (!valid || text.length > MAX_REVIEW_CHARS || chunk.type === "tool_call" || chunk.type === "tool_call_delta") return;
     }
     if (!reviewSignal.aborted && valid) return readReviewDecision(text);
   } catch {

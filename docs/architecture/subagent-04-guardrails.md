@@ -10,7 +10,7 @@
 
 输入 task、roleTools、workspace、disabled、registry、revisionFile、readOnlyFollowup、readOnlyFiles、priorTools。构建 targets Map、exactReads Set、读路径 roots、hosts、parentTools 与可用沙箱能力。工具 schema 要求父工具可用、未禁用、角色允许、旧权限允许、显式 tools 允许、资源约束满足；微调分支仅 read_file/edit_file。
 
-- implementation 才允许 writePaths；只允许精确文件，不把目录或通配符当写授权。
+- research 和 implementation 可声明 writePaths，普通续聊关掉写权限；只允许精确文件，不把目录或通配符当写授权。
 - paths 缺省与 [] 有不同语义：显式空读范围在无其他精确许可时关闭文件读取；implementation 缺省读范围由 contextFiles 回退。
 - readPath 统一调用 resolvePath、限制微调对象、拒绝敏感路径、检查 roots/targets/精确只读文件；对精确只读清单内尚未落盘的 `ENOENT` 文件放行至文件工具，以相对路径报错且不泄露宿主机绝对路径（若目标已变为目录仍拒绝）。
 - writePath 再解析目标并比较完整路径与授权映射；微调路径变更需重新打开。
@@ -28,6 +28,6 @@
 
 ## 4.3 loop-guard
 
-`StreamRepetition` 检查尾部重复（MIN_REPEAT_CHARS=96、MIN_REPEATS=4、TAIL_CHARS=2048、SAMPLE_INTERVAL=32）。`beforeRepeatedTail` 用于保留非重复片段。模型正文、推理、工具参数及输出可各自监控；命中后 watchdog.stopLoop。`ToolRepetition` 以结果键索引证据，`endStep` 检查连续两轮没有新结果；文件修改后结果键包含 changes，避免复用旧版本测试。
+`StreamRepetition` 检查尾部重复（MIN_REPEAT_CHARS=96、MIN_REPEATS=4、TAIL_CHARS=2048、SAMPLE_INTERVAL=32）。`beforeRepeatedTail` 用于保留非重复片段。模型正文、推理、工具参数及输出可各自监控；命中后 watchdog.stopLoop。`ToolRepetition` 以结果键索引证据，`endStep` 检查连续六轮没有新结果；文件修改后结果键包含 changes，避免复用旧版本测试。
 
 循环护栏降低无效消耗，不等于能检测所有死循环或保证模型完成任务；同步 CPU 阻塞时定时器不能抢占 JS 执行。

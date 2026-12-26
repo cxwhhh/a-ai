@@ -200,7 +200,7 @@ export class TaskScheduler {
         record.assignment?.priority, onCapacityWait);
       limited.maintenanceProvider = boundMaint.provider;
     }
-    if (record.assignment?.dispatch === "async" && !record.assignment.stage && parent && !ctx.disabled.agent_signal) {
+    if ((record.assignment?.dispatch === "async" || record.assignment?.feedback) && !record.assignment.stage && parent && !ctx.disabled.agent_signal) {
       limited.collaboration = parent.board.endpoint(record);
     }
     const finished = runSubagentTask({

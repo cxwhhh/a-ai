@@ -347,6 +347,8 @@ test("[回归#4&#5&#6&#7] 执行分支 edit_file 误判微调、多跳恢复传�
   const parent = new ParentDelegation();
   try {
     // #4: 首次运行 implementation 调用 edit_file 后中断，isFileRevision 仍应为 false，允许父轮恢复
+    // 等待第二次模型请求代表首次写入工具已经返回，消除机器负载对 40ms 定时器的干扰。
+    const edited = Promise.withResolvers();
     let firstDone;
     const holdEdit = new Promise((r) => { firstDone = r; });
     const editCtrl = new AbortController();
@@ -360,6 +362,7 @@ test("[回归#4&#5&#6&#7] 执行分支 edit_file 误判微调、多跳恢复传�
           yield { type: "done", finishReason: "tool_calls" };
           return;
         }
+        edited.resolve();
         await holdEdit;
         yield { type: "done", finishReason: "stop" };
       },
@@ -370,7 +373,7 @@ test("[回归#4&#5&#6&#7] 执行分支 edit_file 误判微调、多跳恢复传�
       { runId: "r-edit", inputId: "i-edit", parentCallId: "pc-edit" },
       parent,
     );
-    await new Promise((r) => setTimeout(r, 40));
+    await Promise.race([edited.promise, t1.finished]);
     editCtrl.abort();
     firstDone();
     const rec1 = await t1.finished;

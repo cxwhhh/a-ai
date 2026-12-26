@@ -1,7 +1,9 @@
 import type { TaskRecord } from "../../subagent-recovery/src/ownership-claim";
 import { SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
-import { MAX_TASK_TIMEOUT_MS, ROLES, budgetLimits } from "../../subagent-contract/src/role-budget";
+import { MAX_TASK_TIMEOUT_MS, ROLES, budgetLimits, EXECUTION_TOOLS } from "../../subagent-contract/src/role-budget";
 import { TaskBoard } from "./task-board";
+
+const WEB_ONLY_TOOLS = new Set(["web_search", "web_fetch"]);
 
 /** 只接受顶层委派。默认沿用调研角色，声明的角色和额度由执行层最终裁决。 */
 export function admitDelegation(task: TaskContract, disabled: Record<string, string>, contextWindow: number, depth = 0) {
@@ -9,8 +11,22 @@ export function admitDelegation(task: TaskContract, disabled: Record<string, str
   if (depth !== 0) throw new SubagentRequestError("子 Agent 无权再次委派", 403);
   const role = task.role ?? "research";
   const definition = ROLES[role];
-  if (task.tools?.some((name) => !(definition.tools as readonly string[]).includes(name))) {
-    throw new SubagentRequestError("请求的工具超出子 Agent 角色范围", 403);
+  const disallowed = task.tools?.filter((name) => !(definition.tools as readonly string[]).includes(name)) ?? [];
+  if (disallowed.length) {
+    // 返回具体越界工具、角色允许集合与修复建议，避免父模型在笼统 403 上盲改重试形成死循环。
+    const label = task.name ? `子任务「${task.name}」` : "该子任务";
+    const hints: string[] = [];
+    if (role !== "implementation" && disallowed.some((name) => EXECUTION_TOOLS.has(name))) {
+      hints.push(`若需写入或运行本地脚本，请改用 role="implementation" 并声明 writePaths；若只需只读分析，请移除写入/执行工具并由父 Agent 落盘。`);
+    }
+    if (role === "implementation" && disallowed.some((name) => WEB_ONLY_TOOLS.has(name))) {
+      hints.push(`若需联网检索，请拆分为role="research" 分支，或移除联网工具 / 直接省略 tools。`);
+    }
+    if (!hints.length) hints.push("可直接省略 tools，由系统按当前角色与沙箱自动开放可用工具。");
+    throw new SubagentRequestError(
+      `${label}（role=${role}）请求的工具超出子 Agent 角色范围：${disallowed.join("、")}。该角色允许：${definition.tools.join("、")}。${hints.join("")}`,
+      403,
+    );
   }
   return { role, definition, limits: budgetLimits(role, task.budget ?? {}, contextWindow) };
 }
@@ -22,7 +38,7 @@ type ProposedTask = Pick<TaskRecord, "id" | "contract" | "assignment" | "depende
 
 /** 只合并判断依据完全一致的独立只读分工。保留路径大小写、上下文顺序和验收要求，避免误判。 */
 function workSignature({ contract: c, assignment, dependencyIds }: ProposedTask) {
-  if (!c.factKeys?.length || c.role === "implementation" || assignment?.channel || dependencyIds?.length) return;
+  if (!c.factKeys?.length || c.role === "implementation" || c.writePaths?.length || assignment?.channel || dependencyIds?.length) return;
   const normalize = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ");
   return JSON.stringify([c.role, normalize(c.task), c.acceptance?.map(normalize), c.plan?.map(normalize),
     c.paths, c.hosts, c.contextMessages, c.contextFiles, c.contextArtifacts, assignment?.tools ?? c.tools]);

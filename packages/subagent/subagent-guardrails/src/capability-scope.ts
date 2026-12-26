@@ -10,6 +10,7 @@ import { SubagentRequestError } from "../../subagent-contract/src/task-contract"
 import { EXECUTION_TOOLS, WRITE_TOOLS } from "../../subagent-contract/src/role-budget";
 
 export const FILE_TOOLS = new Set(["read_file", "read_document", "grep", "glob", "list_files"]);
+const DIR_BROWSE_TOOLS = new Set(["list_files", "glob"]);
 // 单 path 的工具可在执行入口预检。多输入和多操作工具需在实现里按读路径检查。
 const FILE_READ_TOOLS = new Set([...FILE_TOOLS, "query_data", "archive", "file_op"]);
 const WEB_TOOLS = new Set(["web_search", "web_fetch", "download_file", "http_request"]);
@@ -65,7 +66,16 @@ export function capabilityScope(task: TaskContract, roleTools: readonly string[]
 }) {
   const { workspace, disabled, registry, revisionFile, readOnlyFollowup, readOnlyFiles, priorTools } = options;
   const implementation = task.role === "implementation" && !readOnlyFollowup;
-  if (!implementation && task.writePaths !== undefined) throw new SubagentRequestError("只有 implementation 可声明 writePaths", 403);
+  if (readOnlyFollowup && task.writePaths !== undefined) throw new SubagentRequestError("只读续聊不能声明 writePaths", 403);
+  if (!implementation && (task.role ?? "research") !== "research" && task.writePaths !== undefined) {
+    const label = task.name ? `子任务「${task.name}」` : "该子任务";
+    const role = task.role ?? "research";
+    throw new SubagentRequestError(
+      `${label}（role=${role}）声明了 writePaths=${JSON.stringify(task.writePaths)}，但只有 research 和 implementation 可声明 writePaths。`
+      + `若需落盘文件请改用 research 或 role="implementation"（且不要包含 web_search/web_fetch）；若只需只读调研/审阅，请移除 writePaths 并由父 Agent 写入。`,
+      403,
+    );
+  }
   const exactReads = new Set(readOnlyFiles);
   const targets = new Map<string, string>();
   for (const requested of task.writePaths ?? []) {
@@ -96,6 +106,7 @@ export function capabilityScope(task: TaskContract, roleTools: readonly string[]
     (!readOnlyFollowup || !EXECUTION_TOOLS.has(name)) &&
     (task.tools === undefined || task.tools.includes(name)) &&
     !(roots?.length === 0 && !targets.size && !exactReads.size && FILE_READ_TOOLS.has(name)) &&
+    !(roots?.length === 0 && DIR_BROWSE_TOOLS.has(name)) &&
     (!WRITE_TOOLS.has(name) || targets.size > 0) && (name !== "run_python" || canRunPython) &&
     (name !== "run_command" || canRunCommand) &&
     !(hosts && (name === "web_search" || (hosts.length === 0 && WEB_TOOLS.has(name))))))

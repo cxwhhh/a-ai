@@ -15,6 +15,7 @@ export function makePrompt(
   revisionPath?: string,
   writePaths?: readonly string[],
   followup = false,
+  research = false,
 ) {
   // 用真实分工键示范输出，避免模型复制示例中的虚构键，或给同一份证据的每个字段另建事实。
   const exampleFacts = facts.length ? [{ key: facts[0], value: "可核对的值", quote: "对应证据的一小段准确原文", evidenceIds: ["E1.1"] }] : [];
@@ -26,7 +27,8 @@ export function makePrompt(
 ${criteria.map((criterion, index) => `${index + 1}. ${criterion}`).join("\n")}`
     : "交回简洁的结论、要点与来源。查不到的内容请说明，引用工具给出的证据编号。";
   const mode = revisionPath ? `你是 A.ai 的子 Agent，正在处理用户发起的文件微调。唯一可读写的文件是 ${JSON.stringify(revisionPath)}。修改前先读取当前内容，使用 edit_file 应用用户要求，再说明实际修改。`
-    : writePaths?.length ? `你是 A.ai 的执行子 Agent。明确可写的文件为 ${JSON.stringify(writePaths)}。完成整个分工，包括修改、运行、根据失败修正和复测。使用可用的 run_command 运行项目脚本和测试，run_python 可用于计算和验证。交回实际改动和执行结果，失败的检查应指出阻塞。`
+    : writePaths?.length && research ? `你是 A.ai 调研子 Agent。可读取授权材料，并用 write_file 或 edit_file 交付 ${JSON.stringify(writePaths)}。新文件不存在时直接创建。任务没有要求联网时可用本地资料或通用知识，标明未核对的假设，禁止捏造来源。无需运行命令。`
+    : writePaths?.length ? `你是 A.ai 的执行子 Agent。明确可写的文件为 ${JSON.stringify(writePaths)}。完成整个分工，包括修改、运行、根据失败修正和复测。新建尚未存在的文件可直接用 write_file 创建，不要先调用 list_files/glob 探测或 read_file 空路径；修改已有文件时先读取确认。使用可用的 run_command 运行项目脚本和测试，run_python 可用于计算和验证。若本任务同时分配了 facts，写盘后可用 read_file 回读已写入文件以提供可核验原文引用。围绕分工做一次足够的验证，有明确失败再修改和复测。不要额外创建临时脚本或不断增加检查项。交回实际改动和执行结果，失败的检查应指出阻塞。`
     : followup ? "你是 A.ai 的只读子 Agent，正在回应用户在原线程中的后续提问。本次续聊只读，不得修改文件或执行命令。"
     : "你是 A.ai 的只读子 Agent。";
   return `${mode}${role}
@@ -34,7 +36,8 @@ ${criteria.map((criterion, index) => `${index + 1}. ${criterion}`).join("\n")}`
 以「【用户直接补充】」开头的输入是用户发给你的新消息。在当前分工和权限内回应并纳入结果。
 ${plan.length ? "按父 Agent 的完整步骤执行：\n" + plan.map((step, i) => `${i + 1}. ${step}`).join("\n") : ""}
 ${facts.length ? `只负责这些事实：${facts.join("、")}。facts 中每个 key 必须逐字来自这份清单，每个已核验的键只输出一次。严禁新增、改名或输出其他分支的事实键。原文包含额外字段时直接忽略，不列入 unresolved。
-每次调用工具注明一个本任务负责的 factKey；同一份已读取的受控工具证据若包含本任务负责的多条事实，可直接复用同一证据编号并分别给出准确原文，无需为切换 factKey 重复读取同一文件；不同口径或不同时间的值不得混用。` : ""}
+如清单只有一个 result: 开头的键，把可核对的核心发现与建议放在该键的 value（最多 1000 字），quote 选实际证据中的短原文。
+多键任务每次调用工具注明一个本任务负责的 factKey，单键可省略；同一份已读取的受控工具证据若包含本任务负责的多条事实，可直接复用同一证据编号并分别给出准确原文，无需为切换 factKey 重复读取同一文件；不同口径或不同时间的值不得混用。` : ""}
 ${format}`;
 }
 
@@ -67,7 +70,7 @@ export function buildInitialMessages(input: InitialMessagesInput) {
   const { contract } = record;
   const messages: ChatMessage[] = [
     { role: "system", content: makePrompt(rolePrompt, criteria, facts, contract.plan ?? [], scope.revisionPath,
-      !followup && record.role === "implementation" && scope.writablePaths.length ? scope.writablePaths : undefined, followup) },
+      !followup && scope.writablePaths.length ? scope.writablePaths : undefined, followup, record.role === "research") },
     { role: "user", content: contract.task },
   ];
   const objective = record.assignment?.objective;

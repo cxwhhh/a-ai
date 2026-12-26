@@ -31,7 +31,7 @@ import {
   type TaskRecord,
 } from "../../subagent-recovery/src/ownership-claim";
 import { RETRYABLE_TASK_STATUSES } from "../../subagent-contract/src/progress-blockers";
-import { EXECUTION_TOOLS, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS, type SubagentRole } from "../../subagent-contract/src/role-budget";
+import { EXECUTION_TOOLS, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS, WRITE_TOOLS, type SubagentRole } from "../../subagent-contract/src/role-budget";
 import { mayHaveWritten, recoverable, type ResearchContext, type RunningTask } from "../../subagent-recovery/src/runtime-types";
 import { referencedRevisionFile } from "../../subagent-child/src/scoped-tool-executor";
 import { parseTaskContract, SubagentRequestError } from "../../subagent-contract/src/task-contract";
@@ -69,7 +69,7 @@ export class WorkflowEngine {
     parent.board.bind(ctx);
     settleInterrupted(ctx);
     const record = getSubagentTask(ctx, id);
-    if (record?.assignment?.dispatch !== "background" || (record.role === "implementation" && !record.assignment.backgroundWrites)) {
+    if (record?.assignment?.dispatch !== "background" || ((record.role === "implementation" || record.contract.writePaths?.length) && !record.assignment.backgroundWrites)) {
       throw new SubagentRequestError("找不到当前会话的后台任务", 404);
     }
     const live = this.running.get(id);
@@ -150,7 +150,7 @@ export class WorkflowEngine {
           const upstreamIds = old?.dependencyIds ?? [];
           const expectedProviderId = this.routedContext(ctx, old?.role ?? "research").provider.id;
           if (!old || old.status !== "interrupted" || plan?.dispatch !== "background" || !plan.deadline ||
-            plan.providerId !== expectedProviderId || (old.role === "implementation" && !plan.backgroundWrites) ||
+            plan.providerId !== expectedProviderId || ((old.role === "implementation" || old.contract.writePaths?.length) && !plan.backgroundWrites) ||
             old.writeAttempts?.length || (old.messages?.some((m) => m.toolCalls?.some((c) => EXECUTION_TOOLS.has(c.name))) &&
               inspectWorkflowTask(ctx, id)?.task.state !== "pending") ||
             upstreamIds.some((source) => bad.has(source))) {
@@ -205,7 +205,7 @@ export class WorkflowEngine {
   private admit(ctx: ResearchContext, assignments: { created: boolean; record: TaskRecord }[],
     workflowId: string = randomUUID(), deadline = Date.now() + MAX_TASK_TIMEOUT_MS, readOnly = true) {
     checkGoalBudget(ctx, assignments.flatMap(({ created, record }) => created ? [record] : []));
-    if (this.mode !== "workflow" && !(this.mode === "readonly" && readOnly && assignments.every((a) => a.record.role !== "implementation"))) return;
+    if (this.mode !== "workflow" && !(this.mode === "readonly" && readOnly && assignments.every((a) => a.record.role !== "implementation" && !a.record.contract.writePaths?.length))) return;
     for (const { created, record } of assignments) if (created) enroll(ctx, record, workflowId, deadline);
   }
 
@@ -258,7 +258,7 @@ export class WorkflowEngine {
       assignments[index] = upstream.length && task.created
         ? this.scheduler.queueAfter(task, upstream, execution, group)
         : this.scheduler.launch(task, execution, group);
-      if (plan.dispatch) {
+      if (plan.dispatch || plan.scheduling[index].feedback) {
         const scope = plan.channels[index] ? createHash("sha256").update(JSON.stringify([task.scope.identity, task.inherited.text,
           [...task.inherited.excerpts], task.record.dependencyIds])).digest("hex") : "";
         parent.board.attach(assignments[index], scope);
@@ -282,7 +282,7 @@ export class WorkflowEngine {
     const { record } = parent.board.upstream(id);
     const task = this.running.get(id);
     if (!task?.replan || task.userId !== ctx.userId || task.sessionId !== ctx.sessionId ||
-        record.assignment?.channel || record.assignment?.stage || record.assignment?.requiredFactKeys || record.assignment?.fallbackKey) {
+        record.assignment?.channel || record.assignment?.feedback || record.assignment?.stage || record.assignment?.requiredFactKeys || record.assignment?.fallbackKey) {
       throw new SubagentRequestError("排队任务不可修改", 409);
     }
     const ids = record.dependencyIds ?? [];
@@ -384,9 +384,18 @@ export class WorkflowEngine {
         assignments[index] = this.prepare(inputs[index], ctx, origin, undefined, ids?.length ? ids : undefined,
           schedule && { key: schedule.taskKeys[index], objective: schedule.objective, dispatch: schedule.dispatch, channel: schedule.channels[index],
             ...schedule.scheduling[index], fallbackId,
-            ...(schedule.dispatch && { workflowId }),
+            ...((schedule.dispatch || schedule.scheduling[index].feedback) && { workflowId }),
             ...(schedule.dispatch === "background" && { deadline, providerId: ctx.provider.id,
-              backgroundWrites: schedule.tasks[index].role === "implementation" }) });
+              backgroundWrites: schedule.tasks[index].role === "implementation" || !!schedule.tasks[index].writePaths?.length }) });
+      }
+      // 重放仅允许整对命中同一批次，禁止旧句柄与新任务半配对。
+      for (const task of assignments) {
+        const pair = task.record.assignment?.feedback;
+        if (!pair) continue;
+        const peer = assignments.find(x => x.record.assignment?.key === pair.peer);
+        if (!peer || task.created !== peer.created || task.record.assignment?.workflowId !== peer.record.assignment?.workflowId) {
+          throw new SubagentRequestError("联调分支必须成对登记，请使用一组新分工", 409);
+        }
       }
       parent.validate(assignments.map(({ record }) => record), (id) => readTaskStatus(ctx, id));
       if (schedule?.dispatch) parent.board.validate(assignments.map(({ record }) => record));
@@ -404,6 +413,9 @@ export class WorkflowEngine {
     if (!this.accepting) throw new SubagentRequestError("子任务服务正在关闭", 503);
     const prior = restart ?? (origin.retryOf ? getSubagentTask(ctx, origin.retryOf) : undefined);
     if (origin.retryOf && !prior) throw new SubagentRequestError("找不到要重试的子任务", 404);
+    if (prior?.assignment?.feedback && !followup) {
+      throw new SubagentRequestError("联调需要重新成对分工，不能单独重试并沿用旧测试结果", 409);
+    }
     if (prior) {
       // 旧标签页可能持有已结算的祖先。在线程级检查与登记同一事务内阻止并发尝试。
       const thread = getTaskThreadState(ctx, prior.id);
@@ -426,20 +438,21 @@ export class WorkflowEngine {
     const retryContract = saved && savedTimeout !== undefined && savedTimeout < MIN_TASK_TIMEOUT_MS
       ? { ...saved, budget: { ...saved.budget, timeoutMs: MIN_TASK_TIMEOUT_MS } } : saved;
     const revisionFile = followup?.file && prior ? referencedRevisionFile(ctx.workspace, followup.file, prior) : undefined;
-    const readOnlyFollowup = Boolean(followup && !revisionFile && retryContract?.role === "implementation");
+    const wasWriter = retryContract && (retryContract.role === "implementation" || !!retryContract.writePaths?.length || !!prior?.assignment?.readOnlyFiles);
+    const readOnlyFollowup = Boolean(followup && !revisionFile && wasWriter);
     // 延续原可写目标的精确读取范围，不把文件当目录授权，也不挤占用户 paths 的数量上限。
     // 微调轮次临时把 paths 收窄为单文件，同时将原 paths/contextFiles 与可写目标保存在 assignment，供后续普通续聊还原。
-    const inheritedReadOnlyFiles = retryContract?.role === "implementation"
+    const inheritedReadOnlyFiles = wasWriter
       ? (retryContract.writePaths ?? prior?.assignment?.readOnlyFiles)
       : prior?.assignment?.readOnlyFiles;
     const readOnlyFiles = revisionFile ? undefined : (readOnlyFollowup ? inheritedReadOnlyFiles : prior?.assignment?.readOnlyFiles);
-    const savedReadScope = revisionFile && retryContract?.role === "implementation"
+    const savedReadScope = revisionFile && wasWriter
       ? (prior?.assignment?.readScope ?? { paths: retryContract.paths, contextFiles: retryContract.contextFiles })
       : undefined;
     const followupPaths = readOnlyFollowup && prior?.assignment?.readScope
       ? prior.assignment.readScope.paths
-      : revisionFile && retryContract?.role === "implementation" ? [revisionFile.shown] : retryContract?.paths;
-    const followupContextFiles = !revisionFile && retryContract?.role === "implementation"
+      : revisionFile && wasWriter ? [revisionFile.shown] : retryContract?.paths;
+    const followupContextFiles = !revisionFile && wasWriter
       ? (prior?.assignment?.readScope ? prior.assignment.readScope.contextFiles : retryContract.contextFiles)
       : undefined;
     const contract = parseTaskContract(followup && retryContract ? {
@@ -447,7 +460,7 @@ export class WorkflowEngine {
       role: retryContract.role, budget: retryContract.budget,
       paths: followupPaths,
       // 普通子线程续聊与微调均收敛非执行工具：微调仅开放单文件读写/编辑，普通续聊保留只读工具。
-      tools: retryContract.role === "implementation"
+      tools: wasWriter
         ? retryContract.tools?.filter((name) => !EXECUTION_TOOLS.has(name))
         : retryContract.tools,
       contextFiles: followupContextFiles, hosts: retryContract.hosts,
@@ -455,13 +468,29 @@ export class WorkflowEngine {
     const routed = this.routedContext(ctx, contract.role ?? "research");
     const { role, definition, limits } = admitDelegation(contract, ctx.disabled, routed.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW);
     const scope = capabilityScope(contract, definition.tools, { ...ctx, revisionFile, readOnlyFollowup, readOnlyFiles, priorTools: followup ? undefined : prior?.assignment?.tools });
+    if (assignment?.feedback?.side === "test" && !scope.find("run_command") && !scope.find("run_python")) {
+      throw new SubagentRequestError("反馈测试分支需要可用的沙箱命令或脚本工具", 403);
+    }
     if (revisionFile && (!scope.find("read_file") || !scope.find("edit_file"))) throw new SubagentRequestError("当前运行已禁用文件微调", 403);
     if (!revisionFile) {
-      // 显式工具是父 Agent 对子任务的执行安排。发现与范围冲突时，在登记前返回可修正的错误。
+      // 显式工具是父 Agent 对子任务的执行安排。发现与范围冲突时，在登记前返回可直接修正的具体原因。
       const missing = contract.tools?.filter((name) => !scope.find(name));
       if (missing?.length) {
-        const hint = missing.includes("web_search") && contract.hosts !== undefined ? "通用搜索需要省略 hosts。" : "请核对工具启用状态和材料范围。";
-        throw new SubagentRequestError(`子任务「${subagentName(contract)}」无法使用所选工具 ${missing.join("、")}。${hint}`, 403);
+        const hints: string[] = [];
+        if (missing.includes("web_search") && contract.hosts !== undefined) hints.push("通用搜索需要省略 hosts。");
+        if (missing.includes("run_python")) {
+          hints.push("run_python 仅在 Docker 沙箱下可用，当前环境请移除 run_python 或直接省略 tools（系统会自动开放当前可用的 run_command 等工具）。");
+        }
+        if (missing.some((name) => WRITE_TOOLS.has(name)) && !contract.writePaths?.length) {
+          hints.push("写入工具须在 research 或 implementation 角色下同时声明 writePaths。");
+        }
+        if (missing.some((name) => name === "list_files" || name === "glob") && !contract.paths?.length) {
+          hints.push("list_files/glob 需要声明可读 paths 目录；仅创建新文件时请直接省略 tools 并使用 write_file。");
+        }
+        if (!hints.length) {
+          hints.push("请核对工具启用状态和材料范围，或直接省略 tools 由系统自动按角色与当前沙箱开放可用工具。");
+        }
+        throw new SubagentRequestError(`子任务「${subagentName(contract)}」无法使用所选工具 ${missing.join("、")}。${hints.join("")}`, 403);
       }
     }
     const inherited = selectContext(contract, ctx.session, scope);
@@ -480,8 +509,11 @@ export class WorkflowEngine {
     // 指纹标识提交的契约。省略总时限的提交仍按原格式去重，实际运行使用当前预算。
     // 任务名用于显示。父模型换了简称时仍认领同一份工作。
     const { name: _name, ...fingerprintContract } = followup ? contract : saved ?? contract;
-    const { firstTokenTimeoutMs: _firstTokenTimeoutMs, idleTimeoutMs: _idleTimeoutMs, ...fingerprintLimits } = limits;
+    const { unlimitedTokens: _unlimited, firstTokenTimeoutMs: _firstTokenTimeoutMs, idleTimeoutMs: _idleTimeoutMs, ...fingerprintLimits } = limits;
     fingerprintLimits.timeoutMs = fingerprintContract.budget?.timeoutMs ?? LEGACY_FINGERPRINT_TIMEOUT_MS;
+    // 指纹保留旧角色默认值；预算上调不能使同一提交再次落盘。
+    fingerprintLimits.steps = fingerprintContract.budget?.steps ?? ({ research: 8, review: 6, analysis: 7, implementation: 24 })[role];
+    fingerprintLimits.toolCalls = fingerprintContract.budget?.toolCalls ?? (role === "implementation" ? 36 : 16);
     fingerprintLimits.tokens = fingerprintContract.budget?.tokens ?? 24_000;
     const dependencyFingerprint = dependencyIds ? [[...dependencyIds].sort()] : [];
     const hash = createHash("sha256")

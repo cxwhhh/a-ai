@@ -41,6 +41,8 @@ export interface ResearchContext extends TaskOwner {
   }>;
   collaboration?: {
     pending(): string;
+    /** 固定联调事件独立于模型信箱。每次只跨越一个版本边界。 */
+    sync?(action: "ready" | "failed" | "next", signal: AbortSignal): Promise<"READY" | "FAIL" | "FIXED" | "PASS" | "STOP">;
     exchange(args: Record<string, unknown>, signal: AbortSignal): Promise<string>;
     fact(value: import("../../subagent-contract/src/result-contract").VerifiedFact): void;
     file(path: string, version: string): void;
@@ -81,7 +83,7 @@ export const mayHaveWritten = (task: TaskRecord) => isFileRevision(task) || !!ta
 // 缺少分工记录的旧任务无法证明分叉后的重试归属。新任务以独立的重试键恢复原契约，
 // 仍须核对整条线程的暂停状态、运行占用及已写文件，不能把续聊结果当作原任务交付。
 export const recoverable = (task: TaskRecord, paused: boolean, verifications?: readonly FileWriteVerification[], branched = false) =>
-  RETRYABLE_TASK_STATUSES.has(task.status) && !paused && (!branched || !!task.assignment) &&
+  RETRYABLE_TASK_STATUSES.has(task.status) && !task.assignment?.feedback && !paused && (!branched || !!task.assignment) &&
   (!mayHaveWritten(task) || (!isFileRevision(task) && !!verifications && canSafelyRecoverWrites(verifications)));
 
 /** 取消后立即退出异步等待，调用方随后在 finally 中做流迭代器清理。 */

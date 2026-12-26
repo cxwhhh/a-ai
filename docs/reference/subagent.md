@@ -85,12 +85,12 @@
 | `name` | `string` | 否 | 原值不超过120字符；trim、折叠空白、截断24字符；指纹排除名称。 |
 | `role` | `SubagentRole` | 否 | research/review/analysis/implementation；默认 research；research 入口禁止 implementation。 |
 | `purpose` | `string` | 否 | 最多200字符；用途描述。 |
-| `acceptance` | `string[]` | 否 | 最多8项，每项500字符；验收项；批量计划要求非空。 |
-| `plan` | `string[]` | 否 | 最多8项，每项500字符；有序步骤；批量计划要求非空。 |
+| `acceptance` | `string[]` | 否 | 最多8项，每项500字符；验收项；批量计划省略时补齐、显式空数组拒绝。 |
+| `plan` | `string[]` | 否 | 最多8项，每项500字符；有序步骤；批量计划省略时补齐、显式空数组拒绝。 |
 | `factKeys` | `string[]` | 否 | 最多8项，每项120字符；NFKC、trim、lowercase，字符集与唯一性检查。 |
 | `tools` | `string[]` | 否 | 最多12项，每项64字符；省略使用角色默认，空数组不授予工具。 |
 | `paths` | `string[]` | 否 | 最多12项，每项500字符；读范围，仍受 resolvePath 与敏感路径限制。 |
-| `writePaths` | `string[]` | 否 | 最多12项，每项500字符；仅 implementation 精确写目标；禁止目录/通配符。 |
+| `writePaths` | `string[]` | 否 | 最多12项，每项500字符；research 和 implementation 精确写目标；禁止目录/通配符。 |
 | `hosts` | `string[]` | 否 | 最多12项，每项253字符；明确主机名；声明后关闭通用 web_search。 |
 | `contextMessages` | `string[]` | 否 | 最多8项，每项120字符；当前会话消息 ID。 |
 | `contextArtifacts` | `string[]` | 否 | 最多8项，每项120字符；当前会话产物 ID。 |
@@ -108,14 +108,15 @@
 
 | 字段 | TypeScript 类型 | 必填 | 来源 / 约束 / 消费用途 |
 |---|---|:---:|---|
-| `steps` | `number` | 是 | 角色上限 research 8/review 6/analysis 7/implementation 24。 |
-| `tokens` | `number` | 是 | 累计输入+输出额度；手动512–256000，非执行角色默认 max(48000, contextWindow)，执行角色默认 min(256000,max(48000,2×window))。 |
-| `timeoutMs` | `number` | 是 | 600000–1800000毫秒；默认600000；排队期间不启动自身总时限。 |
+| `steps` | `number` | 是 | 各角色默认及上限 96。 |
+| `tokens` | `number` | 是 | 目标预留量或指定的累计额度，手动 512–256000。非执行角色预留 min(256000,max(48000,contextWindow))，执行角色默认 min(256000,max(48000,2×window))。 |
+| `timeoutMs` | `number` | 是 | 600000–1800000毫秒；implementation 默认 1200000，其他默认 600000；排队期间不启动自身总时限。 |
 | `firstTokenTimeoutMs` | `number` | 是 | 每次取得配额后起算，默认 90000 毫秒，显式 10–180000。 |
 | `idleTimeoutMs` | `number` | 是 | 默认 45000 毫秒，显式 10–180000。首片前、审批及脚本等待期间可暂停。 |
-| `toolCalls` | `number` | 是 | 只读默认16/上限24，执行默认36/上限48；允许0。 |
+| `toolCalls` | `number` | 是 | 各角色默认 192，上限 384；允许0。 |
+| `unlimitedTokens` | `true` | 否 | 2026-12-26，`703728f` 工作区。由 budgetLimits 在未配置单项 tokens 和 A_SUBAGENT_GOAL_TOKENS 时生成，序列化到 limits，模型不能传入。子任务运行与后台接管保留统计但不扣累计余额。旧行缺失仍按有限额度执行。 |
 
-**运行边界：** 单次 contextWindow 和累计 tokens 不等价。非执行角色默认 token 分支没有显式 MAX_TASK_TOKENS 截断；不要把手动上限误作所有默认路径的绝对上限。
+单次窗口、协议要求、服务端实际额度、任务时限仍有效。
 
 ## TaskAssignment（内部）
 
@@ -125,7 +126,8 @@
 
 | 字段 | TypeScript 类型 | 必填 | 来源 / 约束 / 消费用途 |
 |---|---|:---:|---|
-| `key` | `string` | 否 | 批内 taskKey。 |
+| `key` | `string` | 否 | 批内 taskKey，省略自动分配 t1、t2 等。 |
+| `feedback` | `{ peer: string; side: "code" \| "test" }` | 否 | PlanCompiler 根据测试端 feedbackTo 建立双向短键，存入两行 contract.assignment。只在同一 workflowId 有效。TaskBoard、child-runner 读取，不提供正文授权，不能单端续跑协议。 |
 | `objective` | `string` | 否 | 父分工目标，仅供线程回读。 |
 | `mode` | `"retry" \| "followup" \| "revision"` | 否 | 区分恢复、普通续聊、微调。 |
 | `recoveryInputId` | `string` | 否 | 原中断父输入 ID。 |
@@ -166,7 +168,7 @@
 | `writeAttempts` | `string[]` | 否 | 由 snapshot.fileWrites/fileWrite 派生路径，不等同成功写入。 |
 | `revisionVerification` | `{ path?: string; status: FileWriteVerification["status"] }` | 否 | 单文件微调核验视图，类型等价简写。 |
 | `writeVerifications` | `FileWriteVerification[]` | 否 | 多文件核验视图，不改变原终态。 |
-| `writeReviewPending` | `boolean` | 否 | 2026-12-25 P0 修复新增的只读视图字段。当 `implementation` 任务在 `workflow_tasks` 中处于 `blocked` 且 `blocker === "external_effect"`（或失主仍显示 `running`）且尚未创建 `retry:<id>` 时为 `true`，供前端提示人工核对并提供解锁入口。 |
+| `writeReviewPending` | `boolean` | 否 | 2026-12-25 P0 修复新增的只读视图字段。当 `implementation` 或有写入检查点的 `research` 任务在 `workflow_tasks` 中处于 `blocked` 且 `blocker === "external_effect"`（或失主仍显示 `running`）且尚未创建 `retry:<id>` 时为 `true`，供前端提示人工核对并提供解锁入口。 |
 | `workflow` | `TaskWorkflowView` | 否 | 2026-12-25 P1 新增的细粒度工作流视图（由 `inspectWorkflowTasks` 批量查询附加，不含 `N+1`）。含 `workflowId`、`workflowState`、`state`、`epoch`、`taskVersion`、`revision`、可选 `wait`（`kind` / `expiresAt`）、`retryAt`、`blocker`、`background`、`handedOff`。 |
 
 ### 角色化模型路由与重试策略配置
@@ -540,7 +542,7 @@ launch 传给实际执行器的内部对象。
 
 | 定义与字段 | TypeScript 类型、默认值 | 创建、消费与校验 | 生命周期和数据边界 |
 |---|---|---|---|
-| subagent-contract/src/task-contract.ts 的 DELEGATE_SPEC，顶层 dispatch | 可选 `"all" \| "async" \| "background"`，默认 all | parseDelegationPlan 将 all 归一为 undefined。后台 implementation 要求 backgroundWrites，异步管理禁用时不派发 | 原始参数随工具历史保存，非默认值写入 TaskAssignment.dispatch |
+| subagent-contract/src/task-contract.ts 的 DELEGATE_SPEC，顶层 dispatch | 可选 `"all" \| "async" \| "background"`，默认 all | parseDelegationPlan 将 all 归一为 undefined。后台 implementation 及写文档的 research 要求 backgroundWrites，异步管理禁用时不派发 | 原始参数随工具历史保存，非默认值写入 TaskAssignment.dispatch |
 | 分工项 dependsOnIds、channel | 可选 `string[]`、`string`，默认空数组、无频道 | async 可用，依赖与 dependsOn 合计不超过 8 项。频道为 1–64 位标识，必须提供非 parent 的 taskKey | 原始 ID 合并到 TaskRecord.dependencyIds，频道写入 assignment.channel，同频道内键唯一 |
 | subagent-recovery/src/ownership-claim.ts 的 TaskAssignment | `dispatch?: "async" \| "background"`，`channel?: string` | registerTask 比较旧行，生命周期或频道变化时拒绝。attachBackground 要求后台标记、有效后台写声明或只读角色和当前会话归属 | SQLite contract JSON，旧行兼容。只有协作分支获得自己的键和频道提示 |
 | subagent-recovery/src/runtime-types.ts 的 ResearchContext | `acquireCommand?: () => Promise<() => void>`，`collaboration?: { pending(): string, exchange(args: Record<string, unknown>, signal: AbortSignal): Promise<string>, fact(value: VerifiedFact): void, file(path: string, version: string): void }`，默认缺省 | launch 绑定，child-runner 消费。用完释放命令配额，取消可中断信箱等待 | 本次执行独占，回执可存入子线程，回调不保存 |
@@ -651,3 +653,13 @@ manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 repl
 | `subagent-recovery/src/workflow-store.ts` 的 `TaskWorkflowView` | `goalId: string`、`logicalTaskId: string` | 批量查询时投影，经原有会话接口返回。旧行取自身 input_id 和 id。工作流事件仍按 workflowId、seq 读取 |
 | `packages/llm/src/types.ts` 的 `ChatRequest` | `onCapacity?: (sample: CapacitySample) => void`，缺省无 | 轨迹记录器建立的单次回调，容量层消费后移除。不会序列化到模型请求或 SQLite |
 | 同文件 `CapacitySample` 与 `packages/conversation-trace/src/types.ts` 的 `RequestMetrics.capacity?: CapacitySample` | `queued: boolean`、`queueMs: number`、`active: number`、`limit: number`、`firstTokenMs?: number` | 同步领取时创建，首片到达补写时长，单位毫秒。连接占用含本次。请求收尾时随 metrics 持久化，可跨进程只读分析。旧数据、未领取和未跟踪请求缺省，无连接密钥 |
+
+### 协作字段补充（2026-12-26，703728f 工作区）
+
+| 对象与字段 | 类型与缺省 | 来源、所有权与生命周期 |
+|---|---|---|
+| delegate_tasks.assignments[].feedbackTo | `string`，可选 | 测试分支声明编码分支 taskKey。模型可见，编译器检查同批互异、可写、独立、无频道、非后台后构造双方 TaskAssignment.feedback。原始调用随父消息存储。 |
+| TaskBoard 内部 Entry.control | `{ id: string; event: "READY" \| "FAIL" \| "FIXED" }`，可选 | 同批对端写、接收方清除。仅存进程内，不接受模型输入。事件与领取时间保存在 subagent_mail。PASS 由最终测试状态和命令回执判定。 |
+| Entry.versions | `number`，可选，初始按 0 处理 | 编码端每次发布增加一，只允许首版与三次修复。随 TaskBoard 释放，不跨进程恢复。 |
+| ResearchContext.collaboration.sync | `(action: "ready" \| "failed" \| "next", signal: AbortSignal) => Promise<"READY" \| "FAIL" \| "FIXED" \| "PASS" \| "STOP">`，可选 | 仅由配对 endpoint 注入。child-runner 在等待前挂起、结束后恢复。使用本任务取消信号，不进入模型工具列表。中断、对端失败或版本上限阻止联调成功。 |
+| Settings.maxSteps | `number`，默认 128 | 由 normalizeSettings 限定 1 至 512，设置页更改后持久化，聊天入口传给主循环。仅用于父轮基础步数。 |

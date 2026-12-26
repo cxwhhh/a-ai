@@ -1271,3 +1271,103 @@ test("六个独立分支在三个连接槽位下排队，持久化轨迹直接�
   assert.equal(metrics.peak, 3);
   assert.ok(metrics.queued >= 3);
 });
+
+test("口语分工仅声明交付物，自动补齐调研权限、审阅依赖和事实键", () => {
+  const { parseDelegationPlan } = load("packages/subagent/subagent-orchestration/src/plan-compiler.ts");
+  const assignments = [
+    { task: "调研存储", writePaths: ["docs/research.md"] },
+    { task: "写网页", role: "implementation", writePaths: ["todo.html"] },
+    { task: "检查无障碍", role: "review", paths: ["todo.html"] },
+  ];
+  const parsed = parseDelegationPlan({ objective: "待办", assignments });
+  assert.deepEqual(parsed.dependencies, [[], [], [1]]);
+  assert.equal(parsed.tasks[0].role, "research");
+  assert.equal(parsed.tasks[0].factKeys, undefined);
+  assert.equal(parsed.tasks[2].factKeys.length, 1);
+  assert.ok(parsed.tasks.every(t => t.plan.length && t.acceptance.length));
+  assert.equal(new Set(parsed.taskKeys).size, 3);
+  assert.throws(() => parseDelegationPlan({ objective: "待办", assignments, dispatch: "background" }), /后台写入/);
+  assert.throws(() => parseDelegationPlan({ objective: "待办", assignments: [{ ...assignments[0], feedbackTo: "t2" }, assignments[1]] }), /feedbackTo/);
+});
+
+test("research 截断后保留工具，只能写指定文件并通过短名读取终态", async t => {
+  let attempts = 0;
+  const ctx = fixture(t, async function* ({ tools, maxOutputTokens }) {
+    attempts++;
+    assert.equal(maxOutputTokens, undefined);
+    assert.ok(tools.some(x => x.name === "write_file"));
+    assert.ok(!tools.some(x => x.name === "run_command"));
+    if (attempts === 1) {
+      yield call("write_file", { path: "docs/research.md", content: "truncated" });
+      yield { type: "done", finishReason: "length" };
+      return;
+    }
+    if (attempts === 2) yield call("write_file", { path: "docs/other.md", content: "denied" });
+    else if (attempts === 3) yield call("write_file", { path: "docs/research.md", content: "ok" });
+    else yield { type: "text", delta: written.delta.replace("E1.1", "E3.1") };
+    yield done;
+  });
+  enableWrites(t, ctx);
+  let approvals = 0;
+  ctx.confirm = async () => { approvals++; return true; };
+  const [id] = await spawn(ctx, { task: "提交调研", role: "research", taskKey: "doc", writePaths: ["docs/research.md"] });
+  const receipt = await wait(ctx, "all", { taskIds: ["doc"] });
+  assert.equal(receipt.results[0].taskId, id);
+  assert.equal(receipt.results[0].status, "completed", JSON.stringify(receipt));
+  assert.equal(approvals, 1);
+  assert.deepEqual(getSubagentTask(ctx, id).result.writtenPaths, ["docs/research.md"]);
+  const fs = await import("node:fs");
+  assert.equal(fs.existsSync(ctx.workspace + "/docs/other.md"), false);
+  assert.equal(fs.readFileSync(ctx.workspace + "/docs/research.md", "utf8"), "ok");
+});
+
+for (const [dispatch, exhausted] of [["all", false], ["async", false], ["all", true]]) test(
+  exhausted ? "第四版仍失败时保留全部退出码，不再唤醒编码方写第五版" : `联调 ${dispatch} 自动等首版、失败回传、原分支修复与复测，父轮只等待一次`, { timeout: 5000 }, async t => {
+  const { writeFile } = load("packages/tools/src/files.ts");
+  const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
+  const { sandboxInfo } = load("packages/sandbox/src/sandbox.ts");
+  t.mock.method(load("packages/sandbox/src/sandbox.ts"), "sandboxInfo", () => ({ ...sandboxInfo(), mode: "seatbelt" }));
+  const actions = [];
+  const command = { spec: { name: "run_command", description: "测试", parameters: { type: "object", properties: { command: { type: "string" } } } },
+    run: async () => {
+      const passed = !exhausted && actions.includes("code2");
+      actions.push(passed ? "pass" : "fail");
+      return { status: passed ? "ok" : "error", content: JSON.stringify({ exitCode: passed ? 0 : 1, timedOut: false }) };
+    } };
+  t.mock.method(registry, "findTool", name => name === "write_file" ? writeFile : name === "run_command" ? command : undefined);
+  t.mock.method(registry, "toolSpecs", () => [writeFile.spec, command.spec]);
+  const ctx = fixture(t, async function* ({ messages }) {
+    const key = messages[1].content;
+    const n = messages.filter(m => m.role === "tool").length;
+    if (key === "code" && n < (exhausted ? 5 : 2)) {
+      actions.push("code" + (n + 1));
+      yield call("write_file", { path: "calc.py", content: "v" + n }, "w" + n);
+    } else if (key === "test" && !n) {
+      actions.push("test");
+      yield call("write_file", { path: "test.py", content: "assert" });
+    } else if (key === "test" && n < (exhausted ? 6 : 3)) yield call("run_command", { command: "test" }, "t" + n);
+    else yield written;
+    yield done;
+  });
+  ctx.workspace = openSessionWorkspace("u", ctx.sessionId).workspace;
+  ctx.confirm = async () => true;
+  const registered = await result(ctx, { ...plan(writer("code", { writePaths: ["calc.py"] }),
+    writer("test", { writePaths: ["test.py"], tools: ["write_file", "run_command"], feedbackTo: "code" })), dispatch }, "delegate_tasks");
+  const [a, b] = registered.results.map(x => x.taskId);
+  const receipts = dispatch === "all" ? registered : await wait(ctx, "all");
+  assert.equal(ctx.parent.board.hasBackground, false);
+  assert.deepEqual(ctx.parent.board.unread, []);
+  if (exhausted) {
+    assert.deepEqual(actions, ["code1", "test", "fail", "code2", "fail", "code3", "fail", "code4", "fail"]);
+    assert.ok(receipts.results.every(r => r.status !== "completed"));
+    assert.deepEqual(getSubagentTask(ctx, b).result.verification.map(v => v.exitCode), [1, 1, 1, 1]);
+    return;
+  }
+  assert.deepEqual(actions, ["code1", "test", "fail", "code2", "pass"], JSON.stringify(receipts));
+  assert.deepEqual(receipts.results.map(r => r.status), ["completed", "completed"]);
+  const letters = workflowDb().prepare("SELECT body,received_at FROM subagent_mail WHERE session_id=? ORDER BY rowid").all(ctx.sessionId);
+  assert.deepEqual(letters.map(l => l.body), ["READY", "FAIL", "FIXED", "PASS"]);
+  assert.ok(letters.every(l => l.received_at));
+  assert.equal(getSubagentTask(ctx, a).progress.steps, 3);
+  assert.deepEqual(getSubagentTask(ctx, b).result.verification.map(v => v.exitCode), [1, 0]);
+});

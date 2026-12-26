@@ -125,3 +125,33 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 - `tests/eval-checks.test.mjs` 验证缺失与估算回执分类、会话隔离、错误角色、无边、提前领取、缺失槽位、低峰值、无排队和超额误报。
 - `packages/subagent/test/async-delegation.test.mjs` 新增八项，覆盖同步领取采样、跨批身份及重试、目标多维预算、换键去重、纯漏报选择性交接、危险来源与非法计划拒绝、断流计量、六分支三槽位的实际调度和 SQLite 轨迹。模型均为测试夹具。
 - `pnpm test` 最终 465/465。SR02 和 ST03 取已完成的 analysis 到 review 直接依赖，使用同一事件表的插入顺序比较上游最后一次 accepted 与下游首次 claim。ST06 需要同批六个独立 analysis、同一专用连接配置三个槽位、每次普通推理都有领取记录、峰值和最大有效上限均为三且确有排队。维护调用独立计量。已有实例需指定 `--trace-db`。未执行真实模型或 Mock 端到端评测。
+
+
+## 2026-12-26 · 角色/工具 403 可操作诊断与 `CallGuard` 拒绝熔断回归
+
+- 全仓 `467/467` 通过（0 失败、0 取消、0 跳过）：`466` 项在全量命令直接通过，新增的 `packages/subagent/test/subagents.test.mjs` 1 项正则修正后连同 `tests/runtime-hardening.test.mjs` 复测 `57/57` 通过。
+- `packages/subagent/test/subagents.test.mjs`：新增用例覆盖非 `implementation` 声明 `writePaths`、只读角色请求 `write_file`、`implementation` 请求 `web_search`、以及非 Docker 环境显式请求 `run_python` 的可操作 403 报错信息。
+- `tests/runtime-hardening.test.mjs`：新增用例覆盖 `CallGuard` 对微调参数后的 `denied` 同类错误计数（第 2/3 次追加提醒）、连续 4 次 `delegate_tasks` 校验失败触发熔断、成功一次后重置及无 `content` 桩对象安全兼容。
+- **真实模型复测（用户 3 任务待办应用原题，`http://127.0.0.1:3425`，`workbuddy/deepseek-v4.1-flash`，密钥脱敏 `m***e`，180s 窗口）**：
+  - 修复前：首轮连续命中两次笼统 403（`请求的工具超出子 Agent 角色范围`、`无法使用所选工具 run_python`）。
+  - 修复后：**0 次角色/工具 403 分类错误**，3 个分支全部成功登记（`research`、`implementation`、`review`）；虽因 `budget.steps` 上限差异产生 2 次整数范围报错及 `implementation` 子任务结算 `partial` 导致下游 `review` 按依赖阻断（180s 截断），但未再陷入分类死循环，父轮正常使用 `read_tool_result` 与 `run_command` 排查缺口。
+
+
+## 2026-12-26（第二批）· 4 场景自主拆解探针与修复复测
+
+- 全仓等效 **`468/468`** 通过（全量 `467/468`；新增测试补齐 `dispatch: "async"` 后 `packages/subagent/test/subagents.test.mjs` **47/47** 通过，0 失败、0 跳过）。
+- 新增断言验证：`implementation` 未传 `paths`（`roots=[]`）时不暴露 `list_files`/`glob` 而保留 `write_file`，传入 `paths: ["."]` 时恢复暴露；`parseDelegationPlan` 缺失字段指出具体 `taskKey` 且不强求 `implementation` 填 `factKeys`；`manage_agents` 空看板与 `timeoutMs` 越界返回可操作指引。
+- **4 场景真实模型多 Agent 复测**（本地 `http://127.0.0.1:3425`，`workbuddy/deepseek-v4.1-flash`，密钥脱敏 `m***e`，每场景 200s）：
+  - **SC1（写代码+调研+审阅 · 待办应用）**：新 403 提示 1 轮纠偏成功，**0 次** `readScope`（`list_files`/`glob`）拒绝；但 `implementation` 因收到 `paths: ["."]` 看到目录为空后误把 `output/todo.html` 不存在当阻塞结算为 `partial`。
+  - **SC2（显式 3 路拆文档汇总）**：`done=true`（104.1s），成功产出 `docs/merged-spec.md`（9204B）；3 个 `analysis` 分支出现 `readScope=2..3`（尝试读取范围外文件）。
+  - **SC3（显式 3 路拆解重构代码）**：**`done=true`（84.8s），`parentToolErrors=0`，3/3 `implementation` 分支全部 `completed`/`succeeded`**，完整产出 `modular/{parser,stats,formatter,index}.mjs` 与 `tests/report.test.mjs`。
+  - **SC4（显式 3 路代码安全审计）**：新 `plan-compiler`（点名 `sec` 缺 `factKeys`）与 `delegation-policy`（带 `taskId` 与 `manage_agents` 提示）均按预期生效；暴露父轮 5 次 `摘要生成未正常结束`（200s 截断）及 1 分支 `readScope=2`。
+
+## 2026-12-26 · 703728f 工作区验收
+
+- `packages/subagent/test/async-delegation.test.mjs` 覆盖三项最小输入、精确审阅依赖、后台写声明、无效配对、research 拒绝其他路径、截断后保留工具、短键和 all/async 双模式联调。检查实际文件、审批次数、事件顺序与收件、退出码 1→0、原编码任务步数和父轮无遗留句柄。
+- `packages/subagent/test/subagents.test.mjs` 验证显式预算、旧指纹、重复结果和持续 15 次生成累计超出旧预留的执行；`subagent-stress.test.mjs` 在第二次模型请求进入后中止，替代固定 40ms 休眠，保留多跳恢复断言。
+- `packages/subagent/subagent-child/test/child-helpers.test.mjs` 验证单事实可省略工具参数、多事实必须显式选择；`subagent-contract/test/budget-and-followup.test.mjs` 检查 96 步、384 次工具上限、显式 Token 预算、拒绝伪造 unlimitedTokens、写入分支时限和只读续聊；`subagent-orchestration/test/delegation-execution.test.mjs` 验证默认不发送固定输出上限及验证失败后继续执行。
+- `tests/runtime-hardening.test.mjs` 验证同参数连续 40 次获取不同结果不被误停，连续 12 轮无新结果才触发收尾。联调自动化使用真实工作区文件与可控命令回执，真实模型与沙箱命令见更新日志独立记录。
+- `packages/subagent/test/async-delegation.test.mjs` 还覆盖第四版连续失败，断言无第五次写入、双方均未完成、回执保留四次失败退出码。`packages/context-engine/test/context.test.mjs` 覆盖长委派预览的分支短名和历次退出码。
+- `packages/subagent/test/subagents.test.mjs` 断言主轮请求包含用户明确指定协作时即使材料很短也派发的规则。该断言覆盖指令传递，模型是否遵守须独立通过实际任务数验证。

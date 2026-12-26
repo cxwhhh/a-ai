@@ -36,6 +36,8 @@ interface TaskAssignment {
   workflowId?: string;
   resumes?: number;
   channel?: string;
+  /** 仅同批配对任务可交换固定控制事件，不能传递正文或授权。 */
+  feedback?: { peer: string; side: "code" | "test" };
   priority?: number;
   requiredFactKeys?: string[];
   stage?: { mode: "fact" | "artifact"; key: string };
@@ -417,7 +419,7 @@ export function getInterruptedWrites(owner: TaskOwner, id: string): TaskFileWrit
 /** 进程锁消失后从写前检查点恢复隔离。仅已核对的显式重试或人工解除锁定后可以释放路径。 */
 export function pendingWriteReviews(owner: TaskOwner) {
   const rows = db().prepare(`SELECT t.id, t.snapshot FROM subagent_tasks t JOIN workflow_tasks w ON w.id=t.id
-    WHERE ${owned} AND t.role='implementation' AND
+    WHERE ${owned} AND (t.role='implementation' OR t.role='research') AND
       ((t.executor<>? AND t.status='running')
        OR (json_extract(w.snapshot,'$.state')='blocked' AND json_extract(w.snapshot,'$.blocker')='external_effect'))
       AND NOT EXISTS(SELECT 1 FROM subagent_tasks n WHERE n.retry_of=t.id AND n.dedupe_key='retry:'||t.id)`)
@@ -505,6 +507,7 @@ export function registerTask(owner: TaskOwner, origin: TaskOrigin, contract: Tas
   // 保留旧的去重键，避免仅改分工编号就再次写文件。命中后还要核对实际传给模型的目标和回执编号。
   const record = read(row);
   if (record.assignment?.dispatch !== assignment?.dispatch || record.assignment?.channel !== assignment?.channel ||
+      JSON.stringify(record.assignment?.feedback) !== JSON.stringify(assignment?.feedback) ||
       (record.assignment?.priority ?? 0) !== (assignment?.priority ?? 0) || record.assignment?.fallbackKey !== assignment?.fallbackKey ||
       JSON.stringify(record.assignment?.requiredFactKeys) !== JSON.stringify(assignment?.requiredFactKeys) ||
       record.assignment?.fallbackId !== assignment?.fallbackId || JSON.stringify(record.assignment?.stage) !== JSON.stringify(assignment?.stage)) {
@@ -566,7 +569,7 @@ export function reclaimBackground(owner: TaskOwner, prior: TaskRecord, fingerpri
   if (restoreAccepted(owner, prior, fingerprint)) return { record: lookup(owner, prior.id)!, created: false };
   const { steps, toolCalls, inputTokens, outputTokens } = prior.progress;
   const limits = { ...prior.limits, steps: prior.limits.steps - steps, toolCalls: prior.limits.toolCalls - toolCalls,
-    tokens: prior.limits.tokens - inputTokens - outputTokens };
+    tokens: prior.limits.unlimitedTokens ? prior.limits.tokens : prior.limits.tokens - inputTokens - outputTokens };
   const resumes = (prior.assignment?.resumes ?? 0) + 1;
   if (resumes > 3 || limits.steps < 1 || limits.tokens < 1 || limits.toolCalls < 0) throw new SubagentRequestError("后台恢复预算已耗尽", 409);
   const row = db().prepare(`UPDATE subagent_tasks AS t SET status=?, executor=?, result=NULL, limits=?,

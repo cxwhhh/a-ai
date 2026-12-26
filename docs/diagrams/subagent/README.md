@@ -147,3 +147,40 @@ flowchart TD
   style II stroke-dasharray:5 5
   style III stroke-dasharray:5 5
 ```
+
+## 2026-12-26 · 09 补充时序（703728f 工作区）
+
+早期图件保留各自提交基线。当前联调时序如下。实线为调度，虚线为状态反馈。
+
+```mermaid
+flowchart LR
+  subgraph I["Stage I · 计划"]
+    U[口语目标] --> P[父模型] --> C[PlanCompiler]
+  end
+  subgraph II["Stage II · 同批联调"]
+    C --> A[编码分支]
+    C --> B[测试分支等待]
+    A -. READY 或 FIXED .-> B
+    B --> T[运行测试]
+    T -. FAIL .-> A
+  end
+  subgraph III["Stage III · 结算"]
+    T --> V[核验测试终态与退出码]
+    V -. PASS .-> A
+    A --> D[汇总两端验收]
+    V --> D
+    T -. 修复超限 .-> X[停止联调]
+  end
+  classDef input fill:#475569,color:#fff
+  classDef plan fill:#4F46E5,color:#fff
+  classDef check fill:#FDE68A,color:#78350F
+  classDef run fill:#0D9488,color:#fff
+  classDef result fill:#7C3AED,color:#fff
+  classDef stop fill:#E11D48,color:#fff
+  class U input
+  class P plan
+  class C,V check
+  class A,B,T run
+  class D result
+  class X stop
+```

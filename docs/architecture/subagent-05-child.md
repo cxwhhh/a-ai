@@ -12,7 +12,7 @@
 
 ## 5.2 runSteps
 
-每步以 limits.steps、TokenBudget、上下文窗口为边界；在适当条件下调用 compactChildHistory（最多3次成功压缩步骤），boundedContext 压缩请求副本，必要时开放 read_evidence。将 pending 用户补充纳入下一次模型请求，更新 chat，并记录模型 trace。`ctx.provider.stream(request)`（或观测包装 stream）作为 async iterator，逐片处理 text/reasoning/tool call/usage/end，防重复、截断和取消；未完整读取时尝试 stream.return()，在清理宽限内等待。
+每步检查 limits.steps、显式 Token 额度与上下文窗口；在适当条件下调用 compactChildHistory（最多3次成功压缩步骤），boundedContext 压缩请求副本，必要时开放 read_evidence。将 pending 用户补充纳入下一次模型请求，更新 chat，并记录模型 trace。`ctx.provider.stream(request)`（或观测包装 stream）作为 async iterator，逐片处理 text/reasoning/tool call/usage/end，防重复、截断和取消；未完整读取时尝试 stream.return()，在清理宽限内等待。
 
 模型没有工具调用时，检查候选、验收和可修复问题；必要时触发补证或 reviewCandidate。模型产生工具调用时，检查重复 call ID，保留 assistant 工具消息，再执行工具。结构化结果解析失败、refusal、length 或预算不足均有降级路径。
 
@@ -20,7 +20,7 @@
 
 每个调用先判断剩余额度；推进 toolCalls、检查点；read_evidence 为内部能力，须本步已开放。其余调用解析 factKey，构造 executeScopedTool 需要的回调（confirm、onLookup、checkpointFileWrite、fileCommitted、onOutput）。工具执行前后 trace、取消检查、结果状态及耗时；成功工具回执生成 Evidence 和 excerpts。read_document 可按结构化页片段截取；普通内容最多24000字符。结果 SHA256 结合签名、factKey、status、isError、changes、正文；重复时引用旧证据或提示重复错误。
 
-同一步含任何 write_file/edit_file/write_document/run_python/run_command 时，所有调用按声明顺序逐个 await；纯读取用 Promise.allSettled(calls.map(runCall))。实时完成的工具回执先进入持久聊天，供中途恢复；模型消息最终按 calls 顺序整理，保持工具消息协议。waitForCleanup 与取消信号协同。连续两轮无新结果停止。
+同一步含任何 write_file/edit_file/write_document/run_python/run_command 时，所有调用按声明顺序逐个 await；纯读取用 Promise.allSettled(calls.map(runCall))。实时完成的工具回执先进入持久聊天，供中途恢复；模型消息最终按 calls 顺序整理，保持工具消息协议。waitForCleanup 与取消信号协同。连续六轮只出现重复结果或连续十二轮工具无成功结果后停止。
 
 ## 5.4 executeScopedTool
 
@@ -75,3 +75,9 @@ fact 只交接通过 assessResult 的事实。文件提交从写入检查点取�
 `createConversationTrace.request` 给带任务标识的出站副本附加本地回调。`ChildCapacity.acquire` 在增加占用后的同步 `grant` 中记录当时的连接负载及实际上限。若在 `await` 返回后才查询，多张票可能已连续发放，第一次领取也会读到最后一次的负载。`bind` 移除回调，首个有效片段到达后补入首片时长。记录器关闭流时写入 `metrics.capacity`。取消排队的请求没有领取样本。命令行不参与统计。
 
 失败流已有输出且缺少用量回执时，`runSteps` 按准备好的输入量和实际收到的文本、推理及有限长度参数草稿估算，更新进度、预算及用量日志。无首片且没有回执时释放预留，轨迹保留缺失。`beginRetryBackoff` 在登记事务中取一次时钟，从相对延迟计算 `retryAt`，同一个时刻传入状态机。等待不占模型槽位。
+
+## 2026-12-26 · 运行期额度与恢复
+
+`703728f` 工作区。默认不指定普通生成、维护复核和历史压缩的固定输出 Token 上限。单步工具参数、工具批次、上下文容量、显式额度、提供方协议和超时仍独立生效。推理与正文不再共用固定字符截断阈值。正文存储、摘要校验与重复输出检测保留。模型以 length 结束时不执行任何不完整调用，未交付且具备可用工具、步数和预算时最多两次恢复；已有只读证据的结构化收尾仍可无工具补证。
+
+联调等待通过 suspend("message") 挂起看门狗并记录等待，finally 唤醒。发布和通过分别记录 changes 版本号。代码再次修改后旧 PASS 失效。测试若尚在等待修复、没有成功执行回执或修改后未验证则不能提交。详见[调度](subagent-02-orchestration.md)。

@@ -7,6 +7,7 @@ import { pathKey } from "./write-lock";
 import { postLetter, receiveLetter, type LetterKind } from "../../subagent-recovery/src/mail";
 
 type Handle = { record: TaskRecord; finished: Promise<TaskRecord> };
+const MAX_FEEDBACK_VERSIONS = 4; // 首版与三次修复。
 type Letter = { id: string; from: string; text: string; sequence: number; kind: LetterKind; replyTo?: string };
 type Entry = Handle & {
   scope: string;
@@ -18,6 +19,8 @@ type Entry = Handle & {
   reports: Letter[];
   facts: Map<string, VerifiedFact>;
   files: Map<string, string>;
+  control?: { id: string; event: "READY" | "FAIL" | "FIXED" };
+  versions?: number;
 };
 
 function check(ok: unknown, detail: string): asserts ok {
@@ -39,8 +42,16 @@ export class TaskBoard {
   }
 
   get ids() { return [...this.entries.keys()].filter((id) => this.entry(id).record.assignment?.dispatch === "async"); }
+  /** 真实 ID 优先。批次间短名重名时拒绝猜测，持久化任务按原始 ID 查询。 */
+  resolveId(id: string) {
+    if (this.has(id) || /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return id;
+    const matches = this.ids.filter(key => this.entry(key).record.assignment?.key === id);
+    check(matches.length < 2, "多个批次使用了相同 taskKey，请改用完整任务 ID");
+    return matches[0] ?? id;
+  }
+
   get unread() { return this.ids.filter((id) => !this.entry(id).read); }
-  get hasBackground() { return this.entries.size > this.ids.length; }
+  get hasBackground() { return [...this.entries.values()].some(item => item.record.assignment?.dispatch === "background"); }
   has(id: string) { return this.entries.has(id); }
 
   /** 父模型提前收尾时只补收未读分支。后台任务不进入本轮交付屏障。 */
@@ -101,7 +112,7 @@ export class TaskBoard {
   /** 新边只能指向本轮分支。沿上游回溯，不能形成等待环或扩大频道可见数据。 */
   checkEdge(target: string, source: string) {
     const { record } = this.upstream(target);
-    check(record.status === "queued" && !record.assignment?.channel, "仅可调整排队中且未共享频道的任务");
+    check(record.status === "queued" && !record.assignment?.channel && !record.assignment?.feedback, "仅可调整排队中且未共享频道的任务");
     const ids = record.dependencyIds ?? [];
     check(ids.length < 8 && !ids.includes(source), "上游重复或达到依赖上限");
     const pending = [source];
@@ -230,6 +241,51 @@ export class TaskBoard {
     this.post(this.entry(id), "parent", message, false, null, replyTo === undefined ? "message" : "reply", replyTo);
   }
 
+  /** 联调仅允许同工作流内互相绑定的两个分支交换固定状态，不转发模型正文、输出或文件内容。
+   * 测试方先等待。每一版由编码方发布，测试失败或测试任务实际结算后才唤醒编码方。
+   * 等待期间没有模型请求和工具槽位，分支异常退出也会触发 finish 的 notify。 */
+  private async sync(record: TaskRecord, action: "ready" | "failed" | "next", signal: AbortSignal) {
+    // launch 在 attach 之前，先让本批所有句柄完成同步登记。
+    await Promise.resolve();
+    signal.throwIfAborted();
+    const me = this.entry(record.id);
+    const a = record.assignment!;
+    const code = a.feedback?.side === "code";
+    const peer = [...this.entries.values()].find(e => {
+      const b = e.record.assignment;
+      return a.workflowId && b?.workflowId === a.workflowId && b.key === a.feedback?.peer &&
+        b.feedback?.peer === a.key && b.feedback?.side !== a.feedback?.side;
+    });
+    if (!peer) return "STOP" as const;
+    if (action !== "next") {
+      if (peer.settled || peer.control || code !== (action === "ready")) return "STOP" as const;
+      const event = !code ? "FAIL" : me.versions ? "FIXED" : "READY";
+      // 最后一版失败时就停止，避免发出 FAIL 后编码方先写了第五版才被拒绝发布。
+      const versions = (code ? me : peer).versions ?? 0;
+      if (versions >= MAX_FEEDBACK_VERSIONS) return "STOP" as const;
+      if (code) me.versions = versions + 1;
+      peer.control = { event, id: postLetter(this.owner!, record.id, peer.record.id, "message", event) };
+      this.notify(peer);
+      if (!code) return "FAIL" as const;
+    }
+    await this.until(() => !!me.control || peer.settled, 30 * 60_000, signal);
+    const letter = me.control;
+    if (letter) {
+      me.control = undefined;
+      receiveLetter(this.owner!, letter.id, record.id);
+      return letter.event;
+    }
+    // 仅已验收的测试任务和真实成功命令共同构成 PASS，普通信箱里的同名字符串无效。
+    const receipt = peer.record.result?.verification?.at(-1);
+    if (code && peer.settled && !peer.failed && peer.record.status === "completed" &&
+        receipt?.exitCode === 0 && !receipt.timedOut) {
+      const id = postLetter(this.owner!, peer.record.id, record.id, "message", "PASS");
+      receiveLetter(this.owner!, id, record.id);
+      return "PASS" as const;
+    }
+    return "STOP" as const;
+  }
+
   /** 只在实际启动后开放收发。共享频道还必须具有相同的材料、权限和上游范围。 */
   endpoint(record: TaskRecord): NonNullable<ResearchContext["collaboration"]> {
     const id = record.id;
@@ -239,6 +295,7 @@ export class TaskBoard {
       this.notify(self());
     }
     return {
+      sync: record.assignment?.feedback ? (action, signal) => this.sync(record, action, signal) : undefined,
       pending: () => {
         const inbox = this.entries.get(id)?.inbox;
         return inbox?.length ? JSON.stringify(inbox.slice(0, 3)) : "";
@@ -283,12 +340,13 @@ export class TaskBoard {
   /** any 按终态计数，成功和法定数量按完整验收计数。提前无解时直接返回缺口。 */
   async inspect(ids: string[], args: Record<string, unknown>, signal: AbortSignal) {
     const items = ids.map((id) => this.entry(id));
-    const { mode = "all", timeoutMs = 30_000, after = 0, key } = args;
+    // 等待整个联调对时由终态事件唤醒，避免长测试期间父轮每 30 秒重复请求。
+    const { mode = "all", timeoutMs = mode === "all" && items.some(e => e.record.assignment?.feedback) ? 120_000 : 30_000, after = 0, key } = args;
     const count = mode === "quorum" ? args.count : 1;
     check(typeof mode === "string" && ["all", "any", "first_success", "quorum", "event", "fact", "artifact"].includes(mode), "等待方式无效");
     check(typeof count === "number" && Number.isSafeInteger(count) && count > 0 && count <= items.length, "成功数量无效");
     check(typeof after === "number" && Number.isSafeInteger(after) && after >= 0, "游标无效");
-    check(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= 120_000, "等待期限无效");
+    check(typeof timeoutMs === "number" && Number.isSafeInteger(timeoutMs) && timeoutMs >= 1 && timeoutMs <= 120_000, "等待期限无效：timeoutMs 必须是 1 至 120000 之间的整数（毫秒），普通等待默认 30000，联调等齐默认 120000");
     if (mode === "fact" || mode === "artifact") check(typeof key === "string" && key.trim(), "需要指定事实键或文件路径");
     const name = mode === "fact" ? normalizeFactKey(String(key)) : String(key);
     const matches = (e: Entry) => {

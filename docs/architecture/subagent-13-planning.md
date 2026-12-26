@@ -108,3 +108,17 @@ B 负责服务端字段过滤策略，页面只发请求和下载文件，不解
 `parseDelegationPlan` 校验 `requiredFactKeys`。上下游必须只读，只接受一个批内上游，派发方式为 async。拒绝外部边、频道、阶段或备用来源，拒绝对已绑定选择器的排队消费者改边。未声明选择器的任务沿用全量验收。
 
 例如上游负责 p99、吞吐量及峰值，只有峰值漏报。所有验收项均有已验证证据，且无疑点、冲突或无效引文时，依赖 p99 的只读消费者可以领取。`assessResult` 生成纯漏报标记，`canSupplyFacts` 检查状态、证据与阻塞原因。`TaskScheduler` 只传指定键的值和引文。`workflow-store.bindings` 在领取及验收两次计算来源摘要，保存键列表和版本。无正式输出版本时记 0。上游仍为 partial，不产生成功事件。恢复整组中断任务时仍保守检查上游整体完成情况。
+
+## 2026-12-26 · 已接入的最小分工输入
+
+基于 `703728f` 工作区。父模型把口语需求转成任务和材料（示例仅展示业务字段，模型工具另含通用 purpose），编译器只依据结构化字段补全。如下三项可一次提交，前两项并行，第三项等待第二项验收。路径从委派参数取得，工具仍执行权限、审批和写冲突检查。
+
+```json
+{"objective":"做待办应用","assignments":[
+  {"task":"比较本地存储和状态管理","writePaths":["docs/research.md"]},
+  {"task":"实现单文件待办","role":"implementation","writePaths":["output/todo.html"]},
+  {"task":"核查键盘交互与无障碍","role":"review","paths":["output/todo.html"]}
+]}
+```
+
+只在普通 review 的 paths/contextFiles 和同批 writePaths 精确匹配时补边。频道、阶段、备用、事实选择或外部依赖不自动推导。目录、自然语言路径和其他任务类型仍需明确声明。补边后执行入度检查和拓扑排序。持续反馈用测试分支 feedbackTo 指向同批代码 taskKey，不能添加成环的完成依赖。

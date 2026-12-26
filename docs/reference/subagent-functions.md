@@ -30,6 +30,7 @@
 [subagent-orchestration/src/delegation-policy.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-orchestration/src/delegation-policy.ts) · **准入与父轮**
 
 - 主要符号：`admitDelegation`、`parseDelegationPlan`、`validTaskKey`、`DelegatedLookups.claim`、`ParentDelegation.assertOpen/track/close/validate/assign`
+- 职责：`admitDelegation` 校验顶层委派与角色工具白名单；越界时返回任务名、当前角色、越界工具、允许集合与修正指引（保留“请求的工具超出子 Agent 角色范围”子串）。
 - 职责：仅顶层委派；角色范围；DAG 拓扑排序；事实与查询所有权；父轮 deadline。
 
 ## 05. `subagent-orchestration/src/delegation-inbox.ts`
@@ -86,7 +87,7 @@
 [subagent-guardrails/src/capability-scope.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-guardrails/src/capability-scope.ts) · **能力边界**
 
 - 主要符号：`resolveRevisionFile`、`resolveWriteTarget`、`capabilityScope`、`readPath/writePath/checkUrl/find（返回对象）`
-- 职责：父工具×角色×禁用×资源约束；微调/续聊（`readPath` 对尚未创建的 `readOnlyFiles` 放行至工具报错相对路径、不泄露宿主机绝对路径）；沙箱能力裁决。
+- 职责：父工具×角色×禁用×资源约束；微调/续聊（`readPath` 对尚未创建的 `readOnlyFiles` 放行至工具报错相对路径、不泄露宿主机绝对路径）；沙箱能力裁决。`roots` 为空（`paths: []` 或新建文件未传 `paths`）时隐藏 `list_files`/`glob` 避免盲调必拒。research 仅对 writePaths 开放写入，review/analysis 声明写入和只读续聊越权均返回 403。
 
 ## 13. `subagent-guardrails/src/context-boundary.ts`
 
@@ -100,7 +101,7 @@
 [subagent-guardrails/src/loop-guard.ts](https://github.com/cxwhhh/a-ai/blob/f1b2dd3851311171dab35f1ef6bb667ade3ba3c4/packages/subagent/subagent-guardrails/src/loop-guard.ts) · **循环检测**
 
 - 主要符号：`StreamRepetition.append/repeatedTail`、`beforeRepeatedTail`、`ToolRepetition.previous/record/endStep`
-- 职责：重复尾部检测、重复结果索引、连续两轮无新结果。
+- 职责：重复尾部检测、重复结果索引、连续六轮无新结果。
 
 ## 15. `subagent-child/src/child-prompt.ts`
 
@@ -243,3 +244,16 @@
 - `plan-compiler.ts` 的 `parseDelegationPlan` 校验选择器。`result-contract.ts` 的 `assessResult` 识别纯漏报，`canSupplyFacts(status, role, result, keys): boolean` 无副作用。`dependencyIssue` 返回阻断原因或 undefined。`TaskScheduler` 异步等待终态，`withDependencyContext` 投影指定键，`bindings` 在领取、完成时核对来源。
 - `ChildCapacity.acquire` 在 grant 同步通知，`bind` 在模型首片时填充数据并沿原路径归还槽位。`child-runner.ts` 在退避前结算已有输出。`workflow-store.ts` 的 `beginRetryBackoff(owner, id, lease, delayMs): boolean` 最后一项改为相对毫秒数，事务中检查租约与截止时间。
 - `evals/checks.mjs` 的 `workflowMetrics(filename, sessionId)` 按会话同步读取 SQLite 元数据并关闭只读连接，缺失或读取失败返回 undefined。`checkSubagentTasks(tasks, checks, add, metrics)` 追加依赖或并发断言。`evals/run.mjs` 在成功和失败时采集，报告保留父会话历史口径。
+
+## 2026-12-26 · 703728f 工作区增量索引
+
+| 源码和接口 | 调用与边界 |
+|---|---|
+| subagent-orchestration/src/plan-compiler.ts · parseDelegationPlan(raw) | 同步生成缺省字段、精确审阅依赖及 feedback 双向元数据。仅调整局部副本，冲突在登记前抛错。PlanCompiler.compile 同步检查禁用能力。 |
+| subagent-orchestration/src/workflow-engine.ts · registerAssignments / startPlan | 事务内验证联调双方同批、同为新建或重放，权限冲突回滚。启动后把联调双方挂入 TaskBoard。 |
+| subagent-orchestration/src/task-board.ts · resolveId(id: string): string | 工具适配器管理任务时先认真实 ID，再找唯一的本轮 async 短键。歧义报错，未识别的 ID 仍按原跨轮归属校验。 |
+| 同文件 · sync(record, action, signal) | endpoint 绑定记录，异步返回事件，写入信箱并等待条件。对端结算触发通知，超时、取消均清理监听器。all 和 async 都可驱动。 |
+| subagent-child/src/child-runner.ts · runSubagentTask / runSteps | 读写回执、命令状态和版本计数推动联调。等待下一版本在命令槽领取之前。对端退出和超限返回 dependency。校验失败不得转 completed。 |
+| subagent-contract/src/role-budget.ts · budgetLimits / TokenBudget.reserve | 同步计算角色预留及显式限额，缺省免累计扣减。旧行仍沿已有 limits。 |
+| agent-loop/src/guard.ts · CallGuard.disabled(name: string): boolean | 同步读取连续失败计数，run.ts 构造下一步工具表时撤下已熔断的委派工具。 |
+| agent-loop/src/steer.ts · Progress.shouldClose | endStep 后同步判断连续无进展是否达到 12 轮，新增成功结果清零。 |

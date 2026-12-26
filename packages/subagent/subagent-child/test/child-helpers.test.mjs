@@ -51,7 +51,8 @@ test("subagent-child：lookupSignature 忽略 purpose/factKey 并对参数键稳
 test("subagent-child：scopedToolSpecs 与 documentExcerpt 正确追加 factKey 约束和分页提示", () => {
   const specs = scopedToolSpecs([{ name: "read_file", description: "", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } }], ["k1"]);
   assert.deepEqual(specs[0].parameters.properties.factKey, { type: "string", enum: ["k1"] });
-  assert.deepEqual(specs[0].parameters.required, ["path", "factKey"]);
+  assert.deepEqual(specs[0].parameters.required, ["path"]);
+  assert.deepEqual(scopedToolSpecs(specs, ["k1", "k2"])[0].parameters.required, ["path", "factKey"]);
 
   const excerpt = documentExcerpt(JSON.stringify({ content: "hello", totalChars: 10 }), 0);
   assert.equal(excerpt.text, "hello");

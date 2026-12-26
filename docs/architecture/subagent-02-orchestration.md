@@ -10,7 +10,7 @@
 
 ## 2.2 准入、DAG 与事务
 
-`admitDelegation` 拒绝 disabled.research、depth != 0 和超出角色的显式工具。`plan-compiler.ts` 的 `PlanCompiler.compile` 调用 `parseDelegationPlan` 校验 objective/reason/synthesis/assignments、分工角色与步骤/验收项、事实唯一归属、taskKey、dependsOn；默认 all 的非 implementation 单项使用 research。构造直接依赖索引、下游邻接表和入度，按 Kahn 风格拓扑排序；循环/未知依赖在登记前拒绝。
+`admitDelegation` 拒绝 disabled.research、depth != 0 和超出角色的显式工具。`plan-compiler.ts` 的 `PlanCompiler.compile` 调用 `parseDelegationPlan` 校验 objective/reason/synthesis/assignments、分工角色与步骤/验收项、事实唯一归属、taskKey、dependsOn；默认 all 可直接接收单项，缺省字段先按契约补齐。构造直接依赖索引、下游邻接表和入度，按 Kahn 风格拓扑排序；循环/未知依赖在登记前拒绝。
 
 `startPlan` → `registerAssignments`：parent.assertOpen → 同一同步 SQLite 事务中 settleInterrupted、依拓扑顺序 prepare、parent.validate、checkBatchWrites、admit、enroll → 提交后 parent.assign → TaskScheduler 按拓扑顺序执行 launch/queueAfter。ready 与 claim 同事务提交，排队节点改图递增 revision 和任务版本，旧 Promise（异步结果句柄）即使完成也不能领取。
 
@@ -22,7 +22,7 @@
 |---|---|---|
 | 接入 | accepting、getSubagentTask、getTaskThreadState | 关闭/不存在/活跃/暂停时拒绝 |
 | 恢复 | mayHaveWritten、canSafelyRecoverWrites | 非微调有写入须安全核验；微调不能自动重试 |
-| 契约 | parseTaskContract、历史 timeout 兼容、续聊/微调读权限 | 普通 implementation 续聊禁执行工具并继承 `readOnlyFiles`；微调仅开放单文件但将原 `paths`/`contextFiles` 保留在 `assignment.readScope` 供后续普通续聊还原 |
+| 契约 | parseTaskContract、历史 timeout 兼容、续聊/微调读权限 | 普通写入分支续聊禁执行工具并继承 `readOnlyFiles`；微调仅开放单文件但将原 `paths`/`contextFiles` 保留在 `assignment.readScope` 供后续普通续聊还原 |
 | 准入 | admitDelegation、budgetLimits | 角色和有效预算 |
 | 能力 | capabilityScope、scope.find | 明确请求却不可用的工具拒绝 |
 | 上下文 | selectContext、retry upstream、dependencyIssue | 不跳过旧上游验收 |
@@ -89,3 +89,13 @@ ChildCapacity 为每个编排器持有一个请求队列。模型流开始迭代
 - `ChildCapacity.bind` 通过 `WeakSet` 标记已绑定 provider（`isCapacityBound`）。当请求附带 `withStreamTimeout(request, timeoutMs)` 时，`AbortSignal.timeout(timeoutMs)` 仅在 `await acquire(...)` 拿到配额槽位后才开始计时，防止高并发排队耗时提前耗尽模型思考预算。
 
 ![重规划、重算与重启](../diagrams/subagent/10-workflow.svg)
+
+## 2026-12-26 · 交付依赖与版本反馈
+
+基于 `703728f` 工作区。父轮提交 `dispatch=all` 可同步等待所有结果，分支模型流在并发配额内异步推进。配对任务与一般分支共用同一登记事务，TaskScheduler 为联调双方安装 endpoint，WorkflowEngine 以同一 workflowId 挂接两个运行句柄。all 下内部句柄不进入父轮异步待收列表。async 下也可以用 manage_agents 查询。
+
+测试任务通过 feedbackTo 指向编码任务。两边都必须为独立 implementation、均有确切写目标、无频道和依赖。测试端需要命令或脚本执行能力，禁用 agent_signal 则拒绝配对。TaskBoard.sync 用工作流标识、双方短键及反向关系找到对端。launch 先于 attach，首次等待先让出一次微任务，避免在同批登记尚未结束时找不到对端。等待用 Promise、条件重查、AbortSignal 和超时，退出删除监听与定时器，不建立新的操作系统线程。每次通知都写 subagent_mail，实际领取才写 received_at。普通 send 无法写入内部 control 槽。
+
+只有保存到磁盘的交付和真实执行回执能支撑验收。测试失败后编码分支在原任务修复，测试端能并行准备新断言。下一条命令在领取 FIXED 后才竞争命令槽。测试终态通过且末次命令成功，才给代码分支发 PASS。上限为首版加三版修复。跨重启不恢复内存握手，单边重试被拒绝，需要核对已有文件后成对重派。
+
+联调上限在测试方请求再次修复之前检查。第四版仍失败时保留命令回执并返回 STOP，测试分支结算后唤醒编码方，不触发第五版写入。串行工具批次遇到协议异常后不再执行后续调用。全量同步回执中，全部通过且各分支有事实、没有写入时，tool-adapter 提醒父轮优先复用引文，保留冲突、缺证和独立复核的补读能力。

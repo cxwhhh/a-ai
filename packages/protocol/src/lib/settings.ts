@@ -242,7 +242,7 @@ export const DEFAULT_SETTINGS: Settings = {
   sendKey: "enter",
   autoOpen: true,
   systemPrompt: "",
-  maxSteps: 25,
+  maxSteps: 128,
   maxFixRounds: 3,
   memory: true,
   skills: true,
@@ -273,7 +273,7 @@ export function normalizeSettings(input: unknown): Settings {
     // 旧设置里存的 8 当作“没改过”，升级成新的默认值；升级后存进去的是 version 2，之后用户自己选 8 也不会再被改
     maxSteps:
       Number.isFinite(Number(s.maxSteps)) && !(s.version !== 2 && Number(s.maxSteps) === 8)
-        ? Math.min(100, Math.max(1, Math.round(Number(s.maxSteps))))
+        ? Math.min(512, Math.max(1, Math.round(Number(s.maxSteps))))
         : d.maxSteps,
     maxFixRounds: Number.isFinite(Number(s.maxFixRounds)) ? Math.min(10, Math.max(0, Math.round(Number(s.maxFixRounds)))) : d.maxFixRounds,
     memory: typeof s.memory === "boolean" ? s.memory : d.memory,

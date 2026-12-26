@@ -442,8 +442,8 @@ export function SettingsModal(props: {
               {props.tab === "agent" && (
                 <SandboxPane skillsEnabled={s.skills} onViewChange={() => { if (scrollBody.current) scrollBody.current.scrollTop = 0; }} tools={props.tools} policy={
                   <Section title="执行策略">
-                    <Row label="最大步数" hint="一轮对话最多调用模型几次，防止无限循环">
-                      <Stepper value={s.maxSteps} min={1} max={100} onChange={(v) => update({ maxSteps: v }, 400)} />
+                    <Row label="最大步数" hint="父任务基础步数，默认 128。重复无进展会提前收尾">
+                      <Stepper value={s.maxSteps} min={1} max={512} onChange={(v) => update({ maxSteps: v }, 400)} />
                     </Row>
                     <Row label="自动修复轮数" hint="代码运行报错时，把报错发回模型修改再运行；0 表示关闭">
                       <Stepper value={s.maxFixRounds} min={0} max={10} onChange={(v) => update({ maxFixRounds: v }, 400)} />

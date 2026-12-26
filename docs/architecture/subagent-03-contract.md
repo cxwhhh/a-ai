@@ -8,18 +8,22 @@
 
 `task-contract.ts` 的四个父工具和一个受限分支工具的 ToolSpec 是模型看见的调用格式；`parseTaskContract` 是运行时严校验。未知字段直接拒绝，不能用拼错路径字段退回更宽权限。task 为 1–4000 字符；name 原始最多120，规范化后24；purpose 200；幂等键120。列表大小与长度参见数据字典。`normalizeFactKey` 使用 NFKC/trim/lowercase，检查允许字符和重复。
 
-`parseDelegationPlan` 在解析单项契约前剥离 taskKey、channel、dependsOn、dependsOnIds、priority、fallbackKey、startWhen。默认 all 的单项只读走 research。async 允许跨批追加。频道需要有效 taskKey。阶段或备用消费方仅限无频道、唯一批内上游、无跨批依赖的 async 只读分工。阶段键必须由上游声明，禁止用临时产物再串接下一层临时消费。background 接收 implementation 前必须显式声明 backgroundWrites 为 true。该开关不授予文件权限。消息调用占用原工具次数。
+`parseDelegationPlan` 在解析单项契约前剥离 taskKey、channel、dependsOn、dependsOnIds、priority、fallbackKey、startWhen。默认 all 支持单项和多项，单项也可直接走 research。async 允许跨批追加。频道需要有效 taskKey。阶段或备用消费方仅限无频道、唯一批内上游、无跨批依赖的 async 只读分工。阶段键必须由上游声明，禁止用临时产物再串接下一层临时消费。background 接收 implementation 或有写目标的 research 前必须显式声明 backgroundWrites 为 true。该开关不授予文件权限。消息调用占用原工具次数。
 
 ## 角色与预算
 
+2026-12-26，日本，基于 `703728f` 工作区。工具说明要求 purpose，业务层只需给出 objective 和 assignments，每项提供 task。缺省 role 为 research。自动步骤和验收从任务文本前 440 字生成，完整要求保留在 task。省略事实清单的只读任务会分配一个 result 键，多事实应显式提供。写授权只能来自 writePaths。
+
 | role | steps | toolCalls 默认/上限 | 工具范围 |
 |---|---:|---:|---|
-| research | 8 | 16/24 | web_search, web_fetch, 文件只读, calculator, current_time |
-| review | 6 | 16/24 | 文件只读、calculator |
-| analysis | 7 | 16/24 | 文件只读、calculator |
-| implementation | 24 | 36/48 | 文件只读、calculator、write_file/edit_file/write_document、run_python/run_command |
+| research | 96 | 192/384 | web_search, web_fetch, 文件读取及授权写入, calculator, current_time |
+| review | 96 | 192/384 | 文件只读、calculator |
+| analysis | 96 | 192/384 | 文件只读、calculator |
+| implementation | 96 | 192/384 | 文件只读、calculator、write_file/edit_file/write_document、run_python/run_command |
 
-文件只读组：read_file/read_document/grep/glob/list_files。最终是否允许由 capabilityScope 决定。`TokenBudget.available` 为累计额度，`inputRoom` = available−128，reserve(input,maxOutput=2048,keep=0) 计算 output，低于128返回 null，扣除 input+output；settle(usage) 按实际输入输出修正余额。累计预算不等于单次上下文限制。默认 token 48000 为基线，implementation 可按双倍 window 且最高256000；普通角色默认 max(48000,window)。显式额度上限256000。
+文件读取组：read_file/read_document/grep/glob/list_files。最终是否允许由 capabilityScope 决定。未配置目标和单项 Token 限额时，`unlimitedTokens` 为 true，TokenBudget 继续记录调用用量但不扣累计余额，tokens 用于预留。有限模式下 `TokenBudget.available` 为累计额度，`inputRoom` = available−128，reserve(input,maxOutput=2048,keep=0) 计算 output，低于128返回 null，扣除 input+output；settle(usage) 按实际输入输出修正余额。累计预算不等于单次上下文限制。预留量以 48000 为基线，implementation 可按双倍 window 且最高256000；普通角色默认 max(48000,window)。显式额度上限256000。
+
+子任务总时限允许 10 至 30 分钟。implementation 默认 20 分钟，其他角色默认 10 分钟。父轮委派共享 30 分钟截止。父 Agent 默认基础步数为 128，设置页可选 1 至 512。记录规划和自动修复可能增加步骤。主循环按工具结果判定停滞，连续 3 轮无新信息触发提示，最多 2 次，12 轮后进入无工具收尾。重复失败的同参数调用两次后拦截，同一委派工具连续失败四次后从后续工具表移除。用户已保存的有效步数优先。
 
 ## 进度与取消
 
