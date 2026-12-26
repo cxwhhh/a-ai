@@ -178,19 +178,82 @@ export const maskKey = (k: string) => (k ? MASK + k.slice(-4) : "");
 
 /* ---------------- 设置 ---------------- */
 
+export interface ThemePalette {
+  preset: string;
+  background: string;
+  foreground: string;
+  accent: string;
+}
+
+export interface ThemeColorConfig {
+  dark: ThemePalette;
+  light: ThemePalette;
+}
+
+export interface ThemePresetDefinition {
+  id: string;
+  label: string;
+  background: string;
+  foreground: string;
+  accent: string;
+}
+
+export const THEME_PRESETS: Record<"dark" | "light", readonly ThemePresetDefinition[]> = {
+  dark: [
+    { id: "default-dark", label: "Default Dark", background: "#18181B", foreground: "#ECECEE", accent: "#ECECEE" },
+    { id: "slate-dark", label: "Slate Dark", background: "#24282E", foreground: "#D6D9DE", accent: "#89B4D4" },
+    { id: "midnight", label: "Midnight", background: "#0E1117", foreground: "#E6EDF3", accent: "#58A6FF" },
+    { id: "warm-charcoal", label: "Warm Charcoal", background: "#1C1917", foreground: "#F4F2EE", accent: "#D97757" },
+    { id: "nord-dark", label: "Nord Dark", background: "#2E3440", foreground: "#ECEFF4", accent: "#88C0D0" },
+  ],
+  light: [
+    { id: "default-light", label: "Default Light", background: "#FFFFFF", foreground: "#111113", accent: "#111113" },
+    { id: "warm-paper", label: "Warm Paper", background: "#FAF8F5", foreground: "#1C1917", accent: "#D97757" },
+    { id: "cool-mist", label: "Cool Mist", background: "#F4F6F9", foreground: "#0F172A", accent: "#2563EB" },
+  ],
+};
+
+function normalizeHex(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim().replace(/^#/, "");
+  if (/^[0-9a-f]{3}$/i.test(trimmed)) {
+    return `#${trimmed.split("").map((ch) => ch + ch).join("").toUpperCase()}`;
+  }
+  if (/^[0-9a-f]{6}$/i.test(trimmed)) {
+    return `#${trimmed.toUpperCase()}`;
+  }
+  return "";
+}
+
+function normalizeThemePalette(raw: unknown, defaultPreset: string): ThemePalette {
+  const obj = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+  return {
+    preset: typeof obj.preset === "string" && obj.preset.trim() ? obj.preset.trim().slice(0, 32) : defaultPreset,
+    background: normalizeHex(obj.background),
+    foreground: normalizeHex(obj.foreground),
+    accent: normalizeHex(obj.accent),
+  };
+}
+
 export interface Settings {
   /** 左下角显示的名字 */
   name: string;
   /** 主题：跟随系统 / 浅色 / 深色 */
   theme: "system" | "light" | "dark";
+  /** 对比度：默认 / 高对比度 */
+  contrast: "default" | "strong";
   /** 对话区宽度：窄 / 标准 / 宽 */
   chatWidth: "narrow" | "normal" | "wide";
-  /** 对话字号：小 / 标准 / 大 */
-  fontSize: "small" | "normal" | "large";
+  /** 对话字号：小 / 标准 / 大 / 自定义 */
+  fontSize: "small" | "normal" | "large" | "custom";
+  /** 自定义对话字号（px，11–22，默认 14） */
+  customFontSize: number;
   /** 左栏字号：小 / 标准 / 大 / 特大（只影响左栏文字，logo 的 “A.ai” 不变） */
   sideFontSize: "small" | "normal" | "large" | "xlarge";
   /** 代码字体（代码块、思维链里的代码、行内代码）。前 6 款打包在仓库里；cascadia / consolas 用电脑自带的，没装就退回 JetBrains Mono */
   codeFont: CodeFont;
+  /** 浅/深色主题的自定义配色（空字符串代表沿用内置默认色值） */
+  themeColors: ThemeColorConfig;
   /** 发送方式：Enter 发送，或 ⌘/Ctrl+Enter 发送（Enter 换行） */
   sendKey: "enter" | "mod-enter";
   /** 生成新产出时自动在右侧大视图打开 */
@@ -235,10 +298,16 @@ export type CodeFont = (typeof CODE_FONTS)[number];
 export const DEFAULT_SETTINGS: Settings = {
   name: "用户",
   theme: "system",
+  contrast: "default",
   chatWidth: "normal",
   fontSize: "normal",
+  customFontSize: 14,
   sideFontSize: "normal",
   codeFont: "jetbrains",
+  themeColors: {
+    dark: { preset: "default-dark", background: "", foreground: "", accent: "" },
+    light: { preset: "default-light", background: "", foreground: "", accent: "" },
+  },
   sendKey: "enter",
   autoOpen: true,
   systemPrompt: "",
@@ -262,10 +331,21 @@ export function normalizeSettings(input: unknown): Settings {
   return {
     name: typeof s.name === "string" && s.name.trim() ? s.name.trim().slice(0, 32) : d.name,
     theme: s.theme === "light" || s.theme === "dark" || s.theme === "system" ? s.theme : d.theme,
+    contrast: s.contrast === "strong" ? "strong" : "default",
     chatWidth: s.chatWidth === "narrow" || s.chatWidth === "wide" ? s.chatWidth : "normal",
-    fontSize: s.fontSize === "small" || s.fontSize === "large" ? s.fontSize : "normal",
+    fontSize: s.fontSize === "small" || s.fontSize === "large" || s.fontSize === "custom" ? s.fontSize : "normal",
+    customFontSize: Number.isFinite(Number(s.customFontSize)) && Number(s.customFontSize) > 0
+      ? Math.min(22, Math.max(11, Math.round(Number(s.customFontSize) * 2) / 2))
+      : d.customFontSize,
     sideFontSize: s.sideFontSize === "small" || s.sideFontSize === "large" || s.sideFontSize === "xlarge" ? s.sideFontSize : "normal",
     codeFont: CODE_FONTS.includes(s.codeFont as CodeFont) ? (s.codeFont as CodeFont) : d.codeFont,
+    themeColors: (() => {
+      const tc = s.themeColors && typeof s.themeColors === "object" ? s.themeColors as Record<string, unknown> : {};
+      return {
+        dark: normalizeThemePalette(tc.dark, "default-dark"),
+        light: normalizeThemePalette(tc.light, "default-light"),
+      };
+    })(),
     sendKey: s.sendKey === "mod-enter" ? "mod-enter" : "enter",
     autoOpen: typeof s.autoOpen === "boolean" ? s.autoOpen : d.autoOpen,
     systemPrompt: typeof s.systemPrompt === "string" ? s.systemPrompt.slice(0, 8000) : d.systemPrompt,

@@ -43,6 +43,34 @@
 :root[data-fs="small"] { --chat-fs: 13px; }
 :root[data-fs="large"] { --chat-fs: 15.5px; }
 
+/* 高对比度模式：增强描边、弱化文本可读性与投影层次，适配浅/深双主题 */
+:root[data-contrast="strong"] {
+  --edge: rgba(0, 0, 0, 0.22);
+  --edge-hi: rgba(255, 255, 255, 1);
+  --fg-2: #27272a;
+  --fg-3: #52525b;
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.12), 0 8px 20px -8px rgba(0, 0, 0, 0.18);
+  --shadow-popover: 0 3px 10px rgb(0 0 0 / 18%), 0 20px 48px -12px rgb(0 0 0 / 38%);
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-contrast="strong"]:not([data-theme="light"]) {
+    --edge: rgba(255, 255, 255, 0.2);
+    --edge-hi: rgba(255, 255, 255, 0.12);
+    --fg-2: #d4d4d8;
+    --fg-3: #a1a1aa;
+    --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.65), 0 10px 26px -10px rgba(0, 0, 0, 0.85);
+    --shadow-popover: 0 4px 12px rgb(0 0 0 / 70%), 0 22px 52px -12px rgb(0 0 0 / 92%);
+  }
+}
+:root[data-theme="dark"][data-contrast="strong"] {
+  --edge: rgba(255, 255, 255, 0.2);
+  --edge-hi: rgba(255, 255, 255, 0.12);
+  --fg-2: #d4d4d8;
+  --fg-3: #a1a1aa;
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.65), 0 10px 26px -10px rgba(0, 0, 0, 0.85);
+  --shadow-popover: 0 4px 12px rgb(0 0 0 / 70%), 0 22px 52px -12px rgb(0 0 0 / 92%);
+}
+
 /* 代码字体：Cascadia / Consolas 使用系统自带字体，缺失时回退到 JetBrains Mono */
 [data-code-font="fira"] { --code-font: var(--font-code-fira); }
 [data-code-font="plex"] { --code-font: var(--font-code-plex); }
@@ -317,6 +345,22 @@
 :root[data-theme="dark"] .k-code { --k-fg: #6fdb97; }
 :root[data-theme="dark"] .k-chart { --k-fg: #f792ab; }
 :root[data-theme="dark"] :is(.k-web, .k-doc, .k-code, .k-chart) { --k-bg: color-mix(in srgb, var(--k-fg) 16%, transparent); }
+
+/* 紧凑文件扩展名彩色微徽标（KindIcon.tsx FileExtBadge） */
+.file-ext-badge {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  min-width: 18px; height: 16px;
+  font: 700 10px/1 var(--mono); letter-spacing: -0.03em;
+  color: var(--fg-3);
+}
+.file-ext-badge.tone-ts { color: light-dark(#2563eb, #60a5fa); }
+.file-ext-badge.tone-js { color: light-dark(#b45309, #facc15); }
+.file-ext-badge.tone-md { color: light-dark(#0284c7, #38bdf8); }
+.file-ext-badge.tone-css { color: light-dark(#2563eb, #60a5fa); }
+.file-ext-badge.tone-json { color: light-dark(#c2410c, #fbbf24); }
+.file-ext-badge.tone-html { color: light-dark(#ea580c, #fb923c); }
+.file-ext-badge.tone-sh { color: light-dark(#059669, #34d399); }
+.file-ext-badge.tone-muted { color: var(--fg-3); }
 .viewer-icon.kind-ico { color: var(--k-fg); background: var(--k-bg); border-color: transparent; }
 
 /* ============ 动态粒子球 Logo（CoreLogo.tsx） ============ */

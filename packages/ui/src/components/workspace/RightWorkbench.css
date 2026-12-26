@@ -1,0 +1,73 @@
+.wb-browser {
+  display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0;
+  background: var(--surface-2);
+}
+
+/* 图二：唯一 48px 浏览器式顶栏（Tabs + '+' | 最大化 + 收起右侧） */
+.wb-browser-bar {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  height: 48px; padding: 0 8px 0 8px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--surface-2);
+}
+.wb-browser-tabs {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 2px;
+  overflow-x: auto; scrollbar-width: none;
+}
+.wb-browser-tabs::-webkit-scrollbar { display: none; }
+
+.wb-btab {
+  position: relative; flex: 0 1 180px; min-width: 72px;
+  display: flex; align-items: center; height: 30px;
+  padding: 0 4px 0 9px; border-radius: 8px;
+  color: var(--fg-3); font-size: 12.5px;
+  transition: background 0.12s, color 0.12s;
+}
+.wb-btab.with-sep::before {
+  content: ""; position: absolute; left: -1px; top: 8px; bottom: 8px;
+  width: 1px; background: var(--edge);
+}
+.wb-btab:hover { color: var(--fg); background: var(--hover); }
+.wb-btab.on {
+  color: var(--fg); font-weight: 520;
+  background: var(--soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--edge) 90%, transparent);
+}
+.wb-btab-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+  height: 100%; padding-right: 4px; text-align: left;
+}
+.wb-btab-ico { flex: none; display: grid; place-items: center; color: currentColor; opacity: 0.85; }
+.wb-btab-ico svg { width: 13px; height: 13px; display: block; }
+.wb-btab-x {
+  flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px;
+  color: var(--fg-2);
+  transition: background 0.1s, color 0.1s;
+}
+.wb-btab-x:hover { background: var(--active); color: var(--fg); }
+
+.wb-bplus {
+  flex: none; width: 28px; height: 28px; margin-left: 2px; border-radius: 7px;
+  color: var(--fg-2);
+}
+.wb-bplus:hover { background: var(--hover); color: var(--fg); }
+
+.wb-browser-actions {
+  flex: none; display: flex; align-items: center; gap: 4px;
+}
+.wb-bact { width: 28px; height: 28px; border-radius: 7px; color: var(--fg-2); }
+.wb-bact:hover { background: var(--hover); color: var(--fg); }
+.wb-bclose {
+  border-radius: 999px; background: var(--soft);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.wb-bclose:hover { background: var(--active); color: var(--fg); }
+
+.wb-browser-body {
+  flex: 1; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  container-type: inline-size;
+}
+.wb-browser-body > .viewer {
+  flex: 1; min-height: 0; animation: none;
+}

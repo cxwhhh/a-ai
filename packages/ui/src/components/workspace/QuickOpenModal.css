@@ -1,0 +1,41 @@
+.qo-mask {
+  position: fixed; inset: 0; z-index: 70;
+  display: flex; align-items: flex-start; justify-content: center;
+  padding: 12vh 16px 24px;
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+  animation: fade 0.12s ease-out;
+}
+.qo-dialog {
+  width: min(560px, 100%); max-height: 60dvh;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-radius: 14px; border: 1px solid var(--edge);
+  background: var(--surface-2);
+  box-shadow: var(--shadow-popover);
+  animation: drop-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.qo-input-row {
+  flex: none; display: flex; align-items: center; gap: 9px;
+  height: 46px; padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--edge); color: var(--fg-2);
+}
+.qo-input-row input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+  font-size: 13.5px; color: var(--fg);
+}
+.qo-error {
+  padding: 6px 14px; font-size: 12px; color: var(--danger);
+  border-bottom: 1px solid var(--edge);
+}
+.qo-list {
+  flex: 1; min-height: 0; overflow-y: auto; margin: 0; padding: 6px; list-style: none;
+}
+.qo-empty { padding: 24px 12px; text-align: center; font-size: 12.5px; color: var(--fg-3); }
+.qo-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  min-height: 36px; padding: 6px 10px; border-radius: 8px;
+  text-align: left; color: var(--fg); font-size: 13px;
+}
+.qo-item.on, .qo-item:hover { background: var(--hover); }
+.qo-ico { flex: none; display: grid; place-items: center; color: var(--fg-2); }
+.qo-label { flex: 1; min-width: 0; }
+.qo-sub { flex: none; font-size: 11px; color: var(--fg-3); }

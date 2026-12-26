@@ -257,3 +257,9 @@
 | subagent-contract/src/role-budget.ts · budgetLimits / TokenBudget.reserve | 同步计算角色预留及显式限额，缺省免累计扣减。旧行仍沿已有 limits。 |
 | agent-loop/src/guard.ts · CallGuard.disabled(name: string): boolean | 同步读取连续失败计数，run.ts 构造下一步工具表时撤下已熔断的委派工具。 |
 | agent-loop/src/steer.ts · Progress.shouldClose | endStep 后同步判断连续无进展是否达到 12 轮，新增成功结果清零。 |
+
+### 2026-12-26 · UI 合并（7acf541 + dbb6121）
+
+- `apps/server/src/routes/api/sessions/[id]/agent/subagents/route.ts` 的 GET 异步处理线程查询，校验会话后按页批量装配工作流、锁和审批。分页游标与事件查询仍独立，失败沿用 requestFailure。
+- `packages/ui/src/lib/subagent-store.ts` 的 useSubagentSession 返回 syncTask(record: TaskRecord)，同步安排当前会话两组分页状态更新。省略工作流或写锁的动作回执沿用列表旧值。刷新由 useEffect 的 AbortController 与定时器管理，切换会话清理。
+- `packages/ui/src/components/subagent/SubagentConversation.tsx` 的 acknowledgeWrites() 返回 Promise<void>，用户操作后调用 api.acknowledgeSubagentWrites 并通知 onSyncTask，保留核验详情。错误进组件提示，finally 解除发送忙状态。SubagentConsole 与详情共用 SubagentTasks 的 formatSubagentStatus。

@@ -35,7 +35,9 @@ export type ChatRun = {
   error: string | null;
 };
 
-export type Panels = { view: View | null; list: boolean; fromOutputs?: boolean };
+import type { PersistedWorkbench } from "./workbench-fsm";
+
+export type Panels = { view: View | null; list: boolean; fromOutputs?: boolean; workbench?: PersistedWorkbench };
 
 export const store = {
   get(k: string) {
@@ -67,7 +69,7 @@ export function loadPanels(): Record<string, Panels> {
 export function savePanels(id: string, p: Panels) {
   const all = loadPanels();
   delete all[id]; // 删掉再加：让最近用过的排在最后，超出 200 个时从最旧的开始丢
-  if (p.view || p.list) all[id] = p;
+  if (p.view || p.list || p.workbench?.open || p.workbench?.tabs.length) all[id] = p;
   const keys = Object.keys(all);
   for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete all[k];
   store.set(PANELS_KEY, JSON.stringify(all));

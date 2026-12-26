@@ -184,3 +184,41 @@ flowchart LR
   class D result
   class X stop
 ```
+
+<a id="workspace-threads"></a>
+
+### 2026-12-26 · 已接入的工作台线程视图（7acf541 + dbb6121）
+
+```mermaid
+flowchart LR
+  subgraph A["Stage I · 工作台"]
+    List[SubagentConsole] --> Store[useSubagentSession]
+    Detail[SubagentConversation]
+  end
+  subgraph B["Stage II · 会话授权"]
+    Get[GET 线程与详情]
+    Patch[PATCH 人工核对]
+  end
+  subgraph C["Stage III · 数据来源"]
+    Runtime[审批服务]
+    DB[(工作流与写锁)]
+  end
+  Store --> Get
+  Detail --> Get
+  Detail --> Patch
+  Patch --> DB
+  DB -.-> Get
+  Runtime -.-> Get
+  Get -.-> Store
+  Get -.-> Detail
+  Detail -.->|syncTask| Store
+  classDef ui fill:#EEF2FF,stroke:#4F46E5,color:#312E81
+  classDef gate fill:#FFFBEB,stroke:#D97706,color:#78350F
+  classDef data fill:#F5F3FF,stroke:#7C3AED,color:#4C1D95
+  class List,Detail,Store ui
+  class Get,Patch gate
+  class Runtime,DB data
+  style A stroke-dasharray:5 3
+  style B stroke-dasharray:5 3
+  style C stroke-dasharray:5 3
+```

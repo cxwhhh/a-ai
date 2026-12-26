@@ -1,0 +1,97 @@
+.outputs-panel {
+  display: flex; flex-direction: column; flex: 1; min-height: 0;
+}
+.outputs-panel-body {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 8px 10px 16px;
+}
+.outputs-files-body { padding: 8px 10px 16px; }
+
+.outputs-inline-bar {
+  display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding: 0 2px;
+}
+.outputs-tool-btn { width: 26px; height: 26px; color: var(--fg-2); background: transparent; border: 0; flex: none; }
+.outputs-tool-btn:hover, .outputs-tool-btn.on { background: var(--hover); color: var(--fg); }
+
+.outputs-filter {
+  flex: 1; display: flex; align-items: center; gap: 7px;
+  height: 28px; padding: 0 2px;
+  border-bottom: 1px solid var(--edge); background: transparent;
+  color: var(--fg-3);
+}
+.outputs-filter:focus-within { border-color: var(--fg-2); }
+.outputs-filter input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+  font-size: 12.5px; color: var(--fg);
+}
+.outputs-filter .icon-btn { width: 22px; height: 22px; }
+
+.outputs-empty {
+  padding: 40px 14px; text-align: center; font-size: 12.5px; color: var(--fg-3); line-height: 1.6;
+}
+.outputs-empty p { margin: 0 0 8px; }
+.outputs-empty-link {
+  font-size: 12px; color: var(--fg-2); text-decoration: underline; text-underline-offset: 3px;
+}
+.outputs-empty-link:hover { color: var(--fg); }
+
+/* 极简无外框扁平产出物行 */
+.outputs-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 1px; }
+.outputs-row {
+  position: relative; display: flex; align-items: center; min-height: 36px;
+  border-radius: 7px; background: transparent;
+  transition: background 0.1s;
+}
+.outputs-row:hover, .outputs-row.active { background: var(--hover); }
+.outputs-row-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; text-align: left;
+}
+.outputs-row-main .kind-ico { flex: none; width: 15px; height: 15px; }
+.outputs-row-main .kind-ico svg { width: 15px; height: 15px; }
+.outputs-row-name { flex: 0 1 auto; min-width: 0; font-size: 13px; color: var(--fg); }
+.outputs-row-dir { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--fg-3); }
+.outputs-row-tail { flex: none; margin-left: auto; display: inline-flex; align-items: center; }
+.outputs-row-ext { font: 10.5px var(--mono); color: var(--fg-3); letter-spacing: 0.02em; }
+.outputs-row-diff {
+  display: inline-flex; gap: 4px;
+  font: 11px var(--mono); font-variant-numeric: tabular-nums;
+}
+.outputs-row-actions {
+  display: flex; align-items: center; gap: 1px; padding-right: 4px;
+  opacity: 0; position: absolute; right: 2px;
+  transition: opacity 0.1s;
+}
+.outputs-row:hover .outputs-row-actions, .outputs-row:focus-within .outputs-row-actions { opacity: 1; }
+.outputs-row:hover .outputs-row-tail, .outputs-row:focus-within .outputs-row-tail { opacity: 0; }
+.outputs-row-actions .icon-btn { width: 24px; height: 24px; border-radius: 5px; background: transparent; }
+
+/* 可选轻量缩略图网格 */
+.outputs-visual-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+  padding: 4px 2px 10px;
+}
+.outputs-vcard {
+  position: relative; min-width: 0; border-radius: 8px;
+  background: transparent; transition: background 0.12s;
+}
+.outputs-vcard:hover, .outputs-vcard.active { background: var(--hover); }
+.outputs-vcard-main {
+  display: flex; flex-direction: column; gap: 5px; width: 100%; min-width: 0;
+  padding: 5px; text-align: left;
+}
+.outputs-vcard-pv {
+  position: relative; display: block; aspect-ratio: 16 / 10;
+  border-radius: 6px; overflow: hidden; background: var(--soft);
+  border: 1px solid var(--edge);
+}
+.outputs-vcard-pv img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.outputs-vcard-ico { display: grid; place-items: center; width: 100%; height: 100%; }
+.outputs-vcard-name { font-size: 12px; color: var(--fg); padding: 0 2px; }
+.outputs-vcard-actions {
+  position: absolute; top: 9px; right: 9px; display: flex; gap: 1px;
+  padding: 1px; border-radius: 6px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  opacity: 0; transition: opacity 0.12s;
+}
+.outputs-vcard:hover .outputs-vcard-actions, .outputs-vcard:focus-within .outputs-vcard-actions { opacity: 1; }
+.outputs-vcard-actions .icon-btn { width: 22px; height: 22px; border-radius: 5px; }

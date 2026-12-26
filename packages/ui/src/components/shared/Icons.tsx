@@ -93,6 +93,54 @@ export const IEyeOff = (p: SVGProps<SVGSVGElement>) => (
 export const IMore = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><circle cx="3.5" cy="8" r="0.6" /><circle cx="8" cy="8" r="0.6" /><circle cx="12.5" cy="8" r="0.6" /></svg>
 );
+export const IMoreV = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><circle cx="8" cy="3.5" r="0.7" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r="0.7" fill="currentColor" stroke="none" /><circle cx="8" cy="12.5" r="0.7" fill="currentColor" stroke="none" /></svg>
+);
+/** 极简文档轮廓图标：圆角矩形内三条横线（第三条略短），对齐用户参考图中的右侧产出物入口。 */
+export const IDocOutline = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" />
+    <path d="M5.2 6h5.6M5.2 8.2h5.6M5.2 10.4h3.2" />
+  </svg>
+);
+/** 四角展开/还原图标：用于图二浏览器式右侧顶栏的最大化切换按钮。 */
+export const IMaximize = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9.2 6.8M2.5 13.5l4.3-4.3" />
+  </svg>
+);
+export const IRestore = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M10 2.5v3.5h3.5M6 13.5V10H2.5M10 6l3.5-3.5M6 10l-3.5 3.5" />
+  </svg>
+);
+/** 文档变更（Review）图标：圆角文档轮廓内带 + / - 标记。 */
+export const IDiffDoc = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <rect x="2.5" y="2" width="11" height="12" rx="2" />
+    <path d="M8 5v3M6.5 6.5h3M6.5 10.5h3" />
+  </svg>
+);
+/** 插件拼图轮廓图标（Overview → Plugins）。 */
+export const IPuzzle = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M6.5 3.5a1.5 1.5 0 1 1 3 0v.5h2a1 1 0 0 1 1 1v2h.5a1.5 1.5 0 1 1 0 3h-.5v2a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-2H3a1.5 1.5 0 1 1 0-3h.5v-2a1 1 0 0 1 1-1h2v-.5Z" />
+  </svg>
+);
+/** 圆圈勾（已完成）状态图标。 */
+export const ICircleCheck = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <circle cx="8" cy="8" r="6" />
+    <path d="M5.4 8.1l1.8 1.8 3.6-3.7" />
+  </svg>
+);
+/** 圆圈叉（已失败/已终止/已退出）状态图标。 */
+export const ICircleX = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <circle cx="8" cy="8" r="6" />
+    <path d="M5.8 5.8l4.4 4.4M10.2 5.8l-4.4 4.4" />
+  </svg>
+);
 export const IChevron = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><path d="M6 4l4 4-4 4" /></svg>
 );

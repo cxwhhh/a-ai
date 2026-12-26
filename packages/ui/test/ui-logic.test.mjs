@@ -308,3 +308,307 @@ test("visibleModelOptions 与 normalizeSettings 正确过滤并校验 hiddenMode
   const filtered = visibleModelOptions({ connections, hiddenModelVendors: ["deepseek", "anthropic"] });
   assert.deepEqual(filtered.map((m) => m.value), ["mock", "c1/gpt-5.6-mini"]);
 });
+
+const {
+  initialWorkbenchState,
+  workbenchReducer,
+  resolveCanvasModes,
+  tabFromView,
+  tabIdForSubagent,
+} = loadTs("../src/components/workspace/workbench-fsm.ts");
+
+const { collectOutputs } = loadTs("../../../packages/protocol/src/lib/outputs.ts");
+
+test("workbenchReducer 正确处理三段切换、多页签驻留、导航栈与联动分屏回退", () => {
+  let state = initialWorkbenchState();
+
+  // 打开「产出」首页，再点一次同模块首页收起工作台
+  state = workbenchReducer(state, { type: "TOGGLE_SECTION", section: "outputs" });
+  assert.equal(state.open, true);
+  assert.equal(state.activeSection, "outputs");
+  assert.equal(state.activeTabId, null);
+
+  state = workbenchReducer(state, { type: "TOGGLE_SECTION", section: "outputs" });
+  assert.equal(state.open, false);
+
+  // 打开文件页签与子 Agent 页签并验证导航栈 + 去重
+  state = workbenchReducer(state, { type: "OPEN_SECTION", section: "agents" });
+  const fileTab = tabFromView({ type: "file", path: "src/app.ts" }, "app.ts", "u1");
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: fileTab });
+  assert.equal(state.activeTabId, fileTab.id);
+  assert.equal(state.activeSection, "outputs");
+
+  state = workbenchReducer(state, { type: "UPDATE_TAB_CACHE", tabId: fileTab.id, patch: { canvasMode: "diff", treeOpen: true } });
+  const subTab = { id: tabIdForSubagent("t1"), kind: "subagent", task: { id: "t1", name: "调研线程" }, title: "调研线程" };
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: subTab });
+  assert.equal(state.tabs.length, 2);
+  assert.equal(state.activeSection, "agents");
+  assert.equal(state.tabCache[fileTab.id].canvasMode, "diff");
+
+  // 设置联动分屏后，GO_BACK 优先关闭联动文件，再次 GO_BACK 返回上一页签
+  state = workbenchReducer(state, { type: "SET_LINKED_VIEW", tabId: subTab.id, view: { type: "file", path: "README.md" } });
+  state = workbenchReducer(state, { type: "GO_BACK" });
+  assert.equal(state.tabs.find((t) => t.id === subTab.id).linkedView, null);
+  assert.equal(state.activeTabId, subTab.id);
+
+  state = workbenchReducer(state, { type: "GO_BACK" });
+  assert.equal(state.activeTabId, fileTab.id);
+
+  // 关闭当前页签后自动切到相邻页签并清理缓存
+  state = workbenchReducer(state, { type: "CLOSE_TAB", tabId: fileTab.id });
+  assert.equal(state.activeTabId, subTab.id);
+  assert.equal(state.tabCache[fileTab.id], undefined);
+});
+
+test("workbenchReducer 支持从旧版 Panels { view, list } 格式无损恢复", () => {
+  const restored = workbenchReducer(initialWorkbenchState(), {
+    type: "RESTORE_SESSION",
+    legacy: { view: { type: "file", path: "docs/a.md" }, list: false },
+  });
+  assert.equal(restored.open, true);
+  assert.equal(restored.tabs.length, 1);
+  assert.equal(restored.activeTabId, "file:docs/a.md");
+  assert.equal(restored.tabs[0].title, "a.md");
+
+  const listOnly = workbenchReducer(initialWorkbenchState(), {
+    type: "RESTORE_SESSION",
+    legacy: { view: null, list: true },
+  });
+  assert.equal(listOnly.open, true);
+  assert.equal(listOnly.activeSection, "outputs");
+  assert.equal(listOnly.activeTabId, "outputs");
+  assert.equal(listOnly.tabs[0].kind, "outputs");
+});
+
+test("resolveCanvasModes 解耦预览、完整源码与改动三态并安全回退", () => {
+  const htmlWithDiff = resolveCanvasModes({ canPreview: true, hasSource: true, hasDiff: true, requested: "source" });
+  assert.deepEqual(htmlWithDiff.modes, ["preview", "source", "diff"]);
+  assert.equal(htmlWithDiff.active, "source");
+
+  const htmlNoDiff = resolveCanvasModes({ canPreview: true, hasSource: true, hasDiff: false, requested: "diff" });
+  assert.deepEqual(htmlNoDiff.modes, ["preview", "source"]);
+  assert.equal(htmlNoDiff.active, "preview");
+
+  const tsWithDiff = resolveCanvasModes({ canPreview: false, hasSource: true, hasDiff: true, preferred: "diff" });
+  assert.deepEqual(tsWithDiff.modes, ["source", "diff"]);
+  assert.equal(tsWithDiff.active, "diff");
+});
+
+test("collectOutputs 正确为文件与产出物归属真实用户轮次 turnId", () => {
+  const messages = [
+    { id: "u1", role: "user", content: "生成页面", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "c1", name: "write_file", arguments: '{"path":"index.html"}' }] },
+    { id: "t1", role: "tool", toolCallId: "c1", content: '{"path":"index.html"}', createdAt: 3 },
+    { id: "fb1", role: "user", feedback: true, content: "自动校验", createdAt: 4 },
+    { id: "a2", role: "assistant", content: "", createdAt: 5, toolCalls: [{ id: "c2", name: "create_artifact", arguments: '{}' }] },
+    { id: "t2", role: "tool", toolCallId: "c2", artifactId: "art1", content: "{}", createdAt: 6 },
+    { id: "u2", role: "user", content: "写脚本", createdAt: 10 },
+    { id: "a3", role: "assistant", content: "", createdAt: 11, toolCalls: [{ id: "c3", name: "write_file", arguments: '{"path":"run.py"}' }] },
+    { id: "t3", role: "tool", toolCallId: "c3", content: '{"path":"run.py"}', createdAt: 12 },
+  ];
+  const artifacts = [{ id: "art1", kind: "markdown", title: "说明文档", content: "# hi", createdAt: 6 }];
+  const { outputs } = collectOutputs(messages, artifacts);
+  const byName = new Map(outputs.map((item) => [item.name, item]));
+  assert.equal(byName.get("index.html").turnId, "u1");
+  assert.equal(byName.get("说明文档").turnId, "u1");
+  assert.equal(byName.get("run.py").turnId, "u2");
+});
+
+const {
+  createNewTab,
+  singletonTab,
+} = loadTs("../src/components/workspace/workbench-fsm.ts");
+const { buildSessionContext } = loadTs("../src/components/workspace/session-context.ts");
+
+test("workbenchReducer 浏览器模式支持 New Tab 原地替换、关闭末页自动收起与最大化", () => {
+  let state = initialWorkbenchState();
+
+  // 关闭态打开浏览器面板：无页签时自动创建空白 New Tab
+  state = workbenchReducer(state, { type: "OPEN_BROWSER_PANE" });
+  assert.equal(state.open, true);
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.tabs[0].kind, "newtab");
+  const newTabId = state.tabs[0].id;
+
+  // 在 New Tab 中点击 Changes 模块：原地替换该 New Tab
+  const changesTab = singletonTab("changes");
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: changesTab });
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.tabs[0].kind, "changes");
+  assert.equal(state.activeTabId, changesTab.id);
+
+  // 再开一个 New Tab 并选择已存在的 Changes：移除多余空白页并聚焦已有页签
+  const extraNew = createNewTab("newtab:extra");
+  state = workbenchReducer(state, { type: "OPEN_NEW_TAB", tabId: extraNew.id });
+  assert.equal(state.tabs.length, 2);
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: changesTab });
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.activeTabId, changesTab.id);
+  assert.equal(state.tabs.some((t) => t.id === newTabId || t.id === extraNew.id), false);
+
+  // 切换最大化并关闭最后一个页签后自动收起并还原 maximized
+  state = workbenchReducer(state, { type: "TOGGLE_MAXIMIZE" });
+  assert.equal(state.maximized, true);
+  state = workbenchReducer(state, { type: "CLOSE_TAB", tabId: changesTab.id });
+  assert.equal(state.open, false);
+  assert.equal(state.maximized, false);
+  assert.equal(state.tabs.length, 0);
+});
+
+test("buildSessionContext 按会话真实内容聚合 Changes / Sources / Terminals", () => {
+  const messages = [
+    { id: "u1", role: "user", content: "看下这些文件\n\n<附件>\nuploads/spec.pdf\n</附件>", createdAt: 1 },
+    {
+      id: "a1", role: "assistant", content: "", createdAt: 2,
+      toolCalls: [
+        { id: "c1", name: "write_file", arguments: '{"path":"app.ts","content":"a\\nb"}' },
+        { id: "c2", name: "run_command", arguments: '{"command":"ls -la"}' },
+      ],
+    },
+    { id: "t1", role: "tool", toolCallId: "c1", content: '{"path":"app.ts"}', createdAt: 3 },
+    { id: "t2", role: "tool", toolCallId: "c2", content: '{"exitCode":0,"stdout":"app.ts\\n"}', durationMs: 120, createdAt: 4 },
+  ];
+  const ctx = buildSessionContext({
+    messages,
+    artifacts: [],
+    outputs: [{ key: "f:app.ts", name: "app.ts", ext: "ts", icon: "code", view: { type: "file", path: "app.ts" }, ts: 3 }],
+    used: [{ key: "r:README.md", label: "读取", detail: "README.md", icon: "file", view: { type: "file", path: "README.md" } }],
+    subagentsCount: 0,
+  });
+  assert.equal(ctx.changes.files.length, 1);
+  assert.equal(ctx.changes.files[0].path, "app.ts");
+  assert.equal(ctx.sources.attachments.length, 1);
+  assert.equal(ctx.sources.attachments[0], "uploads/spec.pdf");
+  assert.equal(ctx.sources.total, 2);
+  assert.equal(ctx.terminals.length, 1);
+  assert.equal(ctx.terminals[0].command, "ls -la");
+  assert.equal(ctx.terminals[0].exitCode, 0);
+  assert.equal(ctx.subagentsCount, 0);
+  assert.equal(ctx.hasAnyContent, true);
+});
+
+test("buildSessionContext 对 create_artifact 新建文件回退统计增删行数", () => {
+  const messages = [
+    { id: "u1", role: "user", content: "做一个网页", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "c1", name: "create_artifact", arguments: '{}' }] },
+    { id: "t1", role: "tool", toolCallId: "c1", artifactId: "art1", content: '{"artifactId":"art1"}', createdAt: 3 },
+  ];
+  const artifacts = [{
+    id: "art1",
+    kind: "html",
+    title: "示例页面",
+    content: "<!doctype html>\n<html>\n<body>hi</body>\n</html>",
+    file: "output/page.html",
+    fileCreated: true,
+    sourceToolCallId: "c1",
+    createdAt: 3,
+  }];
+  const ctx = buildSessionContext({
+    messages,
+    artifacts,
+    outputs: [{ key: "a:art1", name: "示例页面", ext: "html", icon: "web", view: { type: "artifact", id: "art1" }, ts: 3 }],
+    used: [],
+    subagentsCount: 0,
+  });
+  assert.equal(ctx.changes.files.length, 1);
+  assert.equal(ctx.changes.files[0].path, "output/page.html");
+  assert.equal(ctx.changes.files[0].add, 4);
+  assert.equal(ctx.changes.files[0].del, 0);
+  assert.equal(ctx.changes.totalAdd, 4);
+  assert.equal(ctx.changes.totalDel, 0);
+});
+
+const { buildDiffSegments, resolveFoldWindow } = loadTs("../src/lib/diff.ts");
+
+test("workbenchReducer 从 Changes 页打开文件时保留 Changes 并新开带 source 的独立文件页签", () => {
+  let state = initialWorkbenchState();
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: singletonTab("changes") });
+  const fileTab = tabFromView({ type: "file", path: "packages/ui/src/app.ts", source: true }, "app.ts", "u1");
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: fileTab });
+  assert.equal(state.tabs.length, 2);
+  assert.equal(state.tabs[0].kind, "changes");
+  assert.equal(state.tabs[1].kind, "file");
+  assert.equal(state.tabs[1].source, true);
+  assert.equal(state.activeTabId, fileTab.id);
+});
+
+test("buildDiffSegments 与 resolveFoldWindow 正确切分并双向展开折叠区间", () => {
+  const lines = Array.from({ length: 30 }, (_, i) => ({ kind: i === 15 ? "add" : "same" }));
+  const segments = buildDiffSegments(lines, 2);
+  assert.equal(segments.length, 3);
+  assert.equal(segments[0].type, "fold");
+  assert.deepEqual({ start: segments[0].start, end: segments[0].end }, { start: 0, end: 13 });
+  assert.equal(segments[1].type, "lines");
+  assert.deepEqual({ start: segments[1].start, end: segments[1].end }, { start: 13, end: 18 });
+  assert.equal(segments[2].type, "fold");
+  assert.deepEqual({ start: segments[2].start, end: segments[2].end }, { start: 18, end: 30 });
+
+  assert.deepEqual(resolveFoldWindow(0, 13), { top: 0, bottom: 0, remaining: 13 });
+  assert.deepEqual(resolveFoldWindow(0, 13, { top: 10, bottom: 0 }), { top: 10, bottom: 0, remaining: 3 });
+  assert.deepEqual(resolveFoldWindow(0, 13, { top: 10, bottom: 10 }), { top: 10, bottom: 3, remaining: 0 });
+  assert.deepEqual(resolveFoldWindow(0, 13, { top: 2, bottom: 1, all: true }), { top: 13, bottom: 0, remaining: 0 });
+});
+
+const { computeThemeVariables, contrastTextFor, normalizeHexColor } = loadTs("../src/lib/theme-palette.ts");
+
+test("normalizeSettings 校验自定义字号、对比度与独立浅/深主题配色", () => {
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.fontSize, "normal");
+  assert.equal(defaults.customFontSize, 14);
+  assert.equal(defaults.contrast, "default");
+  assert.equal(defaults.themeColors.dark.preset, "default-dark");
+  assert.equal(defaults.themeColors.light.preset, "default-light");
+
+  const custom = normalizeSettings({
+    fontSize: "custom",
+    customFontSize: 99,
+    contrast: "strong",
+    themeColors: {
+      dark: { preset: "custom", background: "#24282e", foreground: "d6d9de", accent: "#8b4" },
+      light: { preset: "warm-paper", background: "invalid", foreground: "#1c1917", accent: "#d97757" },
+    },
+  });
+  assert.equal(custom.fontSize, "custom");
+  assert.equal(custom.customFontSize, 22);
+  assert.equal(custom.contrast, "strong");
+  assert.deepEqual(custom.themeColors.dark, {
+    preset: "custom",
+    background: "#24282E",
+    foreground: "#D6D9DE",
+    accent: "#88BB44",
+  });
+  assert.deepEqual(custom.themeColors.light, {
+    preset: "warm-paper",
+    background: "",
+    foreground: "#1C1917",
+    accent: "#D97757",
+  });
+});
+
+test("主题设置保存后保留子 Agent 角色路由、并发额度和父轮步数", () => {
+  const settings = normalizeSettings({
+    ...normalizeSettings({ maxSteps: 512, subagentModels: { review: "local/check" },
+      connections: [{ ...PRESETS.openai, preset: "openai", id: "local", maxConcurrency: 3 }] }),
+    theme: "dark", themeColors: { dark: { preset: "midnight", accent: "#58a6ff" } },
+  });
+  assert.equal(settings.themeColors.dark.accent, "#58A6FF");
+  assert.equal(settings.maxSteps, 512);
+  assert.equal(settings.connections[0].maxConcurrency, 3);
+  assert.equal(settings.subagentModels.review, "local/check");
+});
+
+test("computeThemeVariables 与 contrastTextFor 派生独立色板并保障对比度", () => {
+  assert.equal(normalizeHexColor("#abc"), "#AABBCC");
+  assert.equal(normalizeHexColor("zzz"), null);
+  assert.equal(contrastTextFor("#FFFFFF"), "#0b0b0d");
+  assert.equal(contrastTextFor("#18181B"), "#ffffff");
+
+  const emptyVars = computeThemeVariables({ preset: "default-dark", background: "", foreground: "", accent: "" }, true);
+  assert.deepEqual(emptyVars, {});
+
+  const darkVars = computeThemeVariables({ preset: "slate-dark", background: "#24282E", foreground: "#D6D9DE", accent: "#89B4D4" }, true);
+  assert.equal(darkVars["--surface"], "#24282E");
+  assert.equal(darkVars["--fg"], "#D6D9DE");
+  assert.equal(darkVars["--accent"], "#89B4D4");
+  assert.equal(darkVars["--accent-fg"], "#0b0b0d");
+});

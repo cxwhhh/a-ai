@@ -10,7 +10,7 @@ import { Trace } from "../trace/Trace";
 import { SessionTrace } from "../trace/SessionTrace";
 import { SubagentTasks } from "../subagent/SubagentTasks";
 import { AskCard, findAsk } from "./AskCard";
-import { ApprovalCard, ApprovalDock } from "./ApprovalDock";
+import { ApprovalCard, ApprovalDock, type ExtraApprovalItem } from "./ApprovalDock";
 import { Loader3D } from "./Loader3D";
 import { IconPicker } from "../sidebar/IconPicker";
 import { RingSpinner } from "./RingSpinner";
@@ -50,8 +50,12 @@ function toTurns(messages: StoredMessage[]): Turn[] {
 
 export function ChatPane(props: {
   title?: string;
-  embedded?: { icon: string; ended?: boolean; placeholder?: string; action?: ReactNode; notice?: ReactNode;
+  embedded?: { icon: string; hideHeader?: boolean; ended?: boolean; placeholder?: string; action?: ReactNode; notice?: ReactNode; composerTop?: ReactNode;
     approval?: import("../../lib/live").PendingApproval; close(): void };
+  dockControl?: ReactNode;
+  extraApprovals?: ExtraApprovalItem[];
+  onApprovalResolved?(): void;
+  scrollToTurn?: { id: string; seq: number } | null;
   threadControl?: ReactNode;
   workspaceTabControl?: ReactNode;
   multiAgent?: boolean;
@@ -222,6 +226,21 @@ export function ChatPane(props: {
     t.style.height = Math.min(t.scrollHeight, 220) + "px";
   }, [draft, inputRef, empty]);
 
+  // 右侧产出物反向锚定：滚动主对话到对应用户轮次并短暂高亮提示。
+  useEffect(() => {
+    const req = props.scrollToTurn;
+    const container = scroller.current;
+    if (!req || !container) return;
+    const target = container.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(req.id)}"]`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center" });
+    target.classList.remove("turn-locate-flash");
+    void target.offsetWidth;
+    target.classList.add("turn-locate-flash");
+    const timer = setTimeout(() => target.classList.remove("turn-locate-flash"), 1600);
+    return () => clearTimeout(timer);
+  }, [props.scrollToTurn]);
+
   const greeting = useGreeting();
 
   // 附件：上传中不能发（路径还没拿到）；只有附件没写字也可以发
@@ -302,14 +321,14 @@ export function ChatPane(props: {
   return (
     <Surface className={cx("chat", empty && !props.embedded && "is-empty", empty && !!home && "is-proj", props.loading && "loading", viewingTrace && "trace-open", overlayComposer && "composer-overlay")}>
       {props.loading && <div className="chat-loading" aria-hidden />}
-      {props.embedded ? <header className="viewer-head">
+      {props.embedded ? (props.embedded.hideHeader ? null : <header className="viewer-head">
         <IconPicker value={props.embedded.icon} size={16} />
         <div className="viewer-title ellipsis">{props.title}</div>
         <div className="spacer" />
         {streaming && <span className="head-status"><Loader3D running size={10} />运行中</span>}
         {props.embedded.action}
         <button type="button" className="icon-btn" aria-label="关闭子 Agent 对话" onClick={props.embedded.close}><IX width={16} height={16} /></button>
-      </header> : <header className="chat-head">
+      </header>) : <header className="chat-head">
         {!props.leftOpen && (
           <button className="icon-btn" onClick={props.onToggleLeft} title={`展开左栏 ${modKey}B`}>
             <IPanelLeft />
@@ -348,39 +367,43 @@ export function ChatPane(props: {
           </div>
         )}
         {/* 只开任务面板时，运行状态与按钮一起移到面板上方。 */}
-        <div className={cx("head-actions", props.rightOpen && !props.viewOpen && "over-panel")}>
+        <div className="head-actions">
           {streaming && (
             <span className="head-status">
               <Loader3D running size={10} />
               运行中
             </span>
           )}
-          {props.threadControl}
-          {props.workspaceTabControl}
-          <div className="out-wrap" onMouseEnter={showPeek} onMouseLeave={hidePeek}>
-            <button
-              type="button"
-              className={`icon-btn out-btn ${props.rightOpen ? "on" : ""}`}
-              onClick={() => {
-                setPeek(false);
-                props.onToggleRight();
-              }}
-              aria-label={`任务与文件 ${modKey}\\`}
-              aria-expanded={props.rightOpen}
-            >
-              <IFiles />
-              {props.outputs.length > 0 && <span>{props.outputs.length}</span>}
-            </button>
-            {peek && !props.rightOpen && (
-              <FilesPeek
-                outputs={props.outputs}
-                onOpen={(v) => {
-                  setPeek(false);
-                  props.onOpenView(v);
-                }}
-              />
-            )}
-          </div>
+          {props.dockControl !== undefined ? props.dockControl : (
+            <>
+              {props.threadControl}
+              {props.workspaceTabControl}
+              <div className="out-wrap" onMouseEnter={showPeek} onMouseLeave={hidePeek}>
+                <button
+                  type="button"
+                  className={`icon-btn out-btn ${props.rightOpen ? "on" : ""}`}
+                  onClick={() => {
+                    setPeek(false);
+                    props.onToggleRight();
+                  }}
+                  aria-label={`任务与文件 ${modKey}\\`}
+                  aria-expanded={props.rightOpen}
+                >
+                  <IFiles />
+                  {props.outputs.length > 0 && <span>{props.outputs.length}</span>}
+                </button>
+                {peek && !props.rightOpen && (
+                  <FilesPeek
+                    outputs={props.outputs}
+                    onOpen={(v) => {
+                      setPeek(false);
+                      props.onOpenView(v);
+                    }}
+                  />
+                )}
+              </div>
+            </>
+          )}
         </div>
       </header>}
       {props.embedded?.notice && <div className="chat-embedded-notice">{props.embedded.notice}</div>}
@@ -430,7 +453,7 @@ export function ChatPane(props: {
               const hasTrace = live || t.steps.some((s) => s.reasoning || s.toolCalls?.length || s.content.trimStart().startsWith(PLAN_MARK));
               const ask = live ? null : findAsk(t.steps); // 这一轮以 ask_user 结束：显示提问卡片
               return (
-                <section key={t.user?.id ?? i} className="turn">
+                <section key={t.user?.id ?? i} className="turn" data-turn-id={t.user?.id ?? String(i)}>
                   {t.user &&
                     (editing === t.user.id ? (
                       <div className="msg user editing">
@@ -505,7 +528,10 @@ export function ChatPane(props: {
             </button>
           </div>
         )}
-        {props.embedded?.approval ? <ApprovalCard key={props.embedded.approval.approvalId} {...props.embedded.approval} /> : <ApprovalDock />}
+        {props.embedded?.approval
+          ? <ApprovalCard key={props.embedded.approval.approvalId} {...props.embedded.approval} onResolved={props.onApprovalResolved} />
+          : <ApprovalDock extraApprovals={props.extraApprovals} onResolved={props.onApprovalResolved} />}
+        {props.embedded?.composerTop}
         {props.archived && <div className="error-bar" role="status">已归档。可以阅读历史，恢复后可继续发送。</div>}
         {!props.embedded && props.queue.length > 0 && (
           <section className="chat-queue" aria-label="排队消息">

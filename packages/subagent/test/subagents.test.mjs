@@ -1594,6 +1594,17 @@ test("HTTP subagents 路由支持 writeReviewPending、workflow 视图、增量�
     assert.equal(detail.task.workflow.state, "blocked");
     assert.equal(detail.task.workflow.blocker, "external_effect");
 
+    // 模拟审批服务返回通知，确保工作台列表没有丢弃审批正文或工作流投影。
+    const notice = { id: "approval-card", command: "test" };
+    const list = await (await GET(new Request("http://localhost/subagents?threads=1"), {
+      ...context, runtime: { ...runtime, subagents: { pendingApproval: (_, key) => key === id ? notice : undefined } },
+    })).json();
+    const thread = list.tasks.find(item => item.id === id);
+    assert.equal(thread.awaitingApproval, true);
+    assert.deepEqual(thread.pendingApproval, notice);
+    assert.equal(thread.writeReviewPending, true);
+    assert.equal(thread.workflow.state, "blocked");
+
     // 校验 GET ?workflowId=&after= 增量事件与参数校验。
     assert.equal((await GET(new Request(`http://localhost/subagents?workflowId=${flow.workflowId}&after=-1`), context)).status, 400);
     const ev1 = await (await GET(new Request(`http://localhost/subagents?workflowId=${flow.workflowId}&after=0`), context)).json();

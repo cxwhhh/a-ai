@@ -1,92 +1,113 @@
-.subagent-chat-view .chat {
-  min-height: 0;
+.subagent-detail {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0;
 }
 
-.subagent-chat-view .prompt-toolbar {
-  justify-content: flex-end;
-}
-
-.subagent-output-dialog[open] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  position: fixed;
-  inset: 0;
-  box-sizing: border-box;
-  width: min(1440px, calc(100vw - 48px));
-  height: calc(100dvh - 48px);
-  max-width: none;
-  max-height: none;
-  margin: auto;
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--edge);
-  border-radius: 14px;
-  background: var(--surface);
-  color: var(--fg);
-}
-
-.subagent-output-dialog::backdrop {
-  background: color-mix(in srgb, var(--fg) 30%, transparent);
-}
-
-.subagent-output-dialog > .viewer {
-  min-height: 0;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  animation: none;
-}
-
-.subagent-output-dialog > .subagent-chat-view {
-  border-inline-start: 1px solid var(--edge);
-}
-
-.subagent-output-dialog .viewer-head {
-  min-height: 48px;
-  height: 48px;
-  padding-block: 0;
-}
-
-.subagent-output-dialog .subagent-output-split {
-  display: grid;
-  grid-template-rows: repeat(2, minmax(0, 1fr));
-  overflow: hidden;
-}
-
-.subagent-output-split > section {
-  min-height: 0;
-  overflow: auto;
-}
-
-.subagent-output-split > section + section {
-  border-top: 1px solid var(--edge);
-}
-
-.subagent-output-label {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--edge);
+/* 与主对话 .chat-head 严格等高 48px 的唯一单层顶栏；在浏览器页签内退化为超薄 34px 状态栏 */
+.subagent-detail-bar {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  height: 48px; padding: 0 8px 0 8px; border-bottom: 1px solid var(--edge);
   background: var(--surface-2);
-  color: var(--fg-2);
-  font-size: 12px;
 }
-
-.subagent-output-split .frame:not(.svg-inline) {
-  height: calc(100% - 30px);
+.subagent-detail-subbar {
+  flex: none; display: flex; align-items: center; gap: 6px;
+  height: 34px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--edge);
+  background: var(--surface-2);
 }
+.subagent-crumb-back {
+  flex: none; width: 26px; height: 26px; border-radius: 6px; color: var(--fg-2);
+}
+.subagent-crumb-back:hover { background: var(--hover); color: var(--fg); }
+.subagent-crumb-back svg { transform: rotate(180deg); }
+.subagent-detail-icon { flex: none; display: grid; place-items: center; color: var(--fg-2); }
+.subagent-detail-title { flex: 0 1 auto; min-width: 0; font-size: 13px; font-weight: 540; color: var(--fg); }
+.subagent-detail-status { flex: none; font-size: 11px; }
+.subagent-head-btn { width: 28px; height: 28px; color: var(--fg-2); background: transparent; border: 0; }
+.subagent-head-btn:hover, .subagent-head-btn.on { background: var(--hover); color: var(--fg); }
 
-@media (max-width: 760px) {
-  .subagent-output-dialog[open] {
+.subagent-detail-body {
+  flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+}
+.subagent-detail-body > .chat { flex: 1; min-height: 0; }
+.subagent-detail-body .prompt-toolbar { justify-content: flex-end; }
+
+/* 对话暂停时的轻量提示条（放在底部输入框上方，不占用顶栏） */
+.subagent-paused-bar {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 0 6px; padding: 6px 10px; border-radius: 8px;
+  font-size: 12px; color: var(--fg-2);
+  background: var(--soft); border: 1px solid var(--edge);
+}
+.subagent-paused-bar span { flex: 1; min-width: 0; }
+.subagent-inline-btn {
+  padding: 2px 8px; border-radius: 5px; font-size: 11.5px; color: var(--fg-2);
+  background: transparent;
+}
+.subagent-inline-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.subagent-inline-btn.primary { color: var(--fg); font-weight: 550; }
+
+/* 显式定向微调 Context Pill */
+.subagent-context-pill {
+  display: inline-flex; align-items: center; gap: 6px; align-self: flex-start;
+  max-width: 100%; margin: 0 0 6px; padding: 3px 4px 3px 9px;
+  border-radius: 999px; font-size: 11.5px; color: var(--fg-2);
+  background: var(--soft); border: 1px solid var(--edge);
+}
+.subagent-context-pill code { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.subagent-context-pill .icon-btn { width: 18px; height: 18px; border-radius: 999px; }
+
+.subagent-contract-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px;
+}
+.subagent-info-actions { display: flex; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--edge); }
+
+/* 与 OutputsPanel 统一的极简扁平变更列表 */
+.subagent-changes-list { display: flex; flex-direction: column; gap: 1px; }
+.subagent-change-row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 7px 8px; border-radius: 7px; text-align: left;
+  background: transparent; border: 0;
+  transition: background 0.1s;
+}
+.subagent-change-row:hover, .subagent-change-row.active { background: var(--hover); }
+.subagent-change-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.subagent-change-info code { font-size: 12.5px; color: var(--fg); }
+.subagent-change-info small { font-size: 11px; color: var(--fg-3); }
+
+/* 非模态联动分屏：宽右侧工作台左右分屏，较窄时上下分屏，始终不遮罩左侧主对话。 */
+.subagent-linked-split {
+  flex: 1; min-height: 0; min-width: 0;
+  display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+}
+.subagent-linked-canvas {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column;
+  border-inline-end: 1px solid var(--edge);
+}
+.subagent-linked-canvas > .viewer { flex: 1; min-height: 0; animation: none; }
+.subagent-linked-chat {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column;
+}
+.subagent-output-split {
+  display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); overflow: hidden;
+}
+.subagent-output-split > section { min-height: 0; overflow: auto; }
+.subagent-output-split > section + section { border-top: 1px solid var(--edge); }
+.subagent-output-label {
+  position: sticky; top: 0; z-index: 1; padding: 6px 12px;
+  border-bottom: 1px solid var(--edge); background: var(--surface-2);
+  color: var(--fg-2); font-size: 12px;
+}
+.subagent-output-split .frame:not(.svg-inline) { height: calc(100% - 30px); }
+
+@container (max-width: 680px) {
+  .subagent-linked-split {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 42fr) minmax(0, 58fr);
-    width: calc(100vw - 16px);
-    height: calc(100dvh - 16px);
+    grid-template-rows: minmax(0, 44fr) minmax(0, 56fr);
   }
-
-  .subagent-output-dialog > .subagent-chat-view {
-    border-inline-start: 0;
-    border-top: 1px solid var(--edge);
+  .subagent-linked-canvas {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--edge);
   }
+}
+@container (max-width: 390px) {
+  .subagent-detail-status { display: none; }
 }

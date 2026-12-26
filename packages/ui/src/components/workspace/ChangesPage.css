@@ -1,0 +1,82 @@
+.mod-page {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0;
+}
+
+.changes-empty {
+  align-items: center; justify-content: center; gap: 10px;
+  color: var(--fg-3); font-size: 13px;
+}
+.changes-empty p { margin: 0; }
+
+.changes-bar {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 38px; padding: 0 12px;
+  border-bottom: 1px solid var(--edge); background: var(--surface-2);
+}
+.changes-summary { display: inline-flex; align-items: center; gap: 10px; min-width: 0; }
+.changes-scope-pill {
+  display: inline-flex; align-items: center;
+  height: 24px; padding: 0 10px; border-radius: 7px;
+  font-size: 12px; font-weight: 550; color: var(--fg);
+  background: var(--soft); border: 1px solid var(--edge);
+  white-space: nowrap;
+}
+.changes-toggle-all {
+  height: 24px; padding: 0 8px; border-radius: 6px;
+  font-size: 12px; color: var(--fg-3); background: transparent;
+  transition: background 0.1s, color 0.1s;
+}
+.changes-toggle-all:hover { background: var(--hover); color: var(--fg); }
+
+.changes-accordion {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  display: flex; flex-direction: column;
+}
+.changes-item {
+  border-bottom: 1px solid color-mix(in srgb, var(--edge) 75%, transparent);
+}
+.changes-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-height: 38px; padding: 0 8px 0 12px;
+  background: var(--surface-2);
+  transition: background 0.1s;
+}
+.changes-row:hover { background: var(--hover); }
+.changes-item.open > .changes-row {
+  position: sticky; top: 0; z-index: 2;
+  border-bottom: 1px solid color-mix(in srgb, var(--edge) 65%, transparent);
+}
+
+.changes-row-main {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  height: 38px; padding: 0; text-align: left;
+  background: transparent;
+}
+.changes-row-main:hover .changes-file-name { text-decoration: underline; text-underline-offset: 3px; }
+.changes-file-name { flex: none; max-width: 56%; font-size: 13px; font-weight: 520; color: var(--fg); }
+.changes-file-dir { flex: 1; min-width: 0; font-size: 12px; color: var(--fg-3); }
+
+.changes-row-tail {
+  flex: none; display: inline-flex; align-items: center; gap: 8px;
+}
+.changes-status-pill {
+  display: inline-flex; align-items: center;
+  height: 18px; padding: 0 6px; border-radius: 5px;
+  font-size: 11px; color: var(--fg-2);
+  background: var(--soft); border: 1px solid var(--edge);
+}
+.changes-chev-btn {
+  width: 24px; height: 24px; border-radius: 6px; color: var(--fg-3);
+}
+.changes-chev-btn:hover { background: var(--active); color: var(--fg); }
+.changes-chev-btn svg { transition: transform 0.14s ease; }
+.changes-chev-btn.open svg { transform: rotate(90deg); }
+
+.changes-diff-body {
+  min-width: 0; overflow-x: auto;
+  background: var(--surface);
+}
+.changes-diff-body .file-diff { padding-bottom: 0; }
+.changes-diff-empty {
+  padding: 14px 16px; font-size: 12.5px; color: var(--fg-3);
+}

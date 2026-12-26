@@ -17,6 +17,8 @@ export interface OutputItem {
   icon: "code" | "doc" | "web" | "chart" | "file" | "folder";
   view: View;
   ts: number; // 产生时间，用于排序
+  /** 产出所属的真实用户轮次 ID，用于右侧列表/Canvas 反向滚动定位到对话消息。 */
+  turnId?: string;
 }
 
 export interface UsedItem {
@@ -121,10 +123,12 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
   const used: UsedItem[] = [];
   const seen = new Set<string>();
   const byId = new Map(artifacts.map((a) => [a.id, a]));
+  const artifactTurn = new Map<string, string>();
   const apps = new Set<string>();
   const duplicate = new Set<string>();
   const latestFileCall = new Map<string, string>();
   const backingFiles = new Set(artifacts.flatMap((a) => a.file ? [a.file] : []));
+  let currentTurnId: string | undefined;
 
   // 同一轮成功部署网页后，临时预览和内容完全相同的 HTML 源文件共用应用入口。
   // 以真实用户消息分轮，别的轮次或会话里的独立网页仍可打开。
@@ -158,14 +162,18 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
 
   // 工具调用：写入的文件算“输出”，读取 / 目录 / 网页算“已使用”
   for (const m of messages) {
-    if (m.role === "user" && !m.feedback) finishRound();
+    if (m.role === "user" && !m.feedback) {
+      finishRound();
+      currentTurnId = m.id;
+    }
+    if (m.artifactId && currentTurnId) artifactTurn.set(m.artifactId, currentTurnId);
     for (const file of m.outputFiles ?? []) {
       const k = "f:" + file;
       const i = outputs.findIndex((item) => item.key === k);
       if (i >= 0) outputs.splice(i, 1);
       latestFileCall.set(k, m.toolCallId ?? m.id);
       const ext = extOf(file);
-      outputs.push({ key: k, name: file, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path: file }, ts: m.createdAt });
+      outputs.push({ key: k, name: file, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path: file }, ts: m.createdAt, turnId: currentTurnId });
     }
     for (const c of m.toolCalls ?? []) {
       const r = results.get(c.id);
@@ -178,6 +186,7 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
       }
       let path = String(args.path ?? "");
       const artifact = r.artifactId ? byId.get(r.artifactId) : undefined;
+      if (r.artifactId && currentTurnId) artifactTurn.set(r.artifactId, currentTurnId);
       const title = artifact?.title.trim();
       if (c.name === "deploy_app" && artifact?.workspaceApp && title) {
         const html = String(args.html ?? "").trim();
@@ -205,14 +214,14 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
         if (c.name === "write_file" && (ext === "html" || ext === "htm")) {
           htmlWrites.push({ callId: c.id, html: String(args.content ?? "").trim() });
         }
-        outputs.push({ key: k, name: path, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path }, ts: r.createdAt });
+        outputs.push({ key: k, name: path, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path }, ts: r.createdAt, turnId: currentTurnId });
       } else if (c.name === "run_python" || c.name === "run_command") {
         try {
           const published = JSON.parse(r.content)?.outputs;
           if (Array.isArray(published)) for (const file of published) {
             if (typeof file !== "string" || !file.startsWith("output/")) continue;
             const ext = extOf(file);
-            outputs.push({ key: "f:" + file, name: file, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path: file }, ts: r.createdAt });
+            outputs.push({ key: "f:" + file, name: file, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path: file }, ts: r.createdAt, turnId: currentTurnId });
           }
         } catch { /* 旧结果或无产出的工具调用 */ }
       } else if (c.name === "read_file" && path && !seen.has("r:" + path)) {
@@ -235,6 +244,14 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
     }
   }
   finishRound();
+
+  // 回填 artifact 类型产出所属的真实用户轮次 ID
+  for (const item of outputs) {
+    if (item.view.type === "artifact" && !item.turnId) {
+      const turnId = artifactTurn.get(item.view.id);
+      if (turnId) item.turnId = turnId;
+    }
+  }
 
   // 产出物和文件按时间混排：后产生的在前
   return {

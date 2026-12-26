@@ -155,3 +155,8 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 - `tests/runtime-hardening.test.mjs` 验证同参数连续 40 次获取不同结果不被误停，连续 12 轮无新结果才触发收尾。联调自动化使用真实工作区文件与可控命令回执，真实模型与沙箱命令见更新日志独立记录。
 - `packages/subagent/test/async-delegation.test.mjs` 还覆盖第四版连续失败，断言无第五次写入、双方均未完成、回执保留四次失败退出码。`packages/context-engine/test/context.test.mjs` 覆盖长委派预览的分支短名和历次退出码。
 - `packages/subagent/test/subagents.test.mjs` 断言主轮请求包含用户明确指定协作时即使材料很短也派发的规则。该断言覆盖指令传递，模型是否遵守须独立通过实际任务数验证。
+
+### 2026-12-26 · 跨分支回归（7acf541 + dbb6121）
+
+- `packages/subagent/test/subagents.test.mjs` 的 HTTP 子任务用例以合成审批通知检查 threads=1，确保审批标记、明细、写锁和 blocked 工作流同时返回。继续验证人工核对解锁以及重复操作冲突。
+- `packages/ui/test/ui-logic.test.mjs` 模拟主题修改前后的两次 normalizeSettings，断言角色路由、并发额度、步数和颜色同时保留。

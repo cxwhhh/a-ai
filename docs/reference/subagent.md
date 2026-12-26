@@ -510,7 +510,7 @@ launch 传给实际执行器的内部对象。
 | `PendingApprovalStore` | runtime-types.ts L43 | get/set/delete 审批记录接口，内存 Map |
 | `DelegatedLookupClaimer` | runtime-types.ts L50 | claim(signature, taskId): boolean |
 | `RunningDelegation` | ownership-claim.ts L232 | listRunningDelegations 返回元素类型 |
-| `SubagentThread` | ownership-claim.ts L282 | listSubagentThreads 返回元素与 awaitingApproval 可选字段交集 |
+| `SubagentThread` | ownership-claim.ts | listSubagentThreads 返回元素与审批、工作流、写锁视图的交集，见下方 2026-12-26 合并说明 |
 | `TaskWrites` | ownership-claim.ts L73 | fileWrite/fileWrites/writtenPaths/verification/verificationPending（均可选） |
 | `Assignment` | delegation-inbox.ts L3 | record + finished Promise |
 
@@ -663,3 +663,14 @@ manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 repl
 | Entry.versions | `number`，可选，初始按 0 处理 | 编码端每次发布增加一，只允许首版与三次修复。随 TaskBoard 释放，不跨进程恢复。 |
 | ResearchContext.collaboration.sync | `(action: "ready" \| "failed" \| "next", signal: AbortSignal) => Promise<"READY" \| "FAIL" \| "FIXED" \| "PASS" \| "STOP">`，可选 | 仅由配对 endpoint 注入。child-runner 在等待前挂起、结束后恢复。使用本任务取消信号，不进入模型工具列表。中断、对端失败或版本上限阻止联调成功。 |
 | Settings.maxSteps | `number`，默认 128 | 由 normalizeSettings 限定 1 至 512，设置页更改后持久化，聊天入口传给主循环。仅用于父轮基础步数。 |
+
+### 2026-12-26 · 工作台线程视图（7acf541 + dbb6121）
+
+`packages/subagent/subagent-recovery/src/ownership-claim.ts` 的 `SubagentThread` 扩展 `ReturnType<typeof listSubagentThreads>[number]`。会话授权后的 GET 在线程列表响应中装配下列可选属性。视图经过 HTTP 传递给当前会话的工作台，不回写任务记录，不进入模型上下文。新响应按任务 ID 替换前端快照，切换会话时清空。字段缺省不能视为操作授权。
+
+| 字段 | TypeScript 类型 | 默认和用途 |
+| --- | --- | --- |
+| awaitingApproval | boolean | 服务端取 Boolean(pendingApproval)，无通知为 false。控制台显示待审批标记。 |
+| pendingApproval | ApprovalNotice | 默认 undefined。来自当前运行时的 pendingApproval(owner, id)，工作台据此建立审批卡片。 |
+| workflow | TaskWorkflowView | 默认 undefined。inspectWorkflowTasks 批量读取，缺失时 formatSubagentStatus 使用旧状态。 |
+| writeReviewPending | boolean | 按 pendingWriteReviews 的 ID 集合求值，未命中为 false。交由用户核对，成功 PATCH 后为 false。 |

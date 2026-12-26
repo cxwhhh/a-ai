@@ -93,12 +93,15 @@ export async function GET(req: Request, { params, runtime }: RouteContext) {
     if (threadMode === "active" || threadMode === "1") {
       const threads = listSubagentThreads(owner, before, threadMode === "active");
       const workflows = inspectWorkflowTasks(owner, threads.map((t) => t.id));
-      const tasks = threads.map((thread) => ({
-        ...thread,
-        awaitingApproval: Boolean(runtime?.subagents?.pendingApproval(owner, thread.id)),
-        writeReviewPending: reviewPending.has(thread.id),
-        workflow: workflows.get(thread.id),
-      }));
+      const tasks = threads.map((thread) => {
+        // 同一次查询同时提供审批卡片与状态标记，工作流和中断写锁仍按当前任务 ID 关联。
+        const pendingApproval = runtime?.subagents?.pendingApproval(owner, thread.id);
+        return {
+          ...thread, awaitingApproval: Boolean(pendingApproval), pendingApproval,
+          writeReviewPending: reviewPending.has(thread.id),
+          workflow: workflows.get(thread.id),
+        };
+      });
       return json({ tasks, nextBefore: tasks.length === 50 ? tasks.at(-1)?.id : undefined });
     }
     const rawTasks = listSubagentTasks(owner, before);

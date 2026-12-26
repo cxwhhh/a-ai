@@ -6,7 +6,7 @@ import { cx } from "../../utils/cx";
 import { DesktopUpdateButton } from "../shared/DesktopUpdateButton";
 import "./UserMenu.css";
 
-export type SettingsTab = "profile" | "general" | "model" | "agent" | "memory" | "skills" | "usage" | "storage" | "keys" | "about";
+export type SettingsTab = "profile" | "general" | "appearance" | "model" | "agent" | "memory" | "skills" | "usage" | "storage" | "keys" | "about";
 export type AvatarTone = "blue" | "lime" | "pink" | "neutral";
 
 const AVATAR_TONE_KEY = "a.avatarColor";
