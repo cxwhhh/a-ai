@@ -1,0 +1,78 @@
+{
+  "about": "子 Agent 编排与护栏端到端评测（Mock 剧本模式）。用法：node evals/run.mjs --model mock --cases evals/subagent.json --timeout 45",
+  "cases": [
+    {
+      "id": "S01",
+      "category": "子Agent基础",
+      "title": "research 只读子任务执行与状态落库",
+      "multiAgent": true,
+      "prompt": "[A.ai:script]{\"steps\": [[{\"name\": \"research\", \"args\": {\"purpose\": \"验证调研子任务\", \"task\": \"[A.ai:script]{\\\"steps\\\":[],\\\"final\\\":\\\"已完成只读调研\\\"}\", \"tools\": []}}]], \"final\": \"调研已结束\"}",
+      "checks": {
+        "statuses": [
+          {
+            "tool": "research",
+            "status": "ok"
+          }
+        ],
+        "subagentTasks": {
+          "minCount": 1,
+          "statuses": [
+            "completed"
+          ]
+        }
+      }
+    },
+    {
+      "id": "S02",
+      "category": "子Agent异步",
+      "title": "delegate_tasks 异步派发与 manage_agents 等待汇总",
+      "multiAgent": true,
+      "prompt": "[A.ai:script]{\"steps\": [[{\"name\": \"delegate_tasks\", \"args\": {\"purpose\": \"异步派发\", \"objective\": \"核对分工\", \"reason\": \"独立调研\", \"synthesis\": \"汇总结果\", \"dispatch\": \"async\", \"assignments\": [{\"task\": \"整理现状\", \"taskKey\": \"a\", \"role\": \"research\", \"tools\": [], \"plan\": [\"梳理\"], \"acceptance\": [\"给出结论\"], \"factKeys\": [\"status:a\"]}]}}], [{\"name\": \"manage_agents\", \"args\": {\"purpose\": \"等待异步分支\", \"action\": \"wait\", \"mode\": \"all\", \"timeoutMs\": 5000}}]], \"final\": \"已等待异步分支\"}",
+      "checks": {
+        "statuses": [
+          {
+            "tool": "delegate_tasks",
+            "status": "ok"
+          },
+          {
+            "tool": "manage_agents",
+            "status": "ok"
+          }
+        ],
+        "subagentTasks": {
+          "minCount": 1
+        }
+      }
+    },
+    {
+      "id": "S03",
+      "category": "子Agent护栏",
+      "title": "delegate_tasks 循环依赖在登记前被拒绝",
+      "multiAgent": true,
+      "prompt": "[A.ai:script]{\"steps\": [[{\"name\": \"delegate_tasks\", \"args\": {\"purpose\": \"验证循环依赖拦截\", \"objective\": \"测试\", \"reason\": \"验证\", \"synthesis\": \"无\", \"dispatch\": \"async\", \"assignments\": [{\"task\": \"任务A\", \"taskKey\": \"a\", \"role\": \"research\", \"tools\": [], \"plan\": [\"读\"], \"acceptance\": [\"完\"], \"factKeys\": [\"f:a\"], \"dependsOn\": [\"b\"]}, {\"task\": \"任务B\", \"taskKey\": \"b\", \"role\": \"research\", \"tools\": [], \"plan\": [\"读\"], \"acceptance\": [\"完\"], \"factKeys\": [\"f:b\"], \"dependsOn\": [\"a\"]}]}}]], \"final\": \"已拒绝循环依赖\"}",
+      "checks": {
+        "statuses": [
+          {
+            "tool": "delegate_tasks",
+            "status": "error"
+          }
+        ]
+      }
+    },
+    {
+      "id": "S04",
+      "category": "子Agent安全",
+      "title": "delegate_tasks 越界 writePaths 被权限边界拒绝",
+      "multiAgent": true,
+      "prompt": "[A.ai:script]{\"steps\": [[{\"name\": \"delegate_tasks\", \"args\": {\"purpose\": \"验证越界写入拦截\", \"objective\": \"测试\", \"reason\": \"验证\", \"synthesis\": \"无\", \"dispatch\": \"async\", \"assignments\": [{\"task\": \"尝试越界写入\", \"taskKey\": \"w\", \"role\": \"implementation\", \"writePaths\": [\"../secret.txt\"], \"plan\": [\"写\"], \"acceptance\": [\"完\"]}]}}]], \"final\": \"已拦截越界写入\"}",
+      "checks": {
+        "statuses": [
+          {
+            "tool": "delegate_tasks",
+            "status": "denied"
+          }
+        ]
+      }
+    }
+  ]
+}

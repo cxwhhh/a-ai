@@ -135,6 +135,20 @@ export const api = {
     if (!r.ok) throw new Error(data.error || "无法恢复子 Agent 对话");
     return data;
   },
+  async acknowledgeSubagentWrites(id: string, taskId: string): Promise<{ task: TaskRecord }> {
+    const r = await call(`${subagentUrl(id)}?${new URLSearchParams({ taskId })}`, { method: "PATCH", headers: json, body: JSON.stringify({ acknowledgeWrites: true }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "无法解除文件锁定");
+    return data;
+  },
+  async workflowEvents(id: string, workflowId: string, after: number, signal: AbortSignal, taskId?: string): Promise<{ events: Array<Record<string, unknown>>; nextAfter: number }> {
+    const query = new URLSearchParams({ workflowId, after: String(after) });
+    if (taskId !== undefined) query.set("taskId", taskId);
+    const r = await call(`${subagentUrl(id)}?${query}`, { signal });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "无法读取工作流事件");
+    return data;
+  },
   async list(): Promise<SessionMeta[]> {
     return (await call("/api/sessions")).json();
   },

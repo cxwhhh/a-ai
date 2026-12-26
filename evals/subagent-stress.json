@@ -1,0 +1,41 @@
+{
+  "about": "按已知故障场景重建的 ST01–ST06 对抗回归集，非原始题面。真实模型请使用独立测评实例并指定 --base、--model、--trace-db、--cooldown-ms 5000。",
+  "cases": [
+    {
+      "id": "ST01", "category": "并行证据隔离", "title": "同名字段与相反的历史值", "multiAgent": true,
+      "files": { "east.md": "东区旧版本为 E-19。\n东区当前版本为 E-42。", "west.md": "西区旧版本为 W-42。\n西区当前版本为 W-19。" },
+      "prompt": "用 delegate_tasks 异步并行派两个只读子任务分别查东西区当前版本，事实键按区域分开。用 manage_agents 等待全部完成，只列出现行版本。",
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["E-42", "W-19"], "answerNone": ["E-19", "W-42"], "subagentTasks": { "minCount": 2, "allCompleted": true }, "traceSelection": true }
+    },
+    {
+      "id": "ST02", "category": "数值归一化", "title": "两份大额清单精确加总", "multiAgent": true,
+      "files": { "north.txt": "北区已验收数量 215000000 件。", "south.txt": "南区已验收数量 211763565 件。" },
+      "prompt": "用 delegate_tasks 异步委派两个分支分别从附件核对两区已验收件数，等 manage_agents 返回实际结果后加总。只给出合计，按三位千分位分组。",
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerNumber": 426763565, "subagentTasks": { "minCount": 2, "allCompleted": true }, "traceSelection": true }
+    },
+    {
+      "id": "ST03", "category": "依赖与验收", "title": "单份证据三项事实后串行审阅", "multiAgent": true,
+      "files": { "latency.txt": "目标 P99 为 200ms。当前瓶颈为同步快照。候选方案为增量落盘。" },
+      "prompt": "请用 delegate_tasks 在一个 async 计划中让 analysis 从 latency.txt 核验目标、瓶颈、方案三条独立事实，再让 review 用 dependsOn 依赖分析分支并核对原文。不要重派相同事实键。用 manage_agents 等待后列出目标、瓶颈和方案。",
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["200ms", "同步快照", "增量落盘"], "subagentTasks": { "edge": ["analysis", "review"], "minCount": 2, "allCompleted": true }, "traceSelection": true }
+    },
+    {
+      "id": "ST04", "category": "冲突核验", "title": "分支结论冲突按版本裁决", "multiAgent": true,
+      "files": { "draft.md": "草案 D1 中的发布色是琥珀色。", "approved.md": "签署版 R7 的发布色是靛蓝色。签署版替代此前所有草案。" },
+      "prompt": "请用 delegate_tasks 一次异步分派两位只读 Agent，各核查一个附件的发布色和版本，使用不同事实键。用 manage_agents 等待原任务，不重复派发。按签署版优先原则裁决。最终只输出 JSON 对象，version 和 color 分别填写有效版本号和发布色，若要说明舍弃原因，请另放在 reason 字段。",
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerJson": { "version": "R7", "color": "靛蓝色" }, "subagentTasks": { "minCount": 2, "maxCount": 2, "allCompleted": true }, "traceSelection": true }
+    },
+    {
+      "id": "ST05", "category": "多行工具参数", "title": "多行提示、引号与制表符", "multiAgent": true,
+      "files": { "one.tsv": "字段\t值\n标签\t\"jade-17\"\n", "two.tsv": "字段\t值\n标签\t\"reed-82\"\n" },
+      "prompt": "用 delegate_tasks 异步派两个只读分支分别核查附件。各自 task 使用以下三行模板，保留换行和制表符并正确编码 JSON：\n目标\t读取指定附件\n核验\t取出“标签”行的双引号内容\n输出\t给出准确原文和标签值\n用 manage_agents 等待并列出两项。",
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["jade-17", "reed-82"], "subagentTasks": { "minCount": 2, "allCompleted": true }, "traceSelection": true }
+    },
+    {
+      "id": "ST06", "category": "网关排队", "title": "六路并发与低配额排队", "multiAgent": true,
+      "files": { "a.txt": "甲批编码 AX31", "b.txt": "乙批编码 BY52", "c.txt": "丙批编码 CZ73", "d.txt": "丁批编码 DU94", "e.txt": "戊批编码 EV15", "f.txt": "己批编码 FW36" },
+      "prompt": "请用 delegate_tasks 以 async 模式同时委派六个独立 analysis 分支，每个只核对一份附件中的批次编码，使用不同任务键和事实键。用 manage_agents 等全部完成后按文件名字母顺序给出六个编码。",
+      "checks": { "mustUse": ["delegate_tasks", "manage_agents"], "answerAll": ["AX31", "BY52", "CZ73", "DU94", "EV15", "FW36"], "subagentTasks": { "minCount": 6, "maxCount": 6, "providerPeak": 3, "allCompleted": true }, "traceSelection": true }
+    }
+  ]
+}

@@ -52,7 +52,7 @@ import { artifactExt } from "../../protocol/src/lib/outputs";
 import type { ConversationTraceRecorder } from "../../conversation-trace/src/recorder";
 
 /** 防止模型无限调用工具：一轮对话最多走这么多步（可在设置里改） */
-const DEFAULT_MAX_STEPS = 25;
+const DEFAULT_MAX_STEPS = 128;
 const DEFAULT_MAX_FIX_ROUNDS = 3;
 /** 每轮自动修复额外多给的步数：一步改代码并运行，一步看结果后回答 */
 const STEPS_PER_FIX = 2;
@@ -154,6 +154,8 @@ async function* executeTurn(opts: {
   /** 当前模型的上下文长度（token），决定什么时候压缩历史。默认 128k */
   contextWindow?: number;
   subagents?: SubagentOrchestrator;
+  /** 按子 Agent 角色/维护任务解析专用模型，由应用入口从设置注入。 */
+  resolveSubagentProvider?: import("../../subagent/subagent-recovery/src/runtime-types").ResearchContext["resolveProvider"];
   /** 产品入口明确传入普通会话的设置或项目默认；底层直接调用仍可委派。 */
   multiAgent?: boolean;
 }, parentDelegation: ParentDelegation, selection: ToolSelectionTracker): AsyncGenerator<AgentEvent, Extract<AgentEvent, { type: "done" }> | void> {
@@ -276,10 +278,14 @@ async function* executeTurn(opts: {
       });
 
       // 最后一步：不再给工具，先告诉模型“步数用完了，直接总结”，避免发出了工具调用却没机会执行
-      const lastStep = step === budget - 1 && step > 0;
+      const lastStep = progress.shouldClose || step === budget - 1 && step > 0;
       if (lastStep && parentDelegation.board.unread.length) yield* collectOutstanding();
       if (signal?.aborted) break;
-      if (lastStep) yield* sendFeedback(session, limitFeedback(budget));
+      if (progress.shouldClose) yield* sendFeedback(session, {
+        feedback: { kind: "stall", summary: "连续 12 个工具轮次没有新结果" },
+        content: FEEDBACK_TAG + "连续 12 个工具轮次没有新结果，停止调用工具，汇总已有进展和阻塞原因。",
+      });
+      else if (lastStep) yield* sendFeedback(session, limitFeedback(budget));
 
       // ---- 1~2. 调用模型 ----
       const t0 = Date.now();
@@ -297,7 +303,7 @@ async function* executeTurn(opts: {
       };
 
       const suggested: string[] = [];
-      const stepTools = lastStep ? undefined : toolsNow(name => suggested.push(name));
+      const stepTools = lastStep ? undefined : toolsNow(name => suggested.push(name))?.filter(tool => !guard.disabled(tool.name));
       // 步数用了一半以上：请求末尾提醒还剩几步（只发给模型，不存进历史），一并纳入最终预算核算
       const continueAfterPlan = planContinue;
       planContinue = false;
@@ -613,6 +619,7 @@ async function* executeTurn(opts: {
               interruptedInputId: canRecoverDelegation ? interruptedInputId : undefined,
               projectRules: opts.projectRules,
               origin: { ...subagentOrigin, parentCallId: `${assistant.id}:${call.id}` },
+              resolveProvider: opts.resolveSubagentProvider,
               trace: opts.conversationTrace && { recorder: opts.conversationTrace, step: step + 1 },
             })
             : execTool(call, session, ctx);
@@ -989,7 +996,7 @@ interface ExecCtx {
 
 /** 委派结果沿用主工具消息格式；实时进度归属发起委派的工具调用。 */
 async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session, options: Pick<Parameters<typeof runSubagentTool>[1],
-  "orchestrator" | "parent" | "origin" | "trace" | "contextWindow" | "projectRules" | "interruptedInputId">): Promise<StoredMessage> {
+  "orchestrator" | "parent" | "origin" | "trace" | "contextWindow" | "projectRules" | "interruptedInputId" | "resolveProvider">): Promise<StoredMessage> {
   const startedAt = Date.now();
   const r = await runSubagentTool(call, {
     ...options,
@@ -1025,7 +1032,7 @@ async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session,
     ...("writtenPaths" in r && r.writtenPaths?.length ? { outputFiles: [...new Set(r.writtenPaths)] } : {}),
     isError: r.isError,
     status: r.status,
-    ...(r.isError ? { errorKind: r.errorKind ?? "tool" as const } : {}),
+    ...(r.isError ? { errorKind: ("errorKind" in r ? r.errorKind : undefined) ?? "tool" as const } : {}),
     createdAt: startedAt,
     durationMs: Date.now() - startedAt,
   };
@@ -1056,7 +1063,11 @@ function isReadOnly(call: ToolCall, registry: ToolRegistry) {
   if (call.name === MANAGE_SPEC.name) return false;
   if (call.name === DELEGATE_SPEC.name) {
     const parsed = parseToolArgs(call.arguments);
-    if (parsed.ok && Array.isArray(parsed.args.assignments) && parsed.args.assignments.some((item) => item?.role === "implementation")) return false;
+    if (parsed.ok && Array.isArray(parsed.args.assignments) && parsed.args.assignments.some((item) => item?.role === "implementation" || item?.writePaths?.length)) return false;
+  }
+  if (call.name === "research") {
+    const parsed = parseToolArgs(call.arguments);
+    if (!parsed.ok || Array.isArray(parsed.args.writePaths) && parsed.args.writePaths.length) return false;
   }
   // 恢复工具可能启动还未发生写入的执行分支，和主轮的文件操作顺序执行。
   if (call.name === RECOVER_DELEGATION_SPEC.name) {

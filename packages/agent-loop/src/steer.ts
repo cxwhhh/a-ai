@@ -50,13 +50,15 @@ export function selfCheck(): {
 
 /**
  * 进展追踪：一步里只要有一个工具“带来了新信息”，这一步就算有进展。
- * 新信息 = 没出错 + 不是之前调用过的同一个调用 + 结果内容以前没见过（同一个目录换个写法再列一次不算）。
+ * 新信息 = 没出错 + 结果内容以前没见过（同一个目录换个写法再列一次不算）。
  */
 export class Progress {
   private calls = new Set<string>();
   private results = new Set<string>();
   private progressed = false;
   private streak = 0;
+  private stalled = 0;
+  get shouldClose() { return this.stalled >= 12; }
   private hints = 0;
   /** 最近几步没进展的原因，写进提醒里，让模型知道自己在干什么 */
   private why: string[] = [];
@@ -71,7 +73,7 @@ export class Progress {
     // 在等待已有进程时避免把正常轮询误记成连续失败，轮次总预算仍然有效。
     if (toolStatus(result) === "running") { this.progressed = true; return; }
     const failed = toolStatus(result) !== "ok";
-    if (!failed && !repeated && !seen) this.progressed = true;
+    if (!failed && !seen) this.progressed = true;
     else this.why.push(`${call.name}${failed ? " 没有成功" : repeated ? " 重复调用" : " 结果和之前一样"}`);
   }
 
@@ -80,6 +82,7 @@ export class Progress {
     content: string;
     feedback: Feedback
   } | null {
+    this.stalled = this.progressed ? 0 : this.stalled + 1;
     this.streak = this.progressed ? 0 : this.streak + 1;
     if (this.progressed) this.why = [];
     this.progressed = false;

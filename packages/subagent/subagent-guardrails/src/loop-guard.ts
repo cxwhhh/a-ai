@@ -46,7 +46,7 @@ export function beforeRepeatedTail(text: string, count: number) {
   return text.slice(0, end).trimEnd();
 }
 
-/** 两轮工具操作都只有已见过的结果时停止，交替重跑 A、B 也会触发。 */
+/** 连续六轮只有旧结果时停止，交替重跑 A、B 也会触发。 */
 export class ToolRepetition {
   private readonly results = new Map<string, string>();
   private unchangedSteps = 0;
@@ -57,6 +57,6 @@ export class ToolRepetition {
 
   endStep(hasNewResult: boolean) {
     this.unchangedSteps = hasNewResult ? 0 : this.unchangedSteps + 1;
-    return this.unchangedSteps >= 2;
+    return this.unchangedSteps >= 6;
   }
 }

@@ -91,6 +91,25 @@ test("CallGuard 忽略 purpose 差异防止绕过，且成功后重置连续失�
   assert.equal(guard2.before(same), null);
 });
 
+test("CallGuard 累计微调参数后的 denied 同类错误并对连续失败的 delegate_tasks 熔断", () => {
+  const guard = new CallGuard();
+  const makeCall = (i) => ({ id: String(i), name: "delegate_tasks", arguments: JSON.stringify({ attempt: i }) });
+  const r1 = guard.after(makeCall(1), { id: "t1", role: "tool", status: "denied", content: "子任务「A」请求的工具超出子 Agent 角色范围：write_file", isError: true, createdAt: 1 });
+  assert.doesNotMatch(r1.content, /已经第/);
+  const r2 = guard.after(makeCall(2), { id: "t2", role: "tool", status: "denied", content: "子任务「B」请求的工具超出子 Agent 角色范围：edit_file", isError: true, createdAt: 2 });
+  assert.match(r2.content, /已经第 2 次出现同一类错误/);
+  const r3 = guard.after(makeCall(3), { id: "t3", role: "tool", status: "denied", content: "子任务「C」请求的工具超出子 Agent 角色范围：run_python", isError: true, createdAt: 3 });
+  assert.match(r3.content, /已经第 3 次出现同一类错误/);
+  assert.equal(guard.before(makeCall(4)), null);
+  guard.after(makeCall(4), { id: "t4", role: "tool", status: "denied", content: "子任务「D」无法使用所选工具 run_python", isError: true, createdAt: 4 });
+  assert.match(guard.before(makeCall(5)) ?? "", /已连续 4 次.*不再重试/);
+
+  // 成功一次后清空连续计数；无 content 的 denied 桩对象不抛异常。
+  guard.after(makeCall(6), { id: "t6", role: "tool", status: "ok", content: "ok", isError: false, createdAt: 6 });
+  assert.equal(guard.before(makeCall(7)), null);
+  assert.doesNotThrow(() => guard.after({ id: "x", name: "file_op", arguments: "{}" }, { id: "tx", role: "tool", status: "denied", createdAt: 7 }));
+});
+
 test("parseToolArgs 移除 JSON 结构尾逗号时不会破坏字符串字面量里的代码逗号", () => {
   const raw = '{"path":"a.js","content":"const a = [1, 2, ];\\nconst o = {x: 1, };",}';
   const parsed = parseToolArgs(raw);
@@ -196,4 +215,75 @@ test("renameSession 保留 history_revision 与 archivedAt", async () => {
   assert.equal(renamed.title, "新标题");
   assert.equal(renamed.revision, 1);
   assert.equal(renamed.archivedAt, archivedAt);
+});
+
+test("normalizeSettings 与 resolveSubagentModel 校验角色模型路由并安全回退已删连接", () => {
+  const { normalizeSettings, resolveSubagentModel } = load("packages/protocol/src/lib/settings.ts");
+  const s = normalizeSettings({
+    connections: [{ id: "c1", name: "测试", preset: "custom", baseUrl: "https://example.com/v1", apiKey: "k", models: [{ id: "lite", contextWindow: 64_000 }] }],
+    subagentModels: { research: "c1/lite", maintenance: "mock", invalidRole: "c1/lite", implementation: "deleted/model" },
+  });
+  assert.deepEqual(s.subagentModels, { research: "c1/lite", maintenance: "mock", implementation: "deleted/model" });
+  assert.deepEqual(resolveSubagentModel(s, "research"), { model: "c1/lite", contextWindow: 64_000 });
+  assert.equal(resolveSubagentModel(s, "maintenance")?.model, "mock");
+  assert.equal(resolveSubagentModel(s, "implementation"), undefined);
+  assert.equal(resolveSubagentModel(s, "analysis"), undefined);
+});
+
+test("工具 JSON 只修复串内裸控制字符和结构尾逗号，错误窗口回映原文", () => {
+  const { normalizeArgs } = load("packages/agent-loop/src/args.ts");
+  const raw = '{"task":"首行\r\n\t\\"引号\\"\\n末行,}",\n"paths":["a",],}';
+  const wrapped = "\x60\x60\x60json\n" + raw + raw + "\n\x60\x60\x60";
+  const args = { task: '首行\r\n\t"引号"\n末行,}', paths: ["a"] };
+  assert.deepEqual(parseToolArgs(wrapped), { ok: true, args });
+  assert.deepEqual(JSON.parse(normalizeArgs(wrapped)), args);
+  const bad = '  {"task":"首行\n' + "长".repeat(400) + '","missing":@oops}';
+  const parsed = parseToolArgs(bad);
+  assert.equal(parsed.ok, false);
+  assert.ok(parsed.error.includes("偏移 " + bad.indexOf("@")), parsed.error);
+  assert.match(parsed.error, /⟦此处⟧@oops/);
+  assert.ok(!parsed.error.includes("首行"));
+  for (const broken of ['{"task":"未闭合\n}', '{"task":"非法\\q"}']) {
+    assert.equal(parseToolArgs(broken).ok, false);
+    assert.equal(normalizeArgs(broken), broken);
+  }
+});
+
+test("Responses 原始项、显式覆盖、追加项和跨模型重建均隔离损坏的历史参数", () => {
+  const { normalizeArgs } = load("packages/agent-loop/src/args.ts");
+  const invalid = '{"task":"未闭合';
+  const source = "test/source";
+  const rawCall = { type: "function_call", name: "delegate_tasks", call_id: "keep", arguments: invalid };
+  const message = { role: "assistant", content: "", raw: { provider: "openai-responses", source,
+    items: [rawCall, { ...rawCall, call_id: "orphan" }] } };
+  const old = toResponsesInput(message, source, new Set(["keep"]));
+  assert.deepEqual(old, [{ ...rawCall, arguments: "{}" }]);
+  const current = { ...message, toolCalls: [
+    { id: "keep", name: rawCall.name, arguments: normalizeArgs(invalid) },
+    { id: "added", name: "read_file", arguments: "}{ " },
+  ] };
+  for (const key of [source, "other"]) {
+    assert.deepEqual(toResponsesInput(current, key).map((c) => [c.call_id, c.arguments]), [["keep", "{}"], ["added", "{}"]]);
+  }
+  assert.equal(parseToolArgs(current.toolCalls[0].arguments).ok, false);
+  assert.equal(current.toolCalls[0].arguments, invalid);
+  assert.equal(rawCall.arguments, invalid);
+  rawCall.arguments = '{"path":"不可恢复的旧内容"}';
+  assert.equal(toResponsesInput(current, source)[0].arguments, "{}");
+  assert.deepEqual(toResponsesInput({ ...message, toolCalls: [] }, source), []);
+});
+
+test("有进展的同参数轮询可超过十次，连续 12 轮无新结果才触发收尾", () => {
+  const { Progress } = load("packages/agent-loop/src/steer.ts");
+  const p = new Progress();
+  const step = content => {
+    p.observe({ name: "manage_agents", arguments: "{}" }, { role: "tool", content, status: "ok" });
+    p.endStep();
+  };
+  for (let i = 0; i < 40; i++) step(String(i));
+  assert.equal(p.shouldClose, false);
+  for (let i = 0; i < 11; i++) step("39");
+  assert.equal(p.shouldClose, false);
+  step("39");
+  assert.equal(p.shouldClose, true);
 });

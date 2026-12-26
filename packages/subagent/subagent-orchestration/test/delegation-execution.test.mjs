@@ -467,11 +467,11 @@ test("implementation 普通续聊收敛为只读权限与只读提示词，不�
 
 test("implementation 预算与大参数写入放宽，未验证或测试失败时步内自动纠偏", async () => {
   const implDefaults = budgetLimits("implementation", {}, 128_000);
-  assert.equal(implDefaults.steps, 24);
-  assert.equal(implDefaults.toolCalls, 36);
+  assert.equal(implDefaults.steps, 96);
+  assert.equal(implDefaults.toolCalls, 192);
   assert.equal(implDefaults.tokens, Math.min(MAX_TASK_TOKENS, 256_000));
   assert.equal(parseTaskContract({ task: "大预算执行", role: "implementation", budget: { toolCalls: 48, tokens: 200_000 } }).budget.toolCalls, 48);
-  assert.throws(() => parseTaskContract({ task: "只读超工具上限", role: "research", budget: { toolCalls: 30 } }), /toolCalls/);
+  assert.throws(() => parseTaskContract({ task: "只读超工具上限", role: "research", budget: { toolCalls: 385 } }), /toolCalls/);
 
   const service = new SubagentOrchestrator();
   const session = store.createSession("u");
@@ -520,7 +520,7 @@ test("implementation 预算与大参数写入放宽，未验证或测试失败�
     ).finished;
     assert.equal(task.status, "completed");
     assert.ok(reminded);
-    assert.ok(maxOutSeen > 4_096);
+    assert.equal(maxOutSeen, 0);
     assert.equal(commandRuns, 2);
     assert.equal((await readFile(path.join(workspace, "large.ts"), "utf8")).length, bigBody.length);
   } finally { sandbox.sandboxInfo = realMode; restore(); await service.close(); }

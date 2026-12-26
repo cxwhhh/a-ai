@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { getProject } from "../../application/projects/src/projects";
 import { readProjectRules } from "../../application/projects/src/rules";
 import { getSettings } from "../../application/settings/src/settings";
-import { getProvider } from "../../llm/src/index";
+import { createConversationTrace } from "../../conversation-trace/src/recorder";
+import { getProvider, makeSubagentResolver } from "../../llm/src/index";
 import { currentOption } from "../../protocol/src/lib/settings";
 import { unavailableTools } from "../../sandbox/src/sandbox";
 import { agentSessions } from "../../session/src/agent-session";
@@ -22,6 +24,20 @@ export async function backgroundContext(owner: TaskOwner) {
   const selection = resolveModelSelection(sessionId, userId, defaults);
   const settings = { ...defaults, currentModel: selection.model, reasoningEffort: selection.effort };
   const projectRules = await readProjectRules(workspaceOf(userId), getProject(session.projectId, userId)?.rulesFile);
-  return { ...owner, session, workspace: scope.workspace, disabled, projectRules,
-    provider: getProvider(settings), contextWindow: currentOption(settings).contextWindow };
+  return {
+    ...owner, session, workspace: scope.workspace, disabled, projectRules,
+    provider: getProvider(settings), contextWindow: currentOption(settings).contextWindow,
+    resolveProvider: makeSubagentResolver(settings, getProvider),
+    commandApproval: settings.commandApproval,
+    // 后台恢复拥有独立的 Trace 记录器，避免重连后黑盒执行无法审计。
+    trace: {
+      recorder: createConversationTrace({
+        sessionId,
+        runId: `background-restore:${randomUUID()}`,
+        inputId: `background-restore:${randomUUID()}`,
+        ...selection,
+      }),
+      step: 1,
+    },
+  };
 }

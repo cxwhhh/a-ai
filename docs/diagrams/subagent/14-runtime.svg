@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="3600" height="2520" viewBox="0 0 1600 1120" role="img" aria-labelledby="title desc">
+<title id="title">多智能体工作流执行与恢复</title>
+<desc id="desc">单 Host 的计划登记、调度、等待、提交与后台接管</desc>
+<rect width="1600" height="1120" fill="#f1f6f8"/>
+<text x="40" y="46" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="700" fill="#326b91">A.AI  /  SUBAGENT     •     14     /     RUNTIME</text>
+<text x="40" y="104" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="41" font-weight="700" fill="#18374b">多智能体工作流执行与恢复</text>
+<text x="1560" y="94" text-anchor="end" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="700" fill="#326b91">已实现  ·  7b764b5 + 工作区变更  ·  2026-12-25</text>
+<rect x="40" y="143" width="124" height="155" rx="13" fill="#244760"/>
+<text x="102" y="209" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">01</text>
+<text x="102" y="247" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">计划</text>
+<rect x="188" y="143" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="209" y="185" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">SubagentOrchestrator</text>
+<text x="209" y="229" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">保留原入口与参数</text>
+<text x="209" y="264" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">WorkflowEngine.startPlan</text>
+<path d="M624 220h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="659" y="143" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="680" y="185" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">PlanCompiler.compile</text>
+<text x="680" y="229" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">解析分工、依赖与阶段输入</text>
+<text x="680" y="264" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">拒绝循环、重复、未知来源</text>
+<path d="M1095 220h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="1130" y="143" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="1151" y="185" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">registerAssignments</text>
+<text x="1151" y="229" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">同一事务核对权限和写序</text>
+<text x="1151" y="264" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">登记兼容行、工作流与计划</text>
+<rect x="40" y="325" width="124" height="155" rx="13" fill="#244760"/>
+<text x="102" y="391" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">02</text>
+<text x="102" y="429" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">调度</text>
+<rect x="188" y="325" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="209" y="367" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">TaskScheduler.queueAfter</text>
+<text x="209" y="411" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">订阅直接上游的完成信号</text>
+<text x="209" y="446" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">改图撤销旧等待，检查任务版本</text>
+<path d="M624 402h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="659" y="325" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="680" y="367" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">claimQueued / claim</text>
+<text x="680" y="411" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">pending → ready → active</text>
+<text x="680" y="446" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">创建唯一活动尝试，记录输入版本</text>
+<path d="M1095 402h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="1130" y="325" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="1151" y="367" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">TaskScheduler.launch</text>
+<text x="1151" y="411" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">绑定取消信号与超时</text>
+<text x="1151" y="446" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">ChildCapacity 分配模型额度</text>
+<rect x="40" y="507" width="124" height="155" rx="13" fill="#244760"/>
+<text x="102" y="573" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">03</text>
+<text x="102" y="611" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">等待</text>
+<rect x="188" y="507" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="209" y="549" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">park</text>
+<text x="209" y="593" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">模型排队、审批、消息、最终输入</text>
+<text x="209" y="628" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">保存等待标识与恢复位置</text>
+<path d="M624 584h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="659" y="507" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="680" y="549" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">resume_step / resume_check</text>
+<text x="680" y="593" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">匹配任务、执行代次与等待标识</text>
+<text x="680" y="628" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">继续执行或返回验收阶段</text>
+<path d="M1095 584h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="1130" y="507" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="1151" y="549" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">replaceStage</text>
+<text x="1151" y="593" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">阶段输入换版，旧尝试失效</text>
+<text x="1151" y="628" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">只读分支沿用剩余预算重算一次</text>
+<rect x="40" y="689" width="124" height="155" rx="13" fill="#244760"/>
+<text x="102" y="755" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">04</text>
+<text x="102" y="793" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">提交</text>
+<rect x="188" y="689" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="209" y="731" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">child-runner</text>
+<text x="209" y="775" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">检查证据、验收项与写后验证</text>
+<text x="209" y="810" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">提交候选，核对正式输入</text>
+<path d="M624 766h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="659" y="689" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="680" y="731" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">TaskMachine.reduce</text>
+<text x="680" y="775" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">检查状态和转换条件</text>
+<text x="680" y="810" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">拒绝迟到回调与越序事件</text>
+<path d="M1095 766h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="1130" y="689" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="1151" y="731" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#244760">finishWorkflow</text>
+<text x="1151" y="775" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">事务内提交快照、事件、旧状态</text>
+<text x="1151" y="810" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">成功后才登记正式输出版本</text>
+<rect x="40" y="871" width="124" height="155" rx="13" fill="#206861"/>
+<text x="102" y="937" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">05</text>
+<text x="102" y="975" text-anchor="middle" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="23" font-weight="700" fill="white">恢复</text>
+<rect x="188" y="871" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="209" y="913" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#206861">ParentDelegation.close(true)</text>
+<text x="209" y="957" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">正常结束时移交后台组</text>
+<text x="209" y="992" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">持久记录移交状态与原期限</text>
+<path d="M624 948h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="659" y="871" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="680" y="913" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#206861">interruptWorkflow</text>
+<text x="680" y="957" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">撤销旧尝试，核查外部操作</text>
+<text x="680" y="992" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">未确认的写入继续隔离</text>
+<path d="M1095 948h27m-9 -8l9 8 -9 8" stroke="#63869b" fill="none" stroke-width="3"/>
+<rect x="1130" y="871" width="430" height="155" rx="13" fill="white" stroke="#c6d8e1" stroke-width="1.5"/>
+<text x="1151" y="913" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="22" font-weight="700" fill="#206861">restoreBackground</text>
+<text x="1151" y="957" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">重查授权、预算、依赖和写锁</text>
+<text x="1151" y="992" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#314e62">安全接管沿用任务 ID，增加代次</text>
+<text x="40" y="1080" text-anchor="start" font-family="Hiragino Sans GB,Heiti SC,PingFang SC,sans-serif" font-size="19" font-weight="400" fill="#326b91">旧工具和信箱继续使用 subagent_tasks.id   ·   workflow_events.seq 按工作流递增   ·   等待期间释放模型额度</text>
+</svg>

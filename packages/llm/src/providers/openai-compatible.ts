@@ -134,11 +134,19 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
 /* ---------------- 格式转换 ---------------- */
 
+/**
+ * 仅用于重放历史调用。非法参数已产生工具错误回执，严格网关却会先拒绝整轮请求。
+ * 出站时用空对象占位，保留调用 ID 和错误回执供模型纠正。禁止用于执行或覆盖存储原文。
+ */
+export function replayArguments(raw: string): string {
+  return typeof raw === "string" && isCompleteJson(raw) ? raw : "{}";
+}
+
 function toOpenAI(m: ChatMessage, sendReasoning: boolean) {
   if (m.role === "assistant") {
     const out: Record<string, unknown> = { role: "assistant", content: m.content || (m.toolCalls?.length ? null : "") };
     if (m.toolCalls?.length) {
-      out.tool_calls = m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.arguments } }));
+      out.tool_calls = m.toolCalls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: replayArguments(c.arguments) } }));
     }
     if (sendReasoning && m.reasoning) out.reasoning_content = m.reasoning;
     return out;

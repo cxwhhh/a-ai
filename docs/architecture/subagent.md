@@ -7,7 +7,7 @@
 
 2026-12-24 起，旧图中的批量收齐路径对应默认 `dispatch=all`。`async` 先登记，父模型通过管理工具收取结果。`background` 独立计时，跨轮写入需要显式声明并通过既有审批。具体执行与限制见[编排分章](subagent-02-orchestration.md)。
 
-下一版[多 Agent 核心架构](subagent-11-core.md)、[任务状态机](subagent-12-state.md)和[任务拆解](subagent-13-planning.md)为设计提案。以下内容仍描述当前运行时。
+2026-12-25 · `7b764b5` 加本地修改。新任务经过 [WorkflowEngine](subagent-11-core.md#runtime)、[TaskMachine](subagent-12-state.md) 和 [PlanCompiler](subagent-13-planning.md)。[图 14](../diagrams/subagent/14-runtime.svg) 展示已接入路径，图 11 至 13 仍为目标设计。
 
 ## 1. 模块分层与边界
 
@@ -26,7 +26,7 @@
 
 | 层级 | 对象 | 边界 |
 |---|---|---|
-| Host | SubagentOrchestrator | bootstrap 创建，持有 running/pendingApprovals/writeLocks，关闭时 abort+等待 |
+| Host | SubagentOrchestrator 继承 WorkflowEngine | bootstrap 创建，引擎持有 running/pendingApprovals/writeLocks，关闭时 abort+等待 |
 | 父轮 | ParentDelegation | 父轮 runAgent 创建；共享 deadline、查询和事实归属 |
 | 子尝试 | TaskRecord / RunningTask | TaskRecord 可持久化；RunningTask 仅进程内 |
 | 子步骤 | ChatMessage / ToolCall / Evidence | 模型请求、工具回执及证据 ID；预算逐步消耗 |

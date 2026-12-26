@@ -10,6 +10,7 @@ import { api } from "../../lib/client";
 import { emptyLiveStore, LiveStoreContext } from "../../lib/live";
 import { ChatPane } from "../chat/ChatPane";
 import { Canvas } from "../outputs/Canvas";
+import { formatSubagentStatus } from "./SubagentTasks";
 import type { SubagentSelection } from "./SubagentThreads";
 import "./SubagentConversation.css";
 
@@ -144,6 +145,22 @@ export function SubagentConversation({ sessionId, selected, sendKey, modKey, arc
     finally { setSending(false); }
   }
 
+  async function acknowledgeWrites() {
+    setSending(true);
+    setError(null);
+    try {
+      const { task: updated } = await api.acknowledgeSubagentWrites(sessionId, attemptId);
+      setTask((current) => current?.id === attemptId ? {
+        ...updated,
+        messages: current.messages,
+        revisionVerification: current.revisionVerification,
+        writeVerifications: current.writeVerifications,
+        writeReviewPending: false,
+      } : current);
+    } catch (error) { setError(error instanceof Error ? error.message : "无法解除文件锁定"); }
+    finally { setSending(false); }
+  }
+
   async function setChatActive(active: boolean) {
     setSending(true);
     setError(null);
@@ -165,6 +182,10 @@ export function SubagentConversation({ sessionId, selected, sendKey, modKey, arc
   }
 
   const closePopup = () => setView(null);
+  const liveStatusNotice = task && (running || task.status === "queued") && task.workflow &&
+    (task.workflow.state === "waiting" || task.workflow.state === "verifying" || task.workflow.state === "stopping")
+    ? formatSubagentStatus(task.status, task.workflow, Boolean(task.pendingApproval))
+    : undefined;
   const chat = <section className="viewer subagent-chat-view" aria-label="子 Agent 对话">
     <LiveStoreContext.Provider value={emptyLiveStore}>
       <ChatPane title={selected.name} embedded={{ icon: subagentIcon(selected.id), close: popupOpen ? closePopup : onClose, ended: !canSend,
@@ -174,11 +195,18 @@ export function SubagentConversation({ sessionId, selected, sendKey, modKey, arc
         notice: verification ? <p className="panel-empty" role="status">
           {revisionStatus[verification.status]} {verificationPath && <button type="button" className="btn ghost"
             onClick={() => openFile(verificationPath)}>打开文件</button>}
-        </p> : writeVerifications ? <div className="panel-empty" role="status">
-          {writeVerifications.map((item) => <div key={item.path}>
+        </p> : writeVerifications || task?.writeReviewPending || liveStatusNotice ? <div className="panel-empty" role="status">
+          {liveStatusNotice && <div>当前状态：{liveStatusNotice}{task?.workflow && task.workflow.epoch > 0 ? `（第 ${task.workflow.epoch} 代）` : ""}</div>}
+          {writeVerifications?.map((item) => <div key={item.path}>
             <code>{item.path}</code> · {revisionStatus[item.status]}{" "}
             <button type="button" className="btn ghost" onClick={() => openFile(item.path)}>打开文件</button>
           </div>)}
+          {task?.writeReviewPending && <div>
+            中断后文件写入处于保护锁定状态，核对磁盘文件后可解除锁定。{" "}
+            {!archived && <button type="button" className="btn ghost" disabled={sending} onClick={() => void acknowledgeWrites()}>
+              已核对，解除文件锁定
+            </button>}
+          </div>}
         </div> : undefined,
         action: task && !running && task.status !== "queued" && canResume ? <>
           {canRetryInThread &&

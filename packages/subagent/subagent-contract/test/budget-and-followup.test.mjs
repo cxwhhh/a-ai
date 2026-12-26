@@ -24,19 +24,25 @@ function useAllExecTools() {
   return () => Object.assign(registry, saved);
 }
 
-test("role-budget 与 parseTaskContract 按角色分配步数、工具次数和 256k 累计预算上限", () => {
-  // 只读角色保持 16 默认 / 24 上限，默认 tokens 等于 max(48k, contextWindow)
+test("role-budget 与 parseTaskContract 区分默认预留与显式累计预算，约束工具和步数", () => {
+  // 所有角色使用统一步数，保留目标预算预留量
   assert.deepEqual(
     { steps: budgetLimits("research", {}, 32_000).steps, toolCalls: budgetLimits("research", {}, 32_000).toolCalls, tokens: budgetLimits("research", {}, 32_000).tokens },
-    { steps: 8, toolCalls: 16, tokens: 48_000 },
+    { steps: 96, toolCalls: 192, tokens: 48_000 },
   );
   assert.equal(budgetLimits("review", {}, 128_000).tokens, 128_000);
   assert.equal(budgetLimits("analysis", { tokens: 12_000 }, 128_000).tokens, 12_000);
 
-  // implementation 角色默认 24 步、36 工具次数（上限 48），默认累计额度按双倍窗口且不超过 MAX_TASK_TOKENS
+  // 执行分支仍按双倍窗口估算目标预留
   const impl128k = budgetLimits("implementation", {}, 128_000);
-  assert.equal(impl128k.steps, 24);
-  assert.equal(impl128k.toolCalls, 36);
+  assert.equal(impl128k.steps, 96);
+  assert.equal(impl128k.timeoutMs, 1_200_000);
+  assert.equal(budgetLimits("implementation", { timeoutMs: 600_000 }, 128_000).timeoutMs, 600_000);
+  assert.equal(impl128k.unlimitedTokens, true);
+  assert.equal(budgetLimits("implementation", { tokens: 1000 }, 128_000).unlimitedTokens, undefined);
+  assert.throws(() => parseTaskContract({ task: "越权预算", budget: { unlimitedTokens: true } }), /未知预算/);
+  assert.throws(() => parseTaskContract({ task: "过多步数", budget: { steps: 97 } }), /steps/);
+  assert.equal(impl128k.toolCalls, 192);
   assert.equal(impl128k.tokens, 256_000);
   assert.equal(budgetLimits("implementation", {}, 200_000).tokens, MAX_TASK_TOKENS);
   assert.equal(budgetLimits("implementation", {}, 32_000).tokens, 64_000);
@@ -45,8 +51,8 @@ test("role-budget 与 parseTaskContract 按角色分配步数、工具次数和 
 
   // 契约边界校验
   assert.equal(parseTaskContract({ task: "大执行", role: "implementation", budget: { steps: 24, toolCalls: 48, tokens: 256_000 } }).budget.toolCalls, 48);
-  assert.throws(() => parseTaskContract({ task: "超工具数", role: "implementation", budget: { toolCalls: 49 } }), /toolCalls/);
-  assert.throws(() => parseTaskContract({ task: "只读超工具数", role: "review", budget: { toolCalls: 25 } }), /toolCalls/);
+  assert.throws(() => parseTaskContract({ task: "超工具数", role: "implementation", budget: { toolCalls: 385 } }), /toolCalls/);
+  assert.throws(() => parseTaskContract({ task: "只读超工具数", role: "review", budget: { toolCalls: 385 } }), /toolCalls/);
   assert.throws(() => parseTaskContract({ task: "超 token 上限", role: "implementation", budget: { tokens: MAX_TASK_TOKENS + 1 } }), /tokens/);
 });
 
@@ -79,7 +85,7 @@ test("capabilityScope 在 readOnlyFollowup 下彻底屏蔽执行工具，并按�
         ROLES.implementation.tools,
         { workspace, disabled: {}, readOnlyFollowup: true },
       ),
-      /只有 implementation 可声明 writePaths/,
+      /只读续聊不能声明 writePaths/,
     );
 
     // 2) 正常 implementation 在三种沙箱模式下的能力差异

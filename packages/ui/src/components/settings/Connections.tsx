@@ -186,7 +186,8 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
   const toggleFetched = (id: string) =>
     set({ models: has(id) ? c.models.filter((m) => m.id !== id) : [...c.models.filter((m) => m.id.trim()), { id, contextWindow: defCtx }] });
 
-  const validationError = need(c);
+  const validationError = need(c) || (c.maxConcurrency !== undefined &&
+    (!Number.isInteger(c.maxConcurrency) || c.maxConcurrency < 1 || c.maxConcurrency > 64) ? "子 Agent 并发上限须为 1 至 64 的整数" : "");
 
   return (
     <div className="cx-form">
@@ -308,6 +309,15 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
                 ))}
               </div>
             )}
+            <div className="cx-opt">
+              <div>
+                <div className="cx-opt-label">子 Agent 并发上限</div>
+                <div className="form-note">此连接的所有模型共享，留空默认 6。实际并发受服务端额度限制。</div>
+              </div>
+              <input className="set-input num" aria-label="子 Agent 并发上限" type="number" min={1} max={64}
+                placeholder="默认" value={c.maxConcurrency ?? ""}
+                onChange={(e) => set({ maxConcurrency: e.target.value === "" ? undefined : Number(e.target.value) })} />
+            </div>
             {c.preset === "deepseek" && (
               <div className="cx-opt">
                 <div>

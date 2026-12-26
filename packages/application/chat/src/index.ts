@@ -23,6 +23,7 @@ import { toolStatus, type AgentEvent, type StoredMessage } from "../../../protoc
 import type { AgentTurnOutcome } from "../../../protocol/src/agent-events";
 import { splitAttachments } from "../../../protocol/src/lib/attachments";
 import { currentOption } from "../../../protocol/src/lib/settings";
+import { makeSubagentResolver } from "../../../llm/src/index";
 import { MAX_TASK_REQUIREMENTS_CHARS, taskRequirementsUpdate } from "../../../protocol/src/lib/task-requirements";
 import { addMessage, newId, setMultiAgent } from "../../../storage/src/store";
 import { openChatAgent } from "./agent-session";
@@ -287,6 +288,7 @@ export async function submitChat(req: Request, userId: string, services: {
           disabledTools: { ...(await unavailableTools()), ...(settings.skills ? {} : { load_skill: "技能功能已在设置里关闭" }) },
           // 上下文长度决定什么时候压缩历史（见 src/lib/agent/context.ts）
           contextWindow: currentOption(settings).contextWindow,
+          resolveSubagentProvider: makeSubagentResolver(settings, runtime.models),
           subagents: services.subagents,
           multiAgent: !!(project || s.multiAgent),
         })) {
