@@ -347,6 +347,16 @@ test("workbenchReducer 正确处理三段切换、多页签驻留、导航栈与
   assert.equal(state.activeSection, "agents");
   assert.equal(state.tabCache[fileTab.id].canvasMode, "diff");
 
+  // 只有子对话加号打开的文件选择器绑定当前子线程，关闭后普通快捷键不沿用它。
+  state = workbenchReducer(state, { type: "SET_QUICK_OPEN", open: true, fromSubagent: true });
+  assert.deepEqual(state.quickOpen, { subagentTabId: subTab.id });
+  assert.equal(state.tabs.length, 2);
+  state = workbenchReducer(state, { type: "SET_QUICK_OPEN", open: false });
+  assert.equal(state.quickOpen, false);
+  state = workbenchReducer(state, { type: "SET_QUICK_OPEN", open: true });
+  assert.equal(state.quickOpen, true);
+  state = workbenchReducer(state, { type: "SET_QUICK_OPEN", open: false });
+
   // 设置联动分屏后，GO_BACK 优先关闭联动文件，再次 GO_BACK 返回上一页签
   state = workbenchReducer(state, { type: "SET_LINKED_VIEW", tabId: subTab.id, view: { type: "file", path: "README.md" } });
   state = workbenchReducer(state, { type: "GO_BACK" });

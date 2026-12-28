@@ -26,7 +26,12 @@
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   padding: 12px;
 }
-.sc-error { color: var(--danger); margin: 0; }
+.subagent-console .sc-error {
+  display: flex; align-items: flex-start; gap: 8px;
+  color: var(--danger); margin: 0;
+}
+.sc-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.sc-error > .icon-btn { margin: -4px -6px 0 0; }
 
 /* 统计总览卡片网格 */
 .sc-stats {

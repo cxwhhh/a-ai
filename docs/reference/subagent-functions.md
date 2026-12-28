@@ -290,3 +290,9 @@
 - `packages/subagent/subagent-child/src/scoped-tool-executor.ts` 的 `executeScopedTool` 异步传递现有 `ResearchContext.contextWindow?: number`，无新模型参数。`documentExcerpt(raw: string, offset: unknown)` 同步解析为 `{text: string, next: string}`，非文档回执返回 undefined。next 只用于模型提示。
 - `packages/subagent/subagent-child/src/child-runner.ts` 读取成功文件页时保留完整 JSON，文档保留 text，其余回执受 `packages/subagent/subagent-recovery/src/runtime-types.ts` 的 `MAX_TOOL_RECEIPT_CHARS = 64000` 限制。本任务持有的 `excerpts: Map<string, string>` 按证据编号保存可供回读的内容。回读只访问当前 Map，不跨任务共享，无新增持久化表。
 - `packages/subagent/subagent-guardrails/src/context-boundary.ts` 的 `readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMap<string, string>, contextWindow?: number): string` 同步返回带编号的文本。窗口由 child-runner 提供，省略时使用默认大页。按 evidenceId、可选 query 和 offset（码点，默认 0）定位，不可用、未命中、已到末尾或窗口不足会抛错。与主轮历史共用默认回读长度及 token 预算函数。
+
+## 2026-12-28 · 子对话菜单与关闭提示（e006e16 工作区）
+
+- `packages/ui/src/components/chat/ChatPane.tsx` 的 `ComposerMenu` 为浏览器内同步回调接口，必填 `onOpenWorkspace(): void` 与 `onOpenSettings(tab: "skills" | "memory" | "agent"): void`，无缺省实现。`Workspace.tsx` 构造，`RightWorkbench.tsx` 和 `SubagentConversation.tsx` 透传，主子 ChatPane 共用。上传仍走当前实例 onAttach。syncAddMenuPos 读取已挂载菜单高度、按钮矩形及窗口尺寸，打开或调整窗口时更新位置，关闭后沿用原监听器清理。
+- `packages/ui/src/components/workspace/workbench-fsm.ts` 的 SET_QUICK_OPEN 增加 `fromSubagent?: boolean`，省略时走普通路径。`RightWorkbenchState.quickOpen` 必填，类型为 `boolean | { subagentTabId: string }`，初始 false，普通打开为 true。来源是当前活动的子页签时记录其字符串 id。Workspace 使用该 id 选择 SET_LINKED_VIEW 或 openView，关闭和会话恢复清为 false，toPersistedWorkbench 不序列化此字段。
+- `packages/ui/src/components/subagent/SubagentConsole.tsx` 中 `dismissedLoadError: string` 初始为空，仅保存当前被关闭的加载错误文本。与 props.error 相等时隐藏加载提示。上游错误变化、手动刷新或会话重挂载后重置。操作错误通过 setActionError 清空，下一次失败可再次显示。上述界面状态均不进入模型输入、服务端任务记录或跨进程协议。

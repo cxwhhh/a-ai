@@ -52,6 +52,12 @@ function toTurns(messages: StoredMessage[]): Turn[] {
   return turns;
 }
 
+/** 主、子输入框共用菜单动作，文件上传仍由各自的 onAttach 接收。 */
+export interface ComposerMenu {
+  onOpenWorkspace(): void;
+  onOpenSettings(tab: "skills" | "memory" | "agent"): void;
+}
+
 export function ChatPane(props: {
   title?: string;
   embedded?: { icon: string; hideHeader?: boolean; ended?: boolean; placeholder?: string; action?: ReactNode; notice?: ReactNode; composerTop?: ReactNode;
@@ -91,10 +97,7 @@ export function ChatPane(props: {
   /** Workspace 提供主会话的模型菜单、添加弹窗动作和输入框下方的上下文状态。 */
   modelSelector?: ReactNode;
   contextStatus?: ReactNode;
-  composerMenu?: {
-    onOpenWorkspace?(): void;
-    onOpenSettings?(tab: "skills" | "memory" | "agent"): void;
-  };
+  composerMenu: ComposerMenu;
   modKey: string;
   onSend(): void;
   queue: AgentQueueItem[];
@@ -307,8 +310,10 @@ export function ChatPane(props: {
     const trigger = attachBtnRef.current;
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
+    // 新建子对话的输入框居中，矮窗口里菜单可能超出顶部，必要时向下挪到可视范围内。
+    const height = addMenuRef.current?.offsetHeight ?? 0;
     setAddMenuPos({
-      bottom: Math.max(12, window.innerHeight - rect.top + 8),
+      bottom: Math.max(12, Math.min(window.innerHeight - rect.top + 8, window.innerHeight - height - 10)),
       left: Math.max(10, Math.min(window.innerWidth - 178, rect.left)),
     });
   }, []);
@@ -329,8 +334,9 @@ export function ChatPane(props: {
       setAddMenuPos(null);
       return;
     }
-    syncAddMenuPos();
-  }, [addMenuMounted, syncAddMenuPos]);
+    // 退出动画期间再次点开时，菜单还在 DOM 内，上传附件或调整窗口可能已移动按钮。
+    if (addMenuOpen) syncAddMenuPos();
+  }, [addMenuMounted, addMenuOpen, syncAddMenuPos]);
 
   useEffect(() => {
     if (!addMenuOpen) return;
@@ -708,22 +714,7 @@ export function ChatPane(props: {
               }}
             />
               <InputGroupAddon className="prompt-toolbar">
-                {props.embedded?.allowAttach && <>
-                  <InputGroupButton
-                    className="prompt-circle prompt-attach"
-                    disabled={props.archived}
-                    aria-label="上传图片或文件"
-                    title="上传图片或文件"
-                    onClick={() => fileRef.current?.click()}
-                  >
-                    <IClip width={15} height={15} aria-hidden />
-                  </InputGroupButton>
-                  <input ref={fileRef} type="file" multiple accept={ACCEPT} hidden onChange={(e) => {
-                    if (e.target.files?.length) props.onAttach([...e.target.files]);
-                    e.target.value = "";
-                  }} />
-                </>}
-                {!props.embedded && <>
+                {(!props.embedded || props.embedded.allowAttach) && <>
                   <InputGroupButton
                     ref={attachBtnRef}
                     className="prompt-circle prompt-attach"
@@ -768,63 +759,59 @@ export function ChatPane(props: {
                           <IClip width={14} height={14} className="composer-add-ico" aria-hidden />
                           <strong>上传文件</strong>
                         </button>
-                        {props.composerMenu?.onOpenWorkspace && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="composer-add-item"
-                            onClick={() => {
-                              setAddMenuOpen(false);
-                              props.composerMenu?.onOpenWorkspace?.();
-                            }}
-                          >
-                            <IFolder width={14} height={14} className="composer-add-ico" aria-hidden />
-                            <strong>工作区文件</strong>
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="composer-add-item"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            props.composerMenu.onOpenWorkspace();
+                          }}
+                        >
+                          <IFolder width={14} height={14} className="composer-add-ico" aria-hidden />
+                          <strong>工作区文件</strong>
+                        </button>
                       </div>
 
-                      {props.composerMenu?.onOpenSettings && (
-                        <div className="composer-add-group">
-                          <div className="composer-add-label">工具设置</div>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="composer-add-item"
-                            onClick={() => {
-                              setAddMenuOpen(false);
-                              props.composerMenu?.onOpenSettings?.("skills");
-                            }}
-                          >
-                            <ISpark width={14} height={14} className="composer-add-ico" aria-hidden />
-                            <strong>技能管理</strong>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="composer-add-item"
-                            onClick={() => {
-                              setAddMenuOpen(false);
-                              props.composerMenu?.onOpenSettings?.("memory");
-                            }}
-                          >
-                            <IMemory width={14} height={14} className="composer-add-ico" aria-hidden />
-                            <strong>长期记忆</strong>
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className="composer-add-item"
-                            onClick={() => {
-                              setAddMenuOpen(false);
-                              props.composerMenu?.onOpenSettings?.("agent");
-                            }}
-                          >
-                            <ITerminal width={14} height={14} className="composer-add-ico" aria-hidden />
-                            <strong>运行与沙箱</strong>
-                          </button>
-                        </div>
-                      )}
+                      <div className="composer-add-group">
+                        <div className="composer-add-label">工具设置</div>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="composer-add-item"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            props.composerMenu.onOpenSettings("skills");
+                          }}
+                        >
+                          <ISpark width={14} height={14} className="composer-add-ico" aria-hidden />
+                          <strong>技能管理</strong>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="composer-add-item"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            props.composerMenu.onOpenSettings("memory");
+                          }}
+                        >
+                          <IMemory width={14} height={14} className="composer-add-ico" aria-hidden />
+                          <strong>长期记忆</strong>
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="composer-add-item"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            props.composerMenu.onOpenSettings("agent");
+                          }}
+                        >
+                          <ITerminal width={14} height={14} className="composer-add-ico" aria-hidden />
+                          <strong>运行与沙箱</strong>
+                        </button>
+                      </div>
                     </div>,
                     document.body,
                   )}

@@ -1090,7 +1090,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           }
           composerMenu={{
             onOpenWorkspace: () => dispatchWorkbench({ type: "SET_QUICK_OPEN", open: true }),
-            onOpenSettings: (tab) => setSettingsTab(tab),
+            onOpenSettings: setSettingsTab,
           }}
           modKey={modKey}
           onSend={() => void sendDraft()}
@@ -1208,6 +1208,10 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
               void api.saveSettings({ subagentModels: updated }).then((saved) => setSettings(saved)).catch(() => {});
             }}
             onManageModels={() => setSettingsTab("model")}
+            composerMenu={{
+              onOpenWorkspace: () => dispatchWorkbench({ type: "SET_QUICK_OPEN", open: true, fromSubagent: true }),
+              onOpenSettings: setSettingsTab,
+            }}
             subagents={{
               threads: subagentSession.threads,
               loading: subagentSession.loading,
@@ -1240,12 +1244,14 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
         </div>
       )}
       <QuickOpenModal
-        open={workbench.quickOpen}
+        open={!!workbench.quickOpen}
         fileSessionId={cur.id || draftFileSession}
         outputs={outputs}
         used={used}
         threads={subagentSession.threads}
-        onOpenView={openView}
+        onOpenView={typeof workbench.quickOpen === "object" && workbench.quickOpen.subagentTabId === activeTab?.id
+          ? (view) => dispatchWorkbench({ type: "SET_LINKED_VIEW", tabId: activeTab.id, view })
+          : openView}
         onOpenSubagent={openSubagent}
         onOpenSection={(section) => dispatchWorkbench({ type: "OPEN_SECTION", section })}
         onClose={() => dispatchWorkbench({ type: "SET_QUICK_OPEN", open: false })}

@@ -8,6 +8,7 @@ import { extOf, iconForExt } from "../../../../protocol/src/lib/outputs";
 import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
 import type { SubagentThread, TaskRecord } from "../../../../subagent/subagent-recovery/src/ownership-claim";
 import { cx } from "../../utils/cx";
+import type { ComposerMenu } from "../chat/ChatPane";
 import { FileExtBadge, KindIcon } from "../shared/KindIcon";
 import { IconPicker } from "../sidebar/IconPicker";
 import {
@@ -62,6 +63,7 @@ export function RightWorkbench(props: {
   settings: Settings;
   onUpdateSubagentModel(next: SubagentModelSelection | null): void;
   onManageModels(): void;
+  composerMenu: ComposerMenu;
   subagents: {
     threads: SubagentThread[];
     loading: boolean;
@@ -232,6 +234,7 @@ export function RightWorkbench(props: {
           />
         ) : activeTab.kind === "agents" ? (
           <SubagentConsole
+            key={props.sessionId}
             sessionId={props.sessionId}
             fileSessionId={props.fileSessionId}
             threads={subagents.threads}
@@ -274,6 +277,7 @@ export function RightWorkbench(props: {
             settings={props.settings}
             onUpdateSubagentModel={props.onUpdateSubagentModel}
             onManageModels={props.onManageModels}
+            composerMenu={props.composerMenu}
             linkedView={activeTab.linkedView}
             onLinkedViewChange={(view) => props.onLinkedViewChange(activeTab.id, view)}
             onSyncTask={subagents.syncTask}

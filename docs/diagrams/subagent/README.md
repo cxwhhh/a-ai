@@ -229,3 +229,40 @@ flowchart LR
   style B stroke-dasharray:5 3
   style C stroke-dasharray:5 3
 ```
+
+<a id="agent-composer-menu"></a>
+### 子对话菜单与管理提示（2026-12-28，e006e16 工作区）
+
+```mermaid
+flowchart LR
+  subgraph A["Stage I · 入口"]
+    M["主对话"] --> P["ChatPane 加号"]
+    C["子对话"] --> P
+    E["管理页错误"] --> D["关闭提示"]
+  end
+  subgraph B["Stage II · 处理"]
+    P --> U["各自的 onAttach"]
+    P --> S["设置页"]
+    P --> Q{"快速打开来源"}
+    D --> H["清除操作提示或隐藏加载错误"]
+  end
+  subgraph F["Stage III · 文件或产出"]
+    Q -->|当前子页签| L["SET_LINKED_VIEW"]
+    Q -->|普通打开| V["openView"]
+  end
+  classDef input fill:#475569,color:#fff
+  classDef core fill:#4F46E5,color:#fff
+  classDef check fill:#D97706,color:#fff
+  classDef run fill:#0D9488,color:#fff
+  classDef view fill:#7C3AED,color:#fff
+  classDef error fill:#E11D48,color:#fff
+  class M,C input
+  class P,D core
+  class Q check
+  class U,S run
+  class H,L,V view
+  class E error
+  style A stroke-dasharray:5 3
+  style B stroke-dasharray:5 3
+  style F stroke-dasharray:5 3
+```

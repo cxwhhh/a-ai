@@ -45,7 +45,8 @@ export interface RightWorkbenchState {
   tabs: WorkbenchTab[];
   activeTabId: string | null;
   navStack: NavEntry[];
-  quickOpen: boolean;
+  /** false 为关闭，true 为普通打开。子对话选文件时保留来源页签，避免切走并卸载草稿。 */
+  quickOpen: boolean | { subagentTabId: string };
   tabCache: Record<string, TabViewCache>;
 }
 
@@ -147,7 +148,7 @@ export type WorkbenchAction =
   | { type: "TOGGLE_MAXIMIZE" }
   | { type: "GO_BACK" }
   | { type: "CLOSE_WORKBENCH" }
-  | { type: "SET_QUICK_OPEN"; open: boolean }
+  | { type: "SET_QUICK_OPEN"; open: boolean; fromSubagent?: boolean }
   | { type: "RESTORE_SESSION"; persisted?: PersistedWorkbench; legacy?: { view: View | null; list: boolean }; validArtifactIds?: ReadonlySet<string>; resolveTitle?: (view: View) => string }
   | { type: "RESET_SESSION" };
 
@@ -364,8 +365,10 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
     }
     case "CLOSE_WORKBENCH":
       return { ...state, open: false, maximized: false, quickOpen: false };
-    case "SET_QUICK_OPEN":
-      return { ...state, quickOpen: action.open };
+    case "SET_QUICK_OPEN": {
+      const owner = action.open && action.fromSubagent && state.tabs.find(tab => tab.id === state.activeTabId && tab.kind === "subagent");
+      return { ...state, quickOpen: owner ? { subagentTabId: owner.id } : action.open };
+    }
     case "RESTORE_SESSION": {
       const valid = action.validArtifactIds;
       if (action.persisted) {

@@ -180,3 +180,7 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 
 - `packages/subagent/test/subagents.test.mjs` 的 modelOverride 与微调用例使用真实 read_file 和受控模型，解析证据前缀后的完整 JSON，并核对第 1501 行的 HTML 标记，再继续原有单文件微调和取消测试。
 - `packages/subagent/subagent-guardrails/test/context-compaction.test.mjs` 的 readEvidence 用例验证大窗口关键词读取至文末、8k 窗口按估算 token 缩页、页首尾连续、越权拒绝与压缩后的引文保留。
+
+## 2026-12-28 · 子对话菜单及管理提示（e006e16 工作区）
+
+`packages/ui/test/ui-logic.test.mjs` 在工作台导航用例检查子页签打开快速选择器时记录来源且页签数不变，关闭后普通打开不沿用来源。一次性 Chromium 夹具挂载 RightWorkbench，使用受控的重试、上传和菜单回调。覆盖 914px 深色和 345px 浅色、错误关闭与重现、相同加载错误隐藏、跨视图、新错误提示、键盘关闭、五项菜单、上传目标、草稿、归档禁用及聚焦弹窗。另以 390px 高度验证附件上传后快速重开菜单的位置。未向真实服务提交附件或操作用户任务。

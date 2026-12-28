@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { OutputItem, View } from "../../../../protocol/src/lib/outputs";
 import { extOf, iconForExt } from "../../../../protocol/src/lib/outputs";
 import type { SubagentThread, TaskRecord } from "../../../../subagent/subagent-recovery/src/ownership-claim";
@@ -8,7 +8,7 @@ import { api } from "../../lib/client";
 import { cx } from "../../utils/cx";
 import { FileTree } from "../outputs/FileTree";
 import { KindIcon } from "../shared/KindIcon";
-import { IChart, IChevron, IFolder, IPlus, IRetry, IStop, IThreads } from "../shared/Icons";
+import { IChart, IChevron, IFolder, IPlus, IRetry, IStop, IThreads, IX } from "../shared/Icons";
 import type { SessionContextSummary } from "../workspace/session-context";
 import { formatSubagentStatus, subagentRoleLabels } from "./SubagentTasks";
 import { ThreadName, type SubagentSelection } from "./SubagentThreads";
@@ -63,6 +63,10 @@ export function SubagentConsole(props: {
   const { threads, outputs, changes, enabled, archived } = props;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
+  // 同一次加载故障可能被轮询反复报告。恢复、换错或手动刷新后再允许提示。
+  const [dismissedLoadError, setDismissedLoadError] = useState("");
+  useEffect(() => { setDismissedLoadError(""); }, [props.error]);
+  const alert = actionError || (props.error !== dismissedLoadError ? props.error : "");
   const [view, setView] = useState<"threads" | "files" | "stats">("threads");
   const [fileTab, setFileTab] = useState<"tree" | "outputs">("tree");
   const [treeRev, setTreeRev] = useState(0);
@@ -200,7 +204,7 @@ export function SubagentConsole(props: {
             className="icon-btn"
             title="刷新子 Agent 状态"
             aria-label="刷新子 Agent 状态"
-            onClick={() => { props.onRefresh(); setTreeRev((n) => n + 1); }}
+            onClick={() => { setDismissedLoadError(""); props.onRefresh(); setTreeRev((n) => n + 1); }}
           >
             <IRetry width={14} height={14} />
           </button>
@@ -235,7 +239,15 @@ export function SubagentConsole(props: {
           </button>
         )}
 
-        {(actionError || props.error) && <p className="panel-empty sc-error" role="alert">{actionError || props.error}</p>}
+        {alert && (
+          <div className="panel-empty sc-error" role="alert">
+            <span>{alert}</span>
+            <button type="button" className="icon-btn" title="关闭错误提示" aria-label="关闭错误提示"
+              onClick={() => actionError ? setActionError("") : setDismissedLoadError(props.error)}>
+              <IX width={14} height={14} aria-hidden />
+            </button>
+          </div>
+        )}
 
         {view === "stats" ? (
           <section className="sc-stats" aria-label="子 Agent 统计数据">

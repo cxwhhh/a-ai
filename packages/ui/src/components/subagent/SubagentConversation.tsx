@@ -11,7 +11,7 @@ import type { TaskRecord } from "../../../../subagent/subagent-recovery/src/owne
 import { api } from "../../lib/client";
 import { emptyLiveStore, LiveStoreContext } from "../../lib/live";
 import { cx } from "../../utils/cx";
-import { ChatPane } from "../chat/ChatPane";
+import { ChatPane, type ComposerMenu } from "../chat/ChatPane";
 import { Canvas } from "../outputs/Canvas";
 import { ModelSelector } from "../shared/ModelPicker";
 import { IconPicker } from "../sidebar/IconPicker";
@@ -49,6 +49,7 @@ export function SubagentConversation(props: {
   settings: Settings;
   onUpdateSubagentModel(next: SubagentModelSelection | null): void;
   onManageModels(): void;
+  composerMenu: ComposerMenu;
   linkedView?: View | null;
   onLinkedViewChange(view: View | null): void;
   onSyncTask?(record: TaskRecord): void;
@@ -396,6 +397,7 @@ export function SubagentConversation(props: {
         <LiveStoreContext.Provider value={emptyLiveStore}>
           <ChatPane
             title={selected.name}
+            composerMenu={props.composerMenu}
             embedded={{
               icon: subagentIcon(selected.id || "draft"),
               hideHeader: true,

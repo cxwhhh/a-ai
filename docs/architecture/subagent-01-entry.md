@@ -73,3 +73,9 @@
 ## 2026-12-28 · 子 Agent 管理页（c805ad3 工作区）
 
 RightWorkbench 在 agents 页签挂载 SubagentConsole，线程来源仍为 useSubagentSession。管理页只切换组件正文，文件夹与统计不会派发 OPEN_TAB。默认线程列表共用 ThreadName，审批和异常提示跨视图保留。统计计算当前已加载的线程和会话产出，未加载的分页不计入。文件树按需挂载，useFile 在目录关闭或切换视图时取消读取。新建按钮只调用 onCreateSubagent，模型选择位于对话草稿。见[工作台线程视图](../diagrams/subagent/README.md#workspace-threads)。
+
+## 2026-12-28 · 管理页提示和子对话加号（e006e16 工作区）
+
+SubagentConsole 按会话挂载。停止和重试错误保存在组件内部，加载错误来自 useSubagentSession。关闭当前提示只影响展示，轮询、任务状态及上游关系不变。操作失败优先展示，关闭后仍可单独处理加载错误。相同加载错误持续发生时不重复提示，恢复或错误内容变化时解除隐藏。主动刷新可重新显示当前加载错误。
+
+主、子对话共用 ChatPane 的加号按钮、Portal 菜单和文件输入框实现，每个实例仍单独持有附件和草稿。Workspace 通过 RightWorkbench 和 SubagentConversation 传递菜单回调。三个设置入口打开现有全局设置页。子对话打开快速选择器时，workbenchReducer 在 quickOpen 记录来源子页签。选择文件或产出时，来源仍为活动页签就交给 SET_LINKED_VIEW，在现有子对话内查看。主对话和通用快捷键沿用 openView。见[交互图](../diagrams/subagent/README.md#agent-composer-menu)。
