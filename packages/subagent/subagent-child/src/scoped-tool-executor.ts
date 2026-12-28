@@ -8,7 +8,7 @@ import { resolvePath } from "../../../workspace/src/access";
 import { FILE_TOOLS, resolveRevisionFile, type CapabilityScope } from "../../subagent-guardrails/src/capability-scope";
 import type { TaskRecord } from "../../subagent-recovery/src/ownership-claim";
 import { ARTIFACT_TOOLS, WRITE_TOOLS } from "../../subagent-contract/src/role-budget";
-import { MAX_TOOL_RECEIPT_CHARS, type ResearchContext } from "../../subagent-recovery/src/runtime-types";
+import type { ResearchContext } from "../../subagent-recovery/src/runtime-types";
 import { SubagentRequestError } from "../../subagent-contract/src/task-contract";
 
 export interface ScopedToolAssignment {
@@ -97,6 +97,7 @@ export async function executeScopedTool(
       return { content: "当前执行环境未挂载产物面板通道，请使用 write_file 直接保存文件", isError: true, status: "denied", errorKind: "blocked" };
     }
     const result = await tool.run(args, {
+      contextWindow: ctx.contextWindow,
       sessionId: ctx.sessionId,
       userId: ctx.userId,
       projectId: ctx.projectId,
@@ -174,7 +175,8 @@ export function documentExcerpt(raw: string, offset: unknown) {
   try {
     const page = JSON.parse(raw) as { content?: unknown; totalChars?: unknown };
     if (typeof page.content !== "string") return;
-    const text = page.content.slice(0, MAX_TOOL_RECEIPT_CHARS);
+    // read_document 已按模型窗口分页，保留整页才能让下一段的偏移与实际读取量一致。
+    const text = page.content;
     const start = typeof offset === "number" ? Math.max(0, Math.floor(offset)) : 0;
     const nextOffset = start + text.length;
     return { text, next: text.length && typeof page.totalChars === "number" && nextOffset < page.totalChars

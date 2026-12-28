@@ -482,7 +482,7 @@ test("describeToolResult 提取 research 字段与无字段 preview；readToolRe
   assert.equal(researchMeta.fields.evidenceCount, 3);
   assert.equal(researchMeta.fields.unresolvedCount, 1);
 
-  const plainMeta = describeToolResult("custom_plain", "  第一行   说明  \n" + "正文".repeat(2_500));
+  const plainMeta = describeToolResult("custom_plain", "  第一行   说明  \n" + "正文".repeat(9_000));
   assert.equal(typeof plainMeta.fields.preview, "string");
   assert.ok(plainMeta.fields.preview.startsWith("第一行 说明 "));
   assert.ok(plainMeta.fields.preview.length <= 120);

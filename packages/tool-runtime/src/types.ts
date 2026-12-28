@@ -54,6 +54,8 @@ export interface ToolRegistry {
 
 /** 工具运行时能拿到的上下文 */
 export interface ToolContext {
+  /** 由实际调用模型提供，供读取工具缩小单页。未传时使用默认大页，模型参数不能覆盖。 */
+  contextWindow?: number;
   /** 本轮不可用的工具由服务端提供，加载目录与实际派发应保持一致。 */
   disabledTools?: Readonly<Record<string, string>>;
   sessionId: string;

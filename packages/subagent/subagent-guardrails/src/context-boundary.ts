@@ -1,6 +1,7 @@
 import type { ChatMessage, ToolSpec } from "../../../llm/src/types";
 import type { Session } from "../../../protocol/src/lib/shared";
 import { estimateRequest } from "../../../context-engine/src/context";
+import { DEFAULT_RECALL_CHARS, fitReadPage, readPageBudget } from "../../../protocol/src/lib/tool-result-budget";
 import { estimateTokens } from "../../../protocol/src/lib/tokens";
 import { SUBAGENT_REFERENCE_TAG } from "../../../protocol/src/lib/message-tags";
 import type { CapabilityScope } from "./capability-scope";
@@ -201,7 +202,8 @@ export function boundedContext(messages: ChatMessage[], tools: ToolSpec[] | unde
   return { messages: copy, tokens: total, compactedEvidence };
 }
 
-export function readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMap<string, string>) {
+/** 已压缩的证据按子模型窗口回读，保留证据编号与原文码点游标。 */
+export function readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMap<string, string>, contextWindow?: number) {
   const id = args.evidenceId;
   const source = typeof id === "string" ? excerpts.get(id) : undefined;
   if (!source) throw new Error("证据编号不在当前子任务的可用范围内");
@@ -218,8 +220,13 @@ export function readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMa
     const matchPoint = offset + Array.from(tailText.slice(0, matchUtf16)).length;
     start = Math.max(offset, matchPoint - 240);
   }
-  const end = Math.min(chars.length, start + 1_600);
-  return `[原文 ${id}]\n${chars.slice(start, end).join("")}${end < chars.length ? `\n（nextOffset=${end}）` : ""}`;
+  const size = Math.min(chars.length - start, DEFAULT_RECALL_CHARS);
+  const page = fitReadPage(size, readPageBudget(contextWindow), count => {
+    const end = start + count;
+    return `[原文 ${id}]\n${chars.slice(start, end).join("")}${end < chars.length ? `\n（nextOffset=${end}）` : ""}`;
+  });
+  if (!page) throw new Error("当前模型窗口过小，无法容纳证据原文");
+  return page;
 }
 
 export const CHILD_COMPACTION_PROMPT = `你是子任务上下文整理器。请把较早的执行步骤压缩成紧凑的工作态 JSON，供后续步骤继续完成同一任务。

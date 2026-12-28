@@ -175,3 +175,8 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 ## 2026-12-28 · 管理页浏览器检查（c805ad3 工作区）
 
 临时 Chromium 夹具挂载实际 RightWorkbench，检查 920px 深色、345px 浅色、图标次序、创建与选中回调、文件懒加载与刷新、切换统计、两种返回方式和工作区标签数。通过，夹具未纳入常驻单测。工作台状态回归见 `packages/ui/test/ui-logic.test.mjs`。
+
+## 2026-12-28 · 长文件和证据回读（aeed17d 工作区）
+
+- `packages/subagent/test/subagents.test.mjs` 的 modelOverride 与微调用例使用真实 read_file 和受控模型，解析证据前缀后的完整 JSON，并核对第 1501 行的 HTML 标记，再继续原有单文件微调和取消测试。
+- `packages/subagent/subagent-guardrails/test/context-compaction.test.mjs` 的 readEvidence 用例验证大窗口关键词读取至文末、8k 窗口按估算 token 缩页、页首尾连续、越权拒绝与压缩后的引文保留。

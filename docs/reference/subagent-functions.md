@@ -284,3 +284,9 @@
 
 - `packages/ui/src/components/subagent/SubagentThreads.tsx` 的 `ThreadName({task: SubagentThread})` 同步返回图标及省略名称的 JSX，供预览、汇总、管理页共用，无请求或定时器。
 - `packages/ui/src/components/subagent/SubagentConsole.tsx` 的 `SubagentConsole(props)` 在 agents 页签内同步渲染列表、文件或统计。顶部刷新触发 onRefresh 及 treeRev 递增。加号仅在 enabled 且未归档时调用 onCreateSubagent，模型选择随草稿对话显示。打开具体线程和文件走 onSelect、onOpenView。停止和重试仍由异步 stopTask、retryTask 管理，失败显示 actionError，finally 清 busyId。
+
+## 2026-12-28 · 子任务读取预算（aeed17d 工作区）
+
+- `packages/subagent/subagent-child/src/scoped-tool-executor.ts` 的 `executeScopedTool` 异步传递现有 `ResearchContext.contextWindow?: number`，无新模型参数。`documentExcerpt(raw: string, offset: unknown)` 同步解析为 `{text: string, next: string}`，非文档回执返回 undefined。next 只用于模型提示。
+- `packages/subagent/subagent-child/src/child-runner.ts` 读取成功文件页时保留完整 JSON，文档保留 text，其余回执受 `packages/subagent/subagent-recovery/src/runtime-types.ts` 的 `MAX_TOOL_RECEIPT_CHARS = 64000` 限制。本任务持有的 `excerpts: Map<string, string>` 按证据编号保存可供回读的内容。回读只访问当前 Map，不跨任务共享，无新增持久化表。
+- `packages/subagent/subagent-guardrails/src/context-boundary.ts` 的 `readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMap<string, string>, contextWindow?: number): string` 同步返回带编号的文本。窗口由 child-runner 提供，省略时使用默认大页。按 evidenceId、可选 query 和 offset（码点，默认 0）定位，不可用、未命中、已到末尾或窗口不足会抛错。与主轮历史共用默认回读长度及 token 预算函数。

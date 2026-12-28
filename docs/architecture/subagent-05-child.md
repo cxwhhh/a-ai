@@ -87,3 +87,7 @@ fact 只交接通过 assessResult 的事实。文件提交从写入检查点取�
 - `child-prompt.ts` 移除旧强制 JSON/取证样例与 `SIGNAL_SPEC` 提示，加入真实交付物（HTML/代码/网页产物而非强制 `.md`）与 `todo_write` 步骤规划引导。
 - `child-runner.ts` 与 `scoped-tool-executor.ts` 接入真实 `emitArtifact` 与 `projectId`（支持 `create_artifact` / `deploy_app`），取消 `workspace` 下 `write_file`/`edit_file` 的额外 `confirm` 确认，移除 `reviewCandidate`、`DelegatedLookups`、`agent_signal` 与 2.5s 流式同步写 SQLite 节流刷库。
 - `child-maintenance.ts` 同步简化压缩校验逻辑，保留预算与取消信号护栏。
+
+## 2026-12-28 · 读取回执（aeed17d 工作区）
+
+`executeScopedTool` 通过当前子任务的 ctx.contextWindow 向读取工具提供窗口。权限和路径核验先于实际读取。`child-runner.ts` 对成功的 read_file 保留整页 JSON，给模型的消息前加证据编号。read_document 由 documentExcerpt 取出整页正文，按原始 offset 和正文 UTF-16 长度计算续读提示。其它普通工具或错误回执最多保留 64000 个 UTF-16 单元。去重和总预算检查仍生效。证据压缩后可从本任务 excerpts 按编号读取，调用链见[工具运行时第 05 节](tool-runtime.md)。

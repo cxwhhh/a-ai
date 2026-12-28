@@ -88,3 +88,26 @@
 - `packages/tools/src/web-search.ts`：全部请求经 `fetchPublic` 发送；无 API Key 时默认 `google`（`parseGoogleHtml`）→ 失败/超时/验证码/空结果自动切换 `baidu`（`parseBaiduHtml`）；配置 `GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_CX`、`TAVILY_API_KEY` 或 `BRAVE_SEARCH_API_KEY` 时优先调用对应 API 并在失败后沿链回退。Agent 工具回执含 `{ query, engine, fallbackFrom?, results }`。另导出 `searchInternetGoogleFirst(query, options)` 供原有结构化搜索接口使用（右栏现用 [浏览器接口](browser.md)）：固定优先 Google（有 Google API Key/CX 时走官方 JSON API，否则走网页 HTML），失败/超时/空结果静默切换百度，返回仅含 `{ query, results }` 且报错文案中性，绝不向前端暴露引擎或切换过程。
 - `apps/server/src/routes/api/web-search/route.ts`：注册 `GET /api/web-search?q=...&limit=...`（需登录态校验、`Cache-Control: no-store`、`q` 非空且 ≤500 字符），调用 `searchInternetGoogleFirst`；成功仅返回 `{ query, results }`，全部失败返回 `502` 中性文案，取消返回 `499`。
 - `packages/tools/src/get-environment.ts`：新增 `sandboxNetwork`、`webToolsAvailable: true`、`networkNote`，避免模型因 `network: false` 误判为无法联网。
+
+## 2026-12-28 · 读取工具与内联预算（aeed17d 工作区）
+
+### 运行时字段与函数
+
+| 定义 | 类型和缺省行为 | 调用关系与生命周期 |
+| --- | --- | --- |
+| `packages/tool-runtime/src/types.ts` 的 `ToolContext.contextWindow?` | `number`，正数表示模型可用上下文总量，单位 token。省略时采用大页上限 | 主轮 `executeTurn` 把窗口写入本轮 `ExecCtx.contextWindow: number`，经 `execTool` 传给 `tool.run`。子轮由 `executeScopedTool` 从 `ResearchContext` 传入。进程内只读，不持久化，也不接受模型参数覆盖 |
+| `packages/protocol/src/lib/tool-result-budget.ts` 的 `readPageBudget(contextWindow?: number): number` | 有效窗口取 `min(48000, max(256, floor(window × 0.4)))`，否则 48000 | 单页估算预算，供生产端与存储判定共同读取。与整轮可用余额不同 |
+| 同文件 `fitReadPage<T>(size: number, budget: number, render: (size: number) => T): T \| undefined` | 首次渲染整页，超限后在正长度前缀中二分查找。纯文本直接计数，对象按序列化的 JSON 估算 | 同步无持久状态。每次重建结果与游标，不能容纳最小回执时交由调用方报错或切换为单行分片 |
+| 同文件 `safePageEnd(text: string, end: number): number` | 边界落在 UTF-16 代理对中间时退一位 | 文件和文档按原字符串切片使用。历史回读和子证据另按码点定位 |
+| `packages/storage/src/tool-results.ts` 的 `describeToolResult(name: string, content: string, contextWindow?: number): StoredMessage["toolResult"]` | 普通 16000，grep、glob、list_files、web_search、web_fetch 32000，read_file 和 read_document 48000，research、delegate_tasks、recover_subagent_tasks、manage_agents 4000。各档再取单页预算较小者 | 同步返回 undefined 表示内联。严格超限才生成 fields 和可选 preview，随正文同条落库，模型请求可使用指针。既有记录不批量重算 |
+| 同文件 `readToolResult(userId: string, sessionId: string, resultId: string, offset: number, limit: number, query?: string, targetSessionId?: string, contextWindow?: number)` | 同步读 SQLite 后返回页对象或 null。只有当前用户可读会话中未被替代的工具消息可见 | `readSavedToolResult.run` 校验参数且把不可读和不能容纳回执的情况转为工具错误。原消息不变，回读本身不再生成指针 |
+
+### 工具输入与回执
+
+- `packages/tools/src/files.ts` 的 `readFile.run` 读取 `path: string`。可选 `offset?: number` 是从 1 开始的行号，默认 1。`limit?: number` 默认 3000 行，最大 8000 行。新增 `column?: number` 为起始行从 0 开始的 UTF-16 偏移，默认 0，必须是行内安全整数且不能落在代理对中间。每页原文最多 160000 个 UTF-16 单元，行号与转义另计入 token。返回的 `startLine: number` 和 `endLine: number` 含首尾行。`nextOffset?: number` 仅在还有后文时出现。若同时有 `nextColumn?: number`，下一次传同一行及该列，例如 `{"path":"a.json","offset":1,"column":159999}`。两个游标随消息正文保存并可进入模型上下文，卸载时可提取进 fields。读取不锁定文件快照。
+- `packages/tools/src/documents.ts` 的 `readDocument.run` 异步提取文本，对提取结果按同一字符及 token 上限切片。`offset?: number` 默认 0，`nextOffset?: number` 为提取文本的 UTF-16 偏移，续读需保持相同 pages 和 sheet。读取工具均保留原路径授权与文件体积限制。
+- `packages/tools/src/read-tool-result.ts` 的 `readSavedToolResult.run` 接收 `resultId: string`、可选 `sessionId?: string`、`query?: string`（最长 200）、`offset?: number`（默认 0）、`limit?: number`（默认 64000，范围 1–160000）。`totalChars: number`、`nextOffset: number | null` 按原消息 Unicode 码点计，null 表示末页。query 按行返回首个命中附近最多 2048 码点，受 limit 和单页预算四分之一约束。`matches[].offset: number` 指片段在原文中的起点。命中列表与可读正文共同计费，`totalMatches` 统计从本次偏移可匹配的行数。跨页从首条未返回命中继续。
+
+### 测试索引
+
+`packages/context-engine/test/context.test.mjs` 覆盖各档临界值、主轮 2001 行实读、长行列游标、文档、密集匹配、单行尾部命中与默认及最大页。`context-edge-cases.test.mjs` 覆盖普通预览和权限，`context-stress.test.mjs` 覆盖委派结构、CRLF 与 emoji。子任务见 [子任务测试索引](subagent-tests.md)。

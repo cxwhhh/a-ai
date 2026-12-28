@@ -625,7 +625,7 @@ test("[回归#14&#16] validateSummary 与工具字段提取容忍内嵌围栏，
 
   // #14B: recover_subagent_tasks 含内嵌 ``` 时仍提取 branchCount / branches 且 delegationPreview 正常
   const bigRecover = "核验如下：\n```json\n" + JSON.stringify({
-    results: [{ taskId: "t1", name: "分支甲", status: "partial", summary: "片段：\n```\ncode()\n```\n" + "填充".repeat(1_800), facts: [], missingFactKeys: ["k1"] }],
+    results: [{ taskId: "t1", name: "分支甲", status: "partial", summary: "片段：\n```\ncode()\n```\n" + "填充".repeat(2_500), facts: [], missingFactKeys: ["k1"] }],
   }) + "\n```";
   const described = describeToolResult("recover_subagent_tasks", bigRecover);
   assert.equal(described.fields.branchCount, 1);

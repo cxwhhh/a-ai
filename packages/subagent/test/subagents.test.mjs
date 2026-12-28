@@ -52,7 +52,7 @@ test("控制台 modelOverride 覆盖与单文件微调（revision）正常工作
   const session = store.createSession("u");
   const owner = { sessionId: session.id, userId: "u" };
   const { workspace } = openSessionWorkspace("u", session.id);
-  await saveFile(path.join(workspace, "index.html"), "<h1>Old</h1>\n", "utf8");
+  await saveFile(path.join(workspace, "index.html"), "<!-- long child tool receipt 123456789 -->\n".repeat(1_500) + "<h1>Old</h1>\n", "utf8");
   const builtins = overrides["packages/tool-runtime/src/index.ts"];
   const saved = { ...builtins };
   builtins.findTool = (name) => [readText, editFile].find((t) => t.spec.name === name) ?? saved.findTool(name);
@@ -66,6 +66,9 @@ test("控制台 modelOverride 覆盖与单文件微调（revision）正常工作
         yield call("read_file", { path: "index.html" }, "r1");
         yield toolsDone;
       } else {
+        // 验证经过证据编号包装后，子模型仍能拿到 64k 字符之后的文件尾与完整 JSON。
+        const receipt = messages.find(m => m.toolCallId === "r1").content;
+        assert.match(JSON.parse(receipt.slice(receipt.indexOf("\n") + 1)).content, /<h1>Old<\/h1>$/);
         yield reply("已读取 index.html");
         yield done;
       }

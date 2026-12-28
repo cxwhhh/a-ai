@@ -46,3 +46,42 @@
 - **`web_search` 搜索链**：Agent 工具默认无 Key 时先试 Google（`parseGoogleHtml`），遇超时、网络错误、反爬验证或空结果自动切换百度（`parseBaiduHtml`），不再绕过验证码。
 - **工作台网页浏览**（2026-12-28，c805ad3 工作区）改由 [右栏浏览器](browser.md) 调用 POST /api/browser。原 GET /api/web-search 仍提供结构化搜索接口，右栏不再调用它。
 - **沙箱执行层**（`run_command` / `run_python`）支持 `docker`、`seatbelt`、`bwrap` 三种隔离后端统一读取设置页「沙箱联网」策略；断网时通过 `sandboxPrompt`、`networkHint` 与 `get_environment.networkNote` 显式提醒模型宿主联网工具仍可用。
+
+## 05　读取、内联与回读（2026-12-28，aeed17d 工作区）
+
+主轮将模型窗口经 ExecCtx 和 ToolContext 传给工具。文件 I/O 仍异步执行，拿到内容后在当前 JavaScript 调用栈同步切页。文件优先按完整行分页，只有第一行本身超限才使用列偏移。文档在解析后分页，历史结果先核验会话再按码点和匹配行分页。候选页包含最终行号、JSON 转义及续读位置，超预算会重新渲染较短前缀。常规整页只尝试一次。具体阈值见[读取工具字典](../reference/tool-runtime.md)。
+
+```mermaid
+flowchart LR
+  subgraph I["Stage I · 读取"]
+    A["主轮或子任务窗口"] --> B["readPageBudget"]
+    B --> C["fitReadPage 生成回执"]
+  end
+  subgraph II["Stage II · 主轮"]
+    C --> D{"describeToolResult"}
+    D -->|内联| E["正文进入请求"]
+    D -->|超限| F["原文与指针元数据同存"]
+    F -.按需回读.-> G["read_tool_result"]
+    G --> E
+  end
+  subgraph III["Stage III · 子任务"]
+    C --> H["证据与原文"]
+    H --> J["boundedContext"]
+    J -.节选后回读.-> K["read_evidence"]
+  end
+  classDef source fill:#475569,color:#fff
+  classDef core fill:#4F46E5,color:#fff
+  classDef check fill:#D97706,color:#fff
+  classDef run fill:#0D9488,color:#fff
+  classDef state fill:#7C3AED,color:#fff
+  class A source
+  class B,J core
+  class D check
+  class C,G,K run
+  class E,F,H state
+  style I stroke-dasharray:5 3
+  style II stroke-dasharray:5 3
+  style III stroke-dasharray:5 3
+```
+
+图中主轮判定适用于受卸载管理的工具。历史回读本身走内联白名单。两条路径都保留原有总预算检查。多个大页并行返回或历史接近窗口时，主轮仍可能压缩，子轮仍可能被裁成节选。分页控制的是模型输入，原文件仍整份读入内存，未引入后台线程、跨进程缓存或独立存储。

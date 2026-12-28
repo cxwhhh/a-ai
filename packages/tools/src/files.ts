@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import path from "node:path";
+import { fitReadPage, READ_PAGE_CHARS, readPageBudget, safePageEnd } from "../../protocol/src/lib/tool-result-budget";
 import { DATA_DIR } from "../../storage/src/db";
 import { resolvePath } from "../../workspace/src/access";
 import { hashFileBytes, readFileHash } from "../../workspace/src/file-fingerprint";
@@ -13,7 +14,6 @@ import type { Tool } from "../../tool-runtime/src/types";
  * （代码里的 turbopackIgnore 注释只是告诉打包器：这些路径是运行时才确定的，不要去追踪）
  * 模型给出的路径一律先 resolve，再检查是否还在工作区内，防止 ../../ 逃逸到系统文件或别的用户的目录。
  */
-const MAX_READ = 32000;
 
 export function workspaceOf(userId: string) {
   if (!/^[a-z0-9_-]+$/i.test(userId)) throw new Error("非法用户 id");
@@ -69,15 +69,16 @@ export const listFiles: Tool<{ path?: string }> = {
   },
 };
 
-/** read_file 一次最多返回多少行 / 多少字；单行太长（压缩过的 js、csv 大单元格）只留前面一段 */
-const READ_LINES = 600;
-const MAX_LINE = 2000;
+/** 先取连续完整行，再按实际回执大小收缩。只有首行自身也放不下时才需要列游标。 */
+const READ_LINES = 3_000;
+const MAX_READ_LINES = 8_000;
 /** 避免整份超大日志/数据文件一次读入内存导致 OOM；超过此体积引导改用 grep / query_data / run_python。 */
 const MAX_READ_FILE_BYTES = 20 * 1024 * 1024;
 
 export const readFile: Tool<{
   path: string;
   offset?: number;
+  column?: number;
   limit?: number
 }> = {
   parallelSafe: true,
@@ -85,9 +86,9 @@ export const readFile: Tool<{
   spec: {
     name: "read_file",
     description:
-      "读取一个文本文件（代码、txt、md、csv、json、日志），返回 {path, totalLines, startLine, endLine, content, nextOffset}。" +
+      "读取一个文本文件（代码、txt、md、csv、json、日志），返回 {path, totalLines, startLine, endLine, content, nextOffset?, nextColumn?}。" +
       "content 每行前面带行号和制表符（例：\"  12\\tprint(x)\"），行号只是显示用，不属于文件内容，edit_file 时不要带上。" +
-      "默认从第 1 行读 600 行（中等文件建议一次读完，避免拆成多次小片段重复读取）；文件更长时 nextOffset 是下一段的起始行，用 offset 继续读。大文件先用 grep 找到行号，再用 offset/limit 只读那一段。" +
+      `默认最多 ${READ_LINES} 行，按窗口自动分页。需要全貌时直接读，只找局部先 grep 再指定 offset/limit。续读将 nextOffset 传给 offset，若还有 nextColumn 则同时传给 column。` +
       "不要用于：PDF、Word、Excel、PPT（用 read_document）；图片等二进制文件（用 run_python）；对 csv 做统计（用 run_python + pandas，不要整份读进来心算）。",
     parameters: {
       type: "object",
@@ -100,15 +101,19 @@ export const readFile: Tool<{
           type: "integer",
           description: "从第几行开始读（从 1 开始）。不填 = 1"
         },
+        column: {
+          type: "integer",
+          description: "起始行内的 UTF-16 偏移，默认 0，超长行续读用上次返回的 nextColumn"
+        },
         limit: {
           type: "integer",
-          description: "最多读几行，默认 600，最大 2000"
+          description: `最多读几行，默认 ${READ_LINES}，最大 ${MAX_READ_LINES}`
         },
       },
       required: ["path"],
     },
   },
-  async run({ path: p, offset, limit }, ctx) {
+  async run({ path: p, offset, column = 0, limit }, ctx) {
     const { full, shown } = ctx.readPath ? ctx.readPath(p) : resolvePath(ctx.workspace, p, "read");
     const st = await fs.stat(/*turbopackIgnore: true*/ full).catch(() => null);
     if (!st) throw new Error(`文件不存在：${shown}。先用 glob 或 list_files 确认文件名和路径`);
@@ -121,28 +126,42 @@ export const readFile: Tool<{
     const lines = text.split(/\r?\n/);
     if (lines.at(-1) === "") lines.pop(); // 文件以换行结尾时，最后那个空串不算一行
     const start = Math.max(1, Math.floor(Number(offset) || 1));
-    const max = Math.min(Math.max(1, Math.floor(Number(limit) || READ_LINES)), 2000);
-    // 行数和总字数两个上限，先到哪个停在哪
+    const max = Math.min(Math.max(1, Math.floor(Number(limit) || READ_LINES)), MAX_READ_LINES);
+    const first = lines[start - 1] ?? "";
+    if (!Number.isSafeInteger(column) || column < 0 || column > first.length || safePageEnd(first, column) !== column) {
+      throw new Error("column 必须是起始行内的有效偏移，续读请使用上次返回的 nextColumn");
+    }
+    const budget = readPageBudget(ctx.contextWindow);
+    const header = {
+      path: shown, totalLines: lines.length, startLine: start,
+      ...(start > lines.length && lines.length ? { note: `文件只有 ${lines.length} 行` } : {}),
+    };
+    const numbered = (line: number, value: string) => `${String(line).padStart(6)}\t${value}`;
     const out: string[] = [];
     let chars = 0;
-    let i = start - 1;
-    for (; i < lines.length && out.length < max; i++) {
-      const line = lines[i].length > MAX_LINE ? lines[i].slice(0, MAX_LINE) + "…（本行过长，已截断）" : lines[i];
-      if (chars + line.length > MAX_READ && out.length) break;
+    for (let i = start - 1; i < lines.length && out.length < max; i++) {
+      const line = i === start - 1 ? first.slice(column) : lines[i];
+      if (chars + line.length > READ_PAGE_CHARS) break;
       chars += line.length + 1;
-      out.push(`${String(i + 1).padStart(6)}\t${line}`);
+      out.push(numbered(i + 1, line));
     }
-    return {
-      content: JSON.stringify({
-        path: shown,
-        totalLines: lines.length,
-        startLine: start,
-        endLine: i,
-        content: out.join("\n"),
-        ...(i < lines.length ? { nextOffset: i + 1 } : {}),
-        ...(start > lines.length && lines.length ? { note: `文件只有 ${lines.length} 行` } : {}),
-      }),
-    };
+    if (out.length || start > lines.length) {
+      const page = fitReadPage(out.length, budget, count => {
+        const endLine = start - 1 + count;
+        return { ...header, endLine, content: out.slice(0, count).join("\n"),
+          ...(endLine < lines.length ? { nextOffset: endLine + 1 } : {}) };
+      });
+      if (page) return { content: JSON.stringify(page) };
+    }
+    // 压缩代码、单行 JSON 等不能丢弃行尾。保留原始行号，续读从该行下一列开始。
+    const chunk = fitReadPage(Math.min(READ_PAGE_CHARS, first.length - column), budget, size => {
+      const end = safePageEnd(first, column + size);
+      return { ...header, endLine: start, content: numbered(start, first.slice(column, end)),
+        ...(end < first.length ? { nextOffset: start, nextColumn: end }
+          : start < lines.length ? { nextOffset: start + 1 } : {}) };
+    });
+    if (!chunk || ("nextColumn" in chunk && chunk.nextColumn === column)) throw new Error("当前模型窗口过小，无法容纳文件回执");
+    return { content: JSON.stringify(chunk) };
   },
 };
 

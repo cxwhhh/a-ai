@@ -22,7 +22,7 @@
 
 `selectContext` 只接受当前会话明确引用的消息、产物和文件。消息与文本产物按顺序生成 C1、C2 等编号。首轮预览上限 `EXCERPT_CHARS = 1_500`，按 JavaScript UTF-16 码元计数。长引用全文留在本任务的 `excerpts` 中，普通工具步骤可按编号回读。独立文件和文件型产物仍只传 `readPath` 核验后的路径。上游事实使用 D 编号，工具回执使用 E 编号。
 
-`boundedContext` 根据估算请求成本只压缩模型请求副本中的长工具回执；保留已有引文、分配 token 空间、按关键词权重选节，近期回执权重更高；不把原持久回执直接覆盖。`readEvidence` 仅从本任务 excerpts 取原文，offset/字面 query，片段1600字符，支持 nextOffset；不允许任意编号访问其他任务。
+`boundedContext` 根据估算请求成本只压缩模型请求副本中的长工具回执；保留已有引文、分配 token 空间、按关键词权重选节，近期回执权重更高；不把原持久回执直接覆盖。`readEvidence` 仅从本任务 excerpts 取原文，接受 offset 或字面 query。2026-12-28（aeed17d 工作区）起，按 Unicode 码点最多回读 64000 个字符，将编号和 nextOffset 一同计入子模型单页预算，按实际返回长度继续。编号仍限当前任务。
 
 `planChildCompaction` 与 `validateChildCompaction` 支持模型辅助历史压缩，并检查候选中的证据引用；执行发生在 child-maintenance。压缩/回读不扩大权限，且会消耗当前任务预算。
 

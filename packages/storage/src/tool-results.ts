@@ -1,21 +1,24 @@
 import { toolStatus, type StoredMessage } from "../../protocol/src/lib/shared";
 import { estimateTokens } from "../../protocol/src/lib/tokens";
+import { fitReadPage, READ_PAGE_CHARS, READ_PAGE_TOKENS, readPageBudget } from "../../protocol/src/lib/tool-result-budget";
 import { db } from "./db";
 import { resolveReadableSession } from "./history";
 
-const INLINE_TOKENS = 3_500;
-/** 委派结果仍维持紧凑阈值，避免多分支大 JSON 灌爆父模型上下文（由结构化分支预览承接）。 */
-const INLINE_TOKENS_DELEGATION = 1_200;
+const INLINE_TOKENS = 16_000;
+/** 常规报告直接进入父上下文，多分支的大型 JSON 仍使用结构化预览。 */
+const INLINE_TOKENS_DELEGATION = 4_000;
 /** 文件/检索类工具采用更高内联阈值，避免单次 read_file 结果立刻退化为指针 ID 引发多轮分页回读。 */
 const INLINE_TOKENS_BY_TOOL: Record<string, number> = {
-  read_file: 10_000,
-  read_document: 6_000,
-  grep: 6_000,
-  glob: 6_000,
-  list_files: 6_000,
+  read_file: READ_PAGE_TOKENS,
+  read_document: READ_PAGE_TOKENS,
+  grep: 32_000,
+  glob: 32_000,
+  list_files: 32_000,
+  web_search: 32_000,
+  web_fetch: 32_000,
 };
 const DELEGATION_PREVIEW_TOKENS = 780;
-export const TOOL_RESULT_PAGE_CHARS = 12_000;
+export const TOOL_RESULT_PAGE_CHARS = READ_PAGE_CHARS;
 export const delegationResultTools = new Set(["research", "delegate_tasks", "recover_subagent_tasks", "manage_agents"]);
 const fieldsByTool: Record<string, readonly string[]> = {
   calculator: ["expression", "result", "value", "unit"],
@@ -25,7 +28,7 @@ const fieldsByTool: Record<string, readonly string[]> = {
   web_fetch: ["title", "url", "status", "truncated"],
   web_search: ["query", "engine", "count"],
   http_request: ["status", "url", "contentType", "truncated"],
-  read_file: ["path", "startLine", "endLine", "totalLines", "nextOffset"],
+  read_file: ["path", "startLine", "endLine", "totalLines", "nextOffset", "nextColumn"],
   read_document: ["path", "pages", "totalChars", "offset", "nextOffset", "truncated"],
   grep: ["pattern", "path", "matches", "truncated"],
   glob: ["pattern", "path", "count", "truncated"],
@@ -86,11 +89,11 @@ function extractDelegationFields(name: string, content: string, fields: ResultFi
 }
 
 /** 长结果只做一次结构化提取，并和正文通过同一条消息提交。 */
-export function describeToolResult(name: string, content: string): StoredMessage["toolResult"] {
+export function describeToolResult(name: string, content: string, contextWindow?: number): StoredMessage["toolResult"] {
   const inlineLimit = delegationResultTools.has(name)
     ? INLINE_TOKENS_DELEGATION
-    : (INLINE_TOKENS_BY_TOOL[name] ?? INLINE_TOKENS);
-  if (estimateTokens(content) <= inlineLimit) return;
+    : (Object.hasOwn(INLINE_TOKENS_BY_TOOL, name) ? INLINE_TOKENS_BY_TOOL[name] : INLINE_TOKENS);
+  if (estimateTokens(content) <= Math.min(inlineLimit, readPageBudget(contextWindow))) return;
   const fields: ResultFields = { chars: content.length };
   if (delegationResultTools.has(name)) {
     extractDelegationFields(name, content, fields);
@@ -183,6 +186,7 @@ export function readToolResult(
   limit: number,
   query?: string,
   targetSessionId?: string,
+  contextWindow?: number,
 ) {
   const readableSessionId = resolveReadableSession(userId, sessionId, targetSessionId);
   if (!readableSessionId) return null;
@@ -192,9 +196,15 @@ export function readToolResult(
   if (!row) return null;
   const message = JSON.parse(String(row.data)) as StoredMessage;
   const chars = Array.from(message.content);
+  const pageBudget = readPageBudget(contextWindow);
+  const meta = {
+    resultId, status: toolStatus(message), tool: message.toolResult?.name,
+    fields: message.toolResult?.fields ?? {}, totalChars: chars.length,
+  };
   const trimmedQuery = query?.trim();
   if (trimmedQuery) {
     const needle = trimmedQuery.toLowerCase();
+    const snippetLimit = Math.min(limit, 2_048, Math.floor(pageBudget / 4));
     // 保留实际换行符长度（\r\n 为 2 字符，\n 为 1 字符），并按 Unicode 码点切片，
     // 确保返回的 offset 与无 query 分页完全一致，且截断 Emoji/4 字节字符时绝不劈裂代理对。
     const parts = message.content.split(/(\r?\n)/);
@@ -208,13 +218,18 @@ export function readToolResult(
       const eol = parts[i + 1] ?? "";
       const lineChars = Array.from(line);
       const lineLen = lineChars.length;
-      if (pos + lineLen > offset && line.toLowerCase().includes(needle)) {
+      const match = pos + lineLen > offset ? line.toLowerCase().indexOf(needle) : -1;
+      if (match >= 0) {
         totalMatches++;
-        const snippetChars = lineLen > 360 ? [...lineChars.slice(0, 360), "…"] : lineChars;
+        // 工具原文常是单行 JSON，固定取行首会漏掉命中的字段。按码点定位并保留前后文。
+        const point = lineLen > snippetLimit ? Array.from(line.slice(0, match)).length : 0;
+        const start = Math.max(0, Math.min(lineLen - snippetLimit, point - Math.floor(snippetLimit / 3)));
+        const snippetChars = lineChars.slice(start, start + snippetLimit);
         // 至少保证每页推进 1 条命中；若本页已有命中且剩余预算装不下整行，改由下一页从该行完整开始，
         // 避免把命中行拦腰截断（丢失行尾关键词）或让后续短行越序插队。
-        if (nextOffset === null && (hits.length === 0 || snippetChars.length <= budget)) {
-          hits.push({ line: lineNo, offset: pos, text: snippetChars.slice(0, Math.max(1, budget)).join("") });
+        // 每个命中还带有行号、偏移和 JSON 字段，密集匹配时限制候选数，仍统计全部命中。
+        if (nextOffset === null && hits.length < Math.ceil(pageBudget / 8) && (hits.length === 0 || snippetChars.length <= budget)) {
+          hits.push({ line: lineNo, offset: pos + start, text: snippetChars.join("") });
           budget = Math.max(0, budget - snippetChars.length - 1);
         } else if (nextOffset === null) {
           nextOffset = pos;
@@ -222,19 +237,23 @@ export function readToolResult(
       }
       pos += lineLen + eol.length;
     }
-    return {
-      resultId, status: toolStatus(message), tool: message.toolResult?.name,
-      fields: message.toolResult?.fields ?? {}, query: trimmedQuery,
-      matches: hits, totalMatches,
-      content: hits.map((hit) => `L${hit.line}@${hit.offset}: ${hit.text}`).join("\n"),
-      totalChars: chars.length, nextOffset,
-    };
+    // matches 和便于直接阅读的 content 都计入预算，按首条未返回的命中续读。
+    const page = fitReadPage(hits.length, pageBudget, count => {
+      const matches = hits.slice(0, count);
+      return {
+        ...meta, query: trimmedQuery, matches, totalMatches,
+        content: matches.map((hit) => `L${hit.line}@${hit.offset}: ${hit.text}`).join("\n"),
+        nextOffset: hits[count]?.offset ?? nextOffset,
+      };
+    });
+    if (!page) throw new Error("匹配行超过当前窗口预算，请减小 limit 或按 offset 读取原文");
+    return page;
   }
-  const content = chars.slice(offset, offset + limit).join("");
-  const end = Math.min(offset + limit, chars.length);
-  return {
-    resultId, status: toolStatus(message), tool: message.toolResult?.name,
-    fields: message.toolResult?.fields ?? {}, content,
-    totalChars: chars.length, nextOffset: end < chars.length ? end : null,
-  };
+  const size = Math.max(0, Math.min(limit, chars.length - offset));
+  const page = fitReadPage(size, pageBudget, count => {
+    const end = offset + count;
+    return { ...meta, content: chars.slice(offset, end).join(""), nextOffset: end < chars.length ? end : null };
+  });
+  if (!page) throw new Error("当前模型窗口过小，无法容纳工具回执");
+  return page;
 }

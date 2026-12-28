@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fitReadPage, READ_PAGE_CHARS, readPageBudget, safePageEnd } from "../../protocol/src/lib/tool-result-budget";
 import { resolvePath } from "../../workspace/src/access";
 import type { Tool } from "../../tool-runtime/src/types";
 
@@ -13,9 +14,8 @@ import type { Tool } from "../../tool-runtime/src/types";
  *   PDF   pdfjs-dist（Firefox 用的 pdf.js）按页取文字，带 cmaps 才能读中文、日文
  *   docx  mammoth 取正文
  *   xlsx / pptx 本质是 zip 包里的 XML，用 jszip 解开后自己取单元格 / 文本框里的文字
- * 输出有上限（每次 20000 字），太长时用 offset 接着读，和 read_file 的分页是一个思路。
+ * 输出按字符数和模型窗口分页，太长时用 offset 接着读，和 read_file 的分页是一个思路。
  */
-const MAX_CHARS = 20000;
 const MAX_BYTES = 50 * 1024 * 1024;
 /** Excel 每个工作表最多输出多少行：表格大时先看结构，具体分析交给 run_python */
 const MAX_ROWS = 2000;
@@ -34,7 +34,7 @@ export const readDocument: Tool<Args> = {
     name: "read_document",
     description:
       "读取 PDF、Word（.docx）、Excel（.xlsx）、PowerPoint（.pptx）文件里的文字，返回 {path, type, content, totalChars, nextOffset?, ...}。" +
-      "PDF 按页标出“--- 第 N 页 ---”，可以用 pages 只读某几页；Excel 每个工作表输出成制表符分隔的行，可以用 sheet 只读一个表；PPT 按幻灯片标出。内容超过 20000 字时返回 nextOffset，用 offset 接着读。" +
+      "PDF 按页标出“--- 第 N 页 ---”，可以用 pages 只读某几页；Excel 每个工作表输出成制表符分隔的行，可以用 sheet 只读一个表；PPT 按幻灯片标出。超出单页预算时返回 nextOffset，用 offset 接着读。" +
       "适合：用户上传或授权目录里的文档，先读出来再回答。" +
       "不要用于：纯文本和代码（用 read_file）；要对表格做计算、筛选、画图（用 run_python + pandas）。扫描版 PDF（整页是图片）没有文字层，读不出来；旧格式 .doc/.xls/.ppt 不支持。",
     parameters: {
@@ -96,17 +96,17 @@ export const readDocument: Tool<Args> = {
     }
 
     const start = Math.max(0, Math.floor(Number(offset) || 0));
-    const end = Math.min(text.length, start + MAX_CHARS);
-    return {
-      content: JSON.stringify({
-        path: shown,
-        type: ext.slice(1) || "text",
-        ...extra,
-        totalChars: text.length,
+    const size = Math.max(0, Math.min(READ_PAGE_CHARS, text.length - start));
+    const page = fitReadPage(size, readPageBudget(ctx.contextWindow), count => {
+      const end = safePageEnd(text, start + count);
+      return {
+        path: shown, type: ext.slice(1) || "text", ...extra, totalChars: text.length,
         content: text.slice(start, end),
         ...(end < text.length ? { nextOffset: end } : {}),
-      }),
-    };
+      };
+    });
+    if (!page || page.nextOffset === start) throw new Error("当前模型窗口过小，无法容纳文档回执");
+    return { content: JSON.stringify(page) };
   },
 };
 

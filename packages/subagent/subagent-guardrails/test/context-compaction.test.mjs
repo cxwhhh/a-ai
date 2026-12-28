@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { load } from "../../../../tests/fixtures/agent-runtime.mjs";
 
+const { estimateTokens } = load("packages/protocol/src/lib/tokens.ts");
 const { planChildCompaction, validateChildCompaction, readEvidence, boundedContext } = load("packages/subagent/subagent-guardrails/src/context-boundary.ts");
 
 const toolGroup = (step, calls) => [
@@ -71,14 +72,18 @@ test("readEvidence 与 boundedContext 在压缩后仍支持关键词定位、分
   const hit = readEvidence({ evidenceId: "E1.1", query: marker }, excerpts);
   assert.match(hit, /^\[原文 E1\.1\]/);
   assert.ok(hit.includes(marker));
-  assert.match(hit, /nextOffset=\d+/);
+  assert.doesNotMatch(hit, /nextOffset=/);
+  assert.ok(hit.endsWith("后续归档说明。".repeat(260)));
 
-  // 分页读取
-  const page1 = readEvidence({ evidenceId: "E1.1", offset: 0 }, excerpts);
+  // 小窗口会自动缩页，按实际码点偏移衔接。
+  const page1 = readEvidence({ evidenceId: "E1.1", offset: 0 }, excerpts, 8_000);
   const next = Number(/nextOffset=(\d+)/.exec(page1)?.[1]);
-  assert.ok(next > 0);
+  assert.ok(next > 1_600 && next < longText.length);
+  assert.ok(estimateTokens(page1) <= 3_200);
+  assert.equal(page1, `[原文 E1.1]\n${longText.slice(0, next)}\n（nextOffset=${next}）`);
   const page2 = readEvidence({ evidenceId: "E1.1", offset: next }, excerpts);
   assert.match(page2, /^\[原文 E1\.1\]/);
+  assert.equal(page2.split("\n").slice(1).join("\n"), longText.slice(next));
 
   // 越权编号、未命中关键词与越界偏移均明确报错
   assert.throws(() => readEvidence({ evidenceId: "E9.9" }, excerpts), /不在当前子任务的可用范围内/);

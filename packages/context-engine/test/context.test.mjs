@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { test } from "node:test";
 import { data, db, load, runAgent, store } from "../../../tests/fixtures/agent-runtime.mjs";
 
@@ -88,7 +90,7 @@ test("长工具结果使用消息 ID，按页回读原文并拒绝非活动版�
   store.addMessage(session, input);
   const original = JSON.stringify({
     columns: ["名称", "金额"], rowCount: 2, truncated: false,
-    rows: [["长记录".repeat(2_000), 30], ["最后一条🚀", 90]],
+    rows: [["长记录".repeat(6_000), 30], ["最后一条🚀", 90]],
   });
   const query = { spec: { name: "query_data" }, parallelSafe: true, run: async () => ({ content: original }) };
   const tools = {
@@ -403,7 +405,7 @@ test("大型委派结果落库提取分支字段，read_tool_result 支持按关
     objective: "调研三家竞品",
     batchStatus: "partial",
     results: [
-      { taskId: "sub-1", taskKey: "price-check", verification: [1, 0].map(exitCode => ({ command: "test", exitCode, timedOut: false })), name: "查价格", status: "completed", facts: [{ key: "price", value: "99元", quote: "基础版99元".repeat(400) }], missingFactKeys: [] },
+      { taskId: "sub-1", taskKey: "price-check", verification: [1, 0].map(exitCode => ({ command: "test", exitCode, timedOut: false })), name: "查价格", status: "completed", facts: [{ key: "price", value: "99元", quote: "基础版99元".repeat(1_500) }], missingFactKeys: [] },
       { taskId: "sub-2", name: "查合规", status: "partial", facts: [], missingFactKeys: ["iso27001"] },
     ],
   }, null, 2)}\n\`\`\``;
@@ -531,4 +533,88 @@ test("read_file 约 20KB 结果保持内联不退化为指针，read_tool_result
   const page = readToolResult("u", session.id, msgId, 0, 12_000);
   assert.equal(page.content.length, 12_000);
   assert.equal(page.nextOffset, 12_000);
+});
+
+const { readFile } = load("packages/tools/src/files.ts");
+const { readDocument } = load("packages/tools/src/documents.ts");
+const { estimateTokens } = load("packages/protocol/src/lib/tokens.ts");
+
+test("分级内联按估算 token 判定，超出模型窗口份额时提前卸载", () => {
+  for (const [name, limit] of [["custom", 16_000], ["grep", 32_000], ["read_file", 48_000], ["read_document", 48_000], ["research", 4_000]]) {
+    assert.equal(describeToolResult(name, "文".repeat(limit)), undefined);
+    assert.ok(describeToolResult(name, "文".repeat(limit + 1)));
+    assert.ok(describeToolResult(name, "文".repeat(3_201), 8_000));
+  }
+});
+
+test("主循环一次 read_file 将 2001 行代码的末尾直接交给模型", async () => {
+  const session = store.createSession("u");
+  store.addMessage(session, { id: "long-read", role: "user", content: "检查代码结尾", createdAt: 1 });
+  await writeFile(path.join(data, "long.ts"), 'export const greeting = "hello world"; // 示例\n'.repeat(2_000) + "// 已读到末尾");
+  const tools = { deferredCatalog: () => "", toolSpecs: () => [readFile.spec], toolsFor: () => [readFile.spec], findTool: () => readFile };
+  let calls = 0;
+  const provider = { id: "read-code", async *stream({ messages }) {
+    if (++calls === 1) {
+      yield { type: "tool_call", call: { id: "large-read", name: "read_file", arguments: JSON.stringify({ path: "long.ts" }) } };
+    } else {
+      const page = JSON.parse(messages.find(m => m.toolCallId === "large-read").content);
+      assert.equal(page.endLine, 2_001);
+      assert.equal(page.nextOffset, undefined);
+      assert.match(page.content, /已读到末尾$/);
+      yield { type: "text", delta: "已核对" };
+    }
+    yield { type: "done" };
+  } };
+  await run(session, provider, { tools, maxSteps: 3, contextWindow: 128_000 });
+  assert.equal(calls, 2);
+  assert.equal(session.messages.find(m => m.toolCallId === "large-read").toolResult, undefined);
+});
+
+test("超长单行按列跨页保留 emoji，行数和小窗口分别触发分页，文档按原文续读", async () => {
+  const ctx = { workspace: data };
+  const file = "line.txt";
+  const line = "x".repeat(159_999) + "🚀末尾";
+  await writeFile(path.join(data, file), line + "\n结束");
+  const read = async (args, context = ctx) => {
+    const { content } = await readFile.run({ path: file, ...args }, context);
+    assert.equal(describeToolResult("read_file", content, context.contextWindow), undefined);
+    return JSON.parse(content);
+  };
+  const first = await read({});
+  assert.equal(first.nextColumn, 159_999);
+  assert.equal(first.nextOffset, 1);
+  const second = await read({ offset: first.nextOffset, column: first.nextColumn });
+  assert.equal(second.content, "     1\t🚀末尾\n     2\t结束");
+  assert.equal(second.nextOffset, undefined);
+  await assert.rejects(read({ column: 160_000 }), /column/);
+  const doc = JSON.parse((await readDocument.run({ path: file }, ctx)).content);
+  assert.equal(doc.nextOffset, 159_999);
+  const rest = JSON.parse((await readDocument.run({ path: file, offset: doc.nextOffset }, ctx)).content);
+  assert.equal(doc.content + rest.content, line + "\n结束");
+  await writeFile(path.join(data, file), "中文\\\"\n".repeat(8_001));
+  assert.equal((await read({})).nextOffset, 3_001);
+  assert.equal((await read({ limit: 10_000 }, { ...ctx, contextWindow: 8_000 })).nextOffset < 3_001, true);
+  await writeFile(path.join(data, file), "a\n".repeat(8_001));
+  assert.equal((await read({ limit: 10_000 })).nextOffset, 8_001);
+});
+
+test("回读默认 64k、上限 160k，密集关键词按首条未返回的命中接续", async () => {
+  const session = store.createSession("u");
+  const ctx = { userId: "u", sessionId: session.id };
+  const resultId = "large-history";
+  const content = "a".repeat(160_000) + "🚀TAIL_FIELD\n" + "命中🚀\n".repeat(2_000);
+  store.addMessage(session, { id: resultId, role: "tool", toolCallId: "log", status: "ok", content, createdAt: 1 });
+  const read = async (args, context = ctx) => JSON.parse((await readSavedToolResult.run({ resultId, ...args }, context)).content);
+  assert.equal((await read({})).nextOffset, 64_000);
+  assert.equal((await read({ limit: 160_000 })).nextOffset, 160_000);
+  await assert.rejects(read({ limit: 160_001 }), /160000/);
+  const tail = (await read({ query: "tail_field" })).matches[0];
+  assert.ok(tail.text.endsWith("🚀TAIL_FIELD"));
+  assert.equal((await read({ offset: tail.offset, limit: 2_048 })).content, tail.text);
+  const small = { ...ctx, contextWindow: 8_000 };
+  const page = await read({ query: "命中" }, small);
+  assert.ok(estimateTokens(JSON.stringify(page)) <= 3_200);
+  assert.equal(page.totalMatches, 2_000);
+  const next = await read({ query: "命中", offset: page.nextOffset }, small);
+  assert.equal(next.matches[0].line, page.matches.at(-1).line + 1);
 });

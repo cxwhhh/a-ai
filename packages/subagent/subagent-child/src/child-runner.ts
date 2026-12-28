@@ -589,7 +589,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             if (!tools?.includes(READ_EVIDENCE_SPEC)) throw new Error("本步未开放证据回读");
             if (!parsed.ok) throw new Error(parsed.error);
             hasNewResult = true;
-            return remember({ ...toolMessage, status: "ok", content: readEvidence(parsed.args, excerpts) }, true);
+            return remember({ ...toolMessage, status: "ok", content: readEvidence(parsed.args, excerpts, window) }, true);
           } catch (error) {
             return remember({ ...toolMessage, status: "denied", isError: true, content: (error as Error).message }, true);
           }
@@ -649,7 +649,9 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         const details = { ...toolMessage, status: result.status, isError: result.isError, errorKind: result.errorKind, durationMs: Date.now() - createdAt };
         const evidenceId = `E${stepOffset + step}.${index + 1}`;
         const document = !result.isError && call.name === "read_document" ? documentExcerpt(result.content, parsed.ok ? parsed.args.offset : undefined) : undefined;
-        const content = document?.text ?? result.content.slice(0, MAX_TOOL_RECEIPT_CHARS);
+        // 文件工具已按当前窗口生成完整 JSON，固定截取会让页尾的续读游标丢失。
+        const content = document?.text ?? (call.name === "read_file" && !result.isError
+          ? result.content : result.content.slice(0, MAX_TOOL_RECEIPT_CHARS));
         const resultKey = createHash("sha256")
           .update(JSON.stringify([signature, result.status, result.isError, writtenPaths.size]))
           .update(result.content.trim()).digest("hex");

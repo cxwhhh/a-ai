@@ -61,7 +61,7 @@ export type PendingApprovalStore = {
   delete(id: string): boolean;
 };
 
-export const MAX_TOOL_RECEIPT_CHARS = 24_000;
+export const MAX_TOOL_RECEIPT_CHARS = 64_000;
 
 /** 判断任务是否可能改过磁盘文件（包含单文件微调与执行写入尝试）。 */
 export const mayHaveWritten = (task: TaskRecord) => isFileRevision(task) || !!task.writeAttempts?.length;

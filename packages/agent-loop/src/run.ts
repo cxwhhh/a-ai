@@ -540,6 +540,7 @@ async function* executeTurn(opts: {
       const recovery = opts.recovery;
       const ctx: ExecCtx = {
         registry,
+        contextWindow,
         sessionId: session.id,
         inputId: currentInputId,
         userId: opts.userId,
@@ -639,7 +640,7 @@ async function* executeTurn(opts: {
             toolRuns++;
             while (pending.length) yield { type: "artifact", artifact: pending.shift()! };
             if (!inlineToolResults.has(call.name)) {
-              const reference = describeToolResult(call.name, result.content);
+              const reference = describeToolResult(call.name, result.content, contextWindow);
               if (reference) result.toolResult = reference;
             }
             addMessage(session, result);
@@ -973,6 +974,7 @@ function toBatches(calls: ToolCall[], registry: ToolRegistry): ToolCall[][] {
 
 interface ExecCtx {
   registry: ToolRegistry;
+  contextWindow: number;
   sessionId: string;
   inputId?: string;
   userId: string;
@@ -1185,6 +1187,7 @@ async function execTool(call: ToolCall, session: Session, ctx: ExecCtx): Promise
       // 多目标工具在第二个目标冲突时也必须释放已经登记的第一个占位。
       if (ctx.subagents) for (const target of meta.writeTargets?.(args, { workspace: ctx.workspace, sessionId: ctx.sessionId }) ?? []) reserve(target);
       r = await tool.run(args, {
+        contextWindow: ctx.contextWindow,
         disabledTools: ctx.disabled,
         sessionId: ctx.sessionId,
         inputId: ctx.inputId,
