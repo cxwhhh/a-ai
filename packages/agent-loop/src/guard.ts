@@ -14,7 +14,7 @@ import { FEEDBACK_TAG } from "../../verifier/src/verify";
  * 工具异常和终端非零退出都计数。结构化结果不能追加散文，否则验证器和前端会失去退出码。
  * 它和 Verifier 一样只看调用和结果，不碰数据库，方便单独测试。
  */
-const DELEGATION_TOOLS = new Set(["delegate_tasks", "research"]);
+const DELEGATION_TOOLS = new Set(["delegate_tasks"]);
 const MAX_DELEGATION_CONSECUTIVE_FAILURES = 4;
 
 export class CallGuard {

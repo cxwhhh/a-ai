@@ -2,18 +2,19 @@
 
 import { useMemo, useRef, useState } from "react";
 import type { SubagentThread, TaskRecord } from "../../../../subagent/subagent-recovery/src/ownership-claim";
-import type { SubagentRole } from "../../../../subagent/subagent-contract/src/role-budget";
+import type { SubagentAccess } from "../../../../subagent/subagent-contract/src/role-budget";
+import type { Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
 import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
 import { api } from "../../lib/client";
 import { cx } from "../../utils/cx";
 import { IconPicker } from "../sidebar/IconPicker";
 import { IArrowUp, IRetry, IStop, IThreads } from "../shared/Icons";
+import { ModelSelector } from "../shared/ModelPicker";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../shadcn/input-group";
 import { formatSubagentStatus, subagentRoleLabels } from "./SubagentTasks";
 import type { SubagentSelection } from "./SubagentThreads";
 import "./SubagentConsole.css";
 
-const ROLE_ORDER: SubagentRole[] = ["research", "review", "analysis", "implementation"];
 const isActive = (status: SubagentThread["status"]) => status === "queued" || status === "running";
 
 export function statusTone(status: SubagentThread["status"], awaitingApproval?: boolean): "approval" | "active" | "ok" | "warn" | "err" | "muted" {
@@ -40,9 +41,10 @@ function fmtCompactTokens(tokens: number): string {
 }
 
 /**
- * 子 Agent 会话列表与底部输入页（对齐普通对话心智）：
- * - 移除顶部表单与繁杂工具栏，仅留舒展的扁平会话列表（或居中空状态引导）与固定底部输入框。
- * - 发送消息即可直接新建并打开对应子 Agent 对话（空草稿会话自动创建父会话）。
+ * 子 Agent 会话列表与底部输入页：
+ * - 工具栏左侧切换安全访问模式（只读 / 读写与执行），不再做静态业务角色分类；
+ * - 工具栏右侧复用主对话完全一致的 ModelSelector（1:1 同模型列表、搜索、厂商栏与思考强度滑块），
+ *   支持主 Agent 选 Gemini、子 Agent 选 ChatGPT/DeepSeek 等跨模型协作。
  */
 export function SubagentConsole(props: {
   sessionId: string;
@@ -55,25 +57,29 @@ export function SubagentConsole(props: {
   enabled: boolean;
   archived: boolean;
   sendKey: "enter" | "mod-enter";
+  settings: Settings;
+  onUpdateSubagentModel(next: SubagentModelSelection | null): void;
+  onManageModels(): void;
   onSelect(task: SubagentSelection): void;
   onLoadOlder(): void;
   onRefresh(): void;
   onSyncTask(record: TaskRecord): void;
 }) {
-  const { threads, enabled, archived, sendKey } = props;
+  const { threads, enabled, archived, sendKey, settings } = props;
   const [draft, setDraft] = useState("");
-  const [role, setRole] = useState<SubagentRole>("research");
+  const [access, setAccess] = useState<SubagentAccess>("workspace");
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  const subDefault = settings.subagentModels?.default;
+  const pickerSettings: Settings = useMemo(() => (
+    subDefault ? { ...settings, currentModel: subDefault.model, reasoningEffort: subDefault.effort } : settings
+  ), [settings, subDefault]);
+
   const firstApproval = useMemo(() => threads.find((t) => t.awaitingApproval), [threads]);
   const approvalCount = useMemo(() => threads.filter((t) => t.awaitingApproval).length, [threads]);
-
-  const cycleRole = () => {
-    setRole((current) => ROLE_ORDER[(ROLE_ORDER.indexOf(current) + 1) % ROLE_ORDER.length]);
-  };
 
   async function stopTask(task: SubagentThread) {
     if (!props.sessionId) return;
@@ -112,7 +118,11 @@ export function SubagentConsole(props: {
     setActionError("");
     try {
       const sid = props.sessionId || await props.ensureSession();
-      const created = await api.submitSubagentTask(sid, { task: text, role });
+      const created = await api.submitSubagentTask(sid, {
+        task: text,
+        access,
+        ...(subDefault ? { modelOverride: { model: subDefault.model, effort: subDefault.effort } } : {}),
+      });
       setDraft("");
       props.onRefresh();
       props.onSelect({ id: created.id, name: created.contract.name || text.slice(0, 24) });
@@ -148,7 +158,7 @@ export function SubagentConsole(props: {
             <p className="sc-welcome-sub">
               {props.loading ? "正在读取子 Agent…"
                 : !enabled ? "开启多智能体模式后，可在这里发起独立对话与任务"
-                : "开始一个独立对话与产出，不打断主对话"}
+                : "可独立选择模型与思考强度，直接交付网页、代码或分析结论"}
             </p>
           </div>
         ) : (
@@ -172,7 +182,7 @@ export function SubagentConsole(props: {
                       </span>
                     </div>
                     <div className="sc-item-meta">
-                      <span>{subagentRoleLabels[task.role]}</span>
+                      <span>{subagentRoleLabels[task.role] ?? task.role}</span>
                       <span className="sc-meta-sep">·</span>
                       <span className="tnum">{task.estimated ? "~" : ""}{fmtCompactTokens(task.tokens)} tok</span>
                       {task.metrics && <>
@@ -215,7 +225,6 @@ export function SubagentConsole(props: {
         )}
       </div>
 
-      {/* 底部固定输入框：与普通对话页保持完全一致的输入习惯 */}
       <div className="sc-composer-wrap">
         <form className="composer prompt-composer sc-composer" onSubmit={(e) => { e.preventDefault(); void send(); }}>
           <InputGroup>
@@ -236,19 +245,40 @@ export function SubagentConsole(props: {
               }}
             />
             <InputGroupAddon align="block-end" className="prompt-toolbar sc-toolbar-end">
-              <button type="button" className="sc-role-btn" disabled={!enabled || archived}
-                title="点击切换子 Agent 角色" onClick={cycleRole}>
-                {subagentRoleLabels[role]}
-              </button>
-              <InputGroupButton
-                type="submit"
-                className="prompt-circle prompt-send sc-send-btn"
-                disabled={!canSend}
-                aria-label="发送给子 Agent"
-                title="发送给子 Agent"
+              <button
+                type="button"
+                className="sc-role-btn"
+                disabled={!enabled || archived}
+                title="点击切换子 Agent 访问权限（只读 / 读写与执行）"
+                onClick={() => setAccess((current) => (current === "workspace" ? "readonly" : "workspace"))}
               >
-                <IArrowUp width={14} height={14} />
-              </InputGroupButton>
+                {access === "workspace" ? "读写与执行" : "只读"}
+              </button>
+              <div className="sc-toolbar-right">
+                <ModelSelector
+                  settings={pickerSettings}
+                  modelDisabled={!enabled || archived}
+                  followMain={{
+                    active: !subDefault,
+                    onSelect: () => props.onUpdateSubagentModel(null),
+                  }}
+                  onPickModel={(model) => props.onUpdateSubagentModel({ model, effort: "default" })}
+                  onPickEffort={(effort) => {
+                    const model = subDefault?.model ?? settings.currentModel;
+                    props.onUpdateSubagentModel({ model, effort });
+                  }}
+                  onManage={props.onManageModels}
+                />
+                <InputGroupButton
+                  type="submit"
+                  className="prompt-circle prompt-send sc-send-btn"
+                  disabled={!canSend}
+                  aria-label="发送给子 Agent"
+                  title="发送给子 Agent"
+                >
+                  <IArrowUp width={14} height={14} />
+                </InputGroupButton>
+              </div>
             </InputGroupAddon>
           </InputGroup>
         </form>

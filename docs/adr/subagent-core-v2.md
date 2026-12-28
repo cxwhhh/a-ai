@@ -44,3 +44,22 @@
 ## 2026-12-26 · 分离父轮等待方式与分支反馈（已实施，703728f 工作区）
 
 父轮可以一次性等齐并行任务。编码和测试仍需要在执行过程中交换版本事件。若把联调建成双向完成依赖会产生环，若由父模型逐条转发则每次都可能等待额外推理。采用同批一对一反馈，固定事件走专用内存槽，使用既有信箱表留痕。普通频道仍要求相同权限。优点是减少父轮参与和跨权限正文传播，代价是测试失败时编码端只能据已授权文件与本地验证定位，无法仅凭控制事件读取对方日志。暂不跨进程恢复联调。
+
+## 2026-12-28 · 模型驱动极简子 Agent V2、1:1 模型强度路由与全局多 Agent 协同（已实施，基线 `c286e8f` 工作区）
+
+**决策**：采用方案 A（Model-Driven，零静态角色分类器）重构子智能体内核，并同步落地计算档位 1:1 模型强度路由与全局自动开启多智能体协同。
+
+**背景与问题**：
+- 旧版 4 角色静态分类器（`research` / `review` / `analysis` / `implementation` 工具白名单）与强制结构化取证 JSON（`factKeys` / `quote` / `reviewCandidate`）频繁造成合法工具 403 拒绝、分类死循环及 `.md` 单一文本交付偏好。
+- 网页/应用等非文档交付需要子智能体直接产出可运行 HTML/代码及右侧网页产物（`create_artifact` / `deploy_app`）。
+- 用户需要主子异构模型与思考强度选择操作 1:1 一致（例如主 Agent 为 Gemini、子 Agent 为 ChatGPT 及对应思考强度），且项目默认自动开启多智能体协同，不保留冗余开关按钮。
+
+**最终方案**：
+1. **极简权限模型**：废弃静态 4 角色白名单与强制 JSON 验收；仅保留 `access: "readonly" | "workspace"`，按 `ToolMeta.effect` 自动继承父工具，叠加 `isSensitivePath`、工作区边界、运行时动态写锁、`depth === 0`、Watchdog/LoopGuard/Compaction 护栏。
+2. **父工具面收敛为 3 个正交工具**：`delegate_tasks`（`dispatch: "all" | "async"`、DAG `dependsOn`、支持文件与目录的 `writeScope`/`readScope`、内联 `context`、`modelTier`）、`manage_agents`（仅 `status` / `wait(all|any)` / `cancel` / `send` 四动作）与 `recover_subagent_tasks`。移除重复入口 `research`、`agent_signal`、`channel`、`feedbackTo`、`startWhen`、`fallbackKey`、`requiredFactKeys`、`background` 守护模式及跨分支只读去重阻断 `DelegatedLookups`。
+3. **真实交付物与自由摘要**：子智能体支持 `create_artifact` / `deploy_app`（通过 `agent-loop/run.ts` 与 `subagents/route.ts` 接入真实 `emitArtifact` 与 `projectId`），返回最多 16,000 字符的自由自然文本摘要（取消强制 JSON 与 1,000 字符截断）。
+4. **运行时动态写锁**：保留并强化 `acquireChildWrite` 动态互斥，避免提前写死静态单文件清单。
+5. **1:1 模型与思考强度路由（方案 1）**：定义 `SubagentModelSelection = { model: string; effort: ReasoningEffort }` 与 `SUBAGENT_MODEL_TIERS = ["default", "fast", "strong", "maintenance"]`；抽出共享组件 `ModelPicker.tsx` 供主对话 `ComposerBar` 与右侧 `SubagentConsole` 1:1 复用，设置页同步 1:1 复刻 `DefaultModelRows`。
+6. **全局默认开启多 Agent 与任务规划可视化**：移除前端开关及服务端 409 门控；开放子智能体 `todo_write` 工具（绕过 `effect: "control"` 限制并从 `PARENT_ONLY_TOOLS` 移出），在主对话与子智能体 `Trace` 中将任务规划清单卡固定置于「思考展开按钮」之下、详细思考过程之上。
+
+**取舍与边界**：保留 SQLite 表结构向后兼容与历史枚举取值（`"readonly" | "workspace"` 与旧角色并存读取），降低迁移风险；代价是不再强制静态证据 JSON 核对，事实核验转为提示引导与模型自由摘要。默认保留本地未提交变更，不引入新进程模型或外部队列。

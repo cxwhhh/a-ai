@@ -15,7 +15,10 @@ import { Loader3D } from "./Loader3D";
 import { IconPicker } from "../sidebar/IconPicker";
 import { RingSpinner } from "./RingSpinner";
 import { CoreLogo } from "../intro/CoreLogo";
-import { IArrowUp, IChevron, IClip, IClock, IFile, IFiles, IFolder, IImage, IMemory, IMultiAgent, IPanelLeft, IPlus, ISpark, IStop, ITerminal, IX } from "../shared/Icons";
+import type { SubagentThread } from "../../../../subagent/subagent-recovery/src/ownership-claim";
+import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
+import { IArrowUp, IChevron, IClip, IClock, IFile, IFiles, IFolder, IImage, IMemory, IPanelLeft, IPlus, ISpark, IStop, ITerminal, IX } from "../shared/Icons";
+import { TurnRail } from "./TurnRail";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../shadcn/input-group";
 import { Button } from "../shadcn/button";
 import { ACCEPT, isImage, joinAttachments, splitAttachments } from "../../../../protocol/src/lib/attachments";
@@ -58,17 +61,14 @@ export function ChatPane(props: {
   scrollToTurn?: { id: string; seq: number } | null;
   threadControl?: ReactNode;
   workspaceTabControl?: ReactNode;
-  multiAgent?: boolean;
-  multiAgentLocked?: boolean;
-  multiAgentDisabled?: boolean;
-  onToggleMultiAgent?(enabled: boolean): void;
+  subagentThreads?: readonly SubagentThread[];
+  onOpenSubagent?(task: { id: string; name: string }): void;
+  onOpenAgentsPanel?(): void;
   /** 当前对话所在项目的名字（不在项目里时为空） */
   projectName?: string;
   /** 项目图标（图标库里的名字）和换图标的回调：点项目名左边的图标弹出图标面板 */
   projectIcon?: string;
   onProjectIcon?(name: string): void;
-  /** 项目页：新对话的空状态换成项目头（head），输入框下面接这个项目的对话列表（chats）。见 ProjectHome.tsx */
-  home?: { head: ReactNode; chats: ReactNode };
   /** 点标题改名；新对话还没保存时为空 */
   onRename?(title: string): void;
   messages: StoredMessage[];
@@ -127,7 +127,7 @@ export function ChatPane(props: {
   userName: string;
   onDismissError(): void;
 }) {
-  const { messages, streaming, draft, inputRef, modKey, home, conversationView, onConversationView } = props;
+  const { messages, streaming, draft, inputRef, modKey, conversationView, onConversationView } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const composerWrap = useRef<HTMLDivElement>(null);
   const composerForm = useRef<HTMLFormElement>(null);
@@ -147,6 +147,54 @@ export function ChatPane(props: {
   }, []);
   /** 是否停在底部：不在底部时显示“回到底部”按钮 */
   const [atBottom, setAtBottom] = useState(true);
+  /** 左侧轮次导航条当前高亮的轮次索引 */
+  const [activeTurnIdx, setActiveTurnIdx] = useState(() => Math.max(0, turns.length - 1));
+  const activeRaf = useRef<number | null>(null);
+  const turnItems = useMemo(() => turns.map((t, i) => {
+    const id = t.user?.id ?? String(i);
+    if (!t.user) return { id, text: "系统消息" };
+    const { text, files } = splitAttachments(t.user.content);
+    const cleaned = text.replace(/\s+/g, " ").trim();
+    const preview = cleaned || (files[0] ? `附件：${files[0].split("/").pop() || files[0]}` : "（空白消息）");
+    return { id, text: preview };
+  }), [turns]);
+
+  const syncActiveTurn = useCallback(() => {
+    const el = scroller.current;
+    if (!el || !turns.length) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) {
+      setActiveTurnIdx(turns.length - 1);
+      return;
+    }
+    const anchorY = el.getBoundingClientRect().top + Math.min(180, el.clientHeight * 0.35);
+    const nodes = el.querySelectorAll<HTMLElement>("[data-turn-id]");
+    let picked = 0;
+    nodes.forEach((node, idx) => {
+      if (node.getBoundingClientRect().top <= anchorY) picked = idx;
+    });
+    setActiveTurnIdx(picked);
+  }, [turns.length]);
+
+  useEffect(() => () => {
+    if (activeRaf.current !== null) cancelAnimationFrame(activeRaf.current);
+  }, []);
+
+  useEffect(() => {
+    setActiveTurnIdx(Math.max(0, turns.length - 1));
+  }, [props.sessionId, turns.length]);
+
+  const selectTurn = useCallback((id: string, index: number) => {
+    const container = scroller.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(id)}"]`);
+    if (!target) return;
+    setActiveTurnIdx(index);
+    target.scrollIntoView({ behavior: "smooth", block: "start" });
+    target.classList.remove("turn-locate-flash");
+    void target.offsetWidth;
+    target.classList.add("turn-locate-flash");
+    window.setTimeout(() => target.classList.remove("turn-locate-flash"), 1600);
+  }, []);
   const [renaming, setRenaming] = useState(false);
   /** 正在编辑的用户消息 id（气泡变成输入框） */
   const [editing, setEditing] = useState<string | null>(null);
@@ -259,7 +307,7 @@ export function ChatPane(props: {
     const rect = trigger.getBoundingClientRect();
     setAddMenuPos({
       bottom: Math.max(12, window.innerHeight - rect.top + 8),
-      left: Math.max(10, Math.min(window.innerWidth - 246, rect.left)),
+      left: Math.max(10, Math.min(window.innerWidth - 178, rect.left)),
     });
   }, []);
 
@@ -314,12 +362,13 @@ export function ChatPane(props: {
   // 运行中保留停止入口，即使有草稿、正在上传或暂时不能排队。
   const showSend = !streaming || !!draft.trim() || ready || uploading || failedUpload;
   const sendLabel = props.embedded ? "发送给子 Agent" : streaming ? "排队发送" : "发送";
-  // 草稿还没创建会话时也要有标题。项目首页由项目名称标识。
-  const title = props.title || (home ? "" : "新对话");
+  // 草稿还没创建会话时也要有标题。
+  const title = props.title || "新对话";
   const Surface = props.embedded ? "section" : "main";
 
+  const showTurnRail = !empty && !props.embedded && !viewingTrace;
   return (
-    <Surface className={cx("chat", empty && !props.embedded && "is-empty", empty && !!home && "is-proj", props.loading && "loading", viewingTrace && "trace-open", overlayComposer && "composer-overlay")}>
+    <Surface className={cx("chat", empty && !props.embedded && "is-empty", props.loading && "loading", viewingTrace && "trace-open", overlayComposer && "composer-overlay", showTurnRail && "has-turn-rail")}>
       {props.loading && <div className="chat-loading" aria-hidden />}
       {props.embedded ? (props.embedded.hideHeader ? null : <header className="viewer-head">
         <IconPicker value={props.embedded.icon} size={16} />
@@ -340,15 +389,13 @@ export function ChatPane(props: {
             <IChevron width={16} height={16} />
           </button>
         )}
-        {/* 在项目里的对话：标题前面显示“[图标] 项目名 /”，点图标可以换（IconPicker） */}
-        {props.projectName && (
+        {/* 单进程项目对话直接以项目图标与项目名作为标题，不再拼接子会话标题或提供重命名 */}
+        {props.projectName ? (
           <span className="head-proj">
             <IconPicker value={props.projectIcon} onPick={props.onProjectIcon} />
-            <span className="ellipsis">{props.projectName}</span>
-            <i>/</i>
+            <span className="chat-title ellipsis">{props.projectName}</span>
           </span>
-        )}
-        {renaming && props.onRename ? (
+        ) : renaming && props.onRename ? (
           <NameInput
             className="title-input"
             value={title}
@@ -408,22 +455,29 @@ export function ChatPane(props: {
       </header>}
       {props.embedded?.notice && <div className="chat-embedded-notice">{props.embedded.notice}</div>}
       {viewingTrace && conversationView === "subagents" && <SubagentTasks key={props.sessionId} sessionId={props.sessionId}
-        archived={props.archived} streaming={streaming} enabled={props.multiAgent} />}
+        archived={props.archived} streaming={streaming} enabled />}
       {viewingTrace && conversationView !== "subagents" && <SessionTrace key={`${props.sessionId}:${props.traceScopeVersion}`} sessionId={props.sessionId} sessions={props.traceSessions}
         projects={props.traceProjects} streaming={streaming} showStats={conversationView === "stats"}
         onShowTrace={() => onConversationView("trace")} />}
 
+      {showTurnRail && (
+        <TurnRail turns={turnItems} activeIndex={activeTurnIdx} onSelectTurn={selectTurn} />
+      )}
       <div
         className="chat-scroll"
         ref={scroller}
         onScroll={(e) => {
           const el = e.currentTarget;
           setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+          if (activeRaf.current === null) {
+            activeRaf.current = requestAnimationFrame(() => {
+              activeRaf.current = null;
+              syncActiveTurn();
+            });
+          }
         }}
       >
-        {empty && home ? (
-          home.head
-        ) : empty && props.embedded ? null : empty ? (
+        {empty && props.embedded ? null : empty ? (
           // 新对话：logo + 问候语，输入框紧跟在下面，整体在页面中间（布局见 CSS .chat.is-empty）
           <div className="welcome">
             <CoreLogo size={72} morph={false} />
@@ -478,10 +532,20 @@ export function ChatPane(props: {
                           namesOnly={!!props.embedded}
                           steps={t.steps}
                           live={live}
+                          startedAt={t.user?.createdAt}
                           running={props.running}
                           artifacts={props.artifacts}
                           onOpenArtifact={props.onOpenArtifact}
                           onOpenFile={props.onOpenFile}
+                        />
+                      )}
+                      {!props.embedded && (
+                        <DelegationDispatchCards
+                          steps={t.steps}
+                          live={live}
+                          threads={props.subagentThreads}
+                          onOpenSubagent={props.onOpenSubagent}
+                          onOpenAgentsPanel={props.onOpenAgentsPanel}
                         />
                       )}
                       {answer && (
@@ -678,7 +742,6 @@ export function ChatPane(props: {
                         >
                           <IClip width={14} height={14} className="composer-add-ico" aria-hidden />
                           <strong>上传文件</strong>
-                          <span className="composer-add-desc">文件或图片</span>
                         </button>
                         {props.composerMenu?.onOpenWorkspace && (
                           <button
@@ -692,7 +755,6 @@ export function ChatPane(props: {
                           >
                             <IFolder width={14} height={14} className="composer-add-ico" aria-hidden />
                             <strong>工作区文件</strong>
-                            <span className="composer-add-desc">当前产物</span>
                           </button>
                         )}
                       </div>
@@ -711,7 +773,6 @@ export function ChatPane(props: {
                           >
                             <ISpark width={14} height={14} className="composer-add-ico" aria-hidden />
                             <strong>技能管理</strong>
-                            <span className="composer-add-desc">自动沉淀</span>
                           </button>
                           <button
                             type="button"
@@ -724,7 +785,6 @@ export function ChatPane(props: {
                           >
                             <IMemory width={14} height={14} className="composer-add-ico" aria-hidden />
                             <strong>长期记忆</strong>
-                            <span className="composer-add-desc">偏好与反思</span>
                           </button>
                           <button
                             type="button"
@@ -737,39 +797,11 @@ export function ChatPane(props: {
                           >
                             <ITerminal width={14} height={14} className="composer-add-ico" aria-hidden />
                             <strong>运行与沙箱</strong>
-                            <span className="composer-add-desc">权限策略</span>
                           </button>
                         </div>
                       )}
                     </div>,
                     document.body,
-                  )}
-                  {props.onToggleMultiAgent && (
-                    <button
-                      type="button"
-                      role="switch"
-                      className="prompt-mode-pill"
-                      aria-label="多智能体"
-                      data-active={props.multiAgent || undefined}
-                      aria-checked={!!props.multiAgent}
-                      disabled={props.multiAgentLocked || props.multiAgentDisabled}
-                      title={
-                        props.multiAgentLocked
-                          ? "项目内对话默认开启多智能体协同"
-                          : props.archived
-                            ? "归档对话不可修改"
-                            : streaming
-                              ? "运行中暂不可切换多智能体模式"
-                              : props.multiAgent
-                                ? "多智能体协同已开启（点击关闭）"
-                                : "多智能体协同已关闭（点击开启）"
-                      }
-                      onClick={() => props.onToggleMultiAgent?.(!props.multiAgent)}
-                    >
-                      <IMultiAgent width={14} height={14} className="prompt-mode-ico" aria-hidden />
-                      <span className="prompt-mode-label">多智能体</span>
-                      <span className="prompt-mode-switch" aria-hidden><i /></span>
-                    </button>
                   )}
                 </>}
                 <div className="prompt-toolbar-right">
@@ -790,7 +822,6 @@ export function ChatPane(props: {
               </InputGroupAddon>
           </InputGroup>
         </form>
-        {empty && home?.chats}
       </div>
     </Surface>
   );
@@ -845,4 +876,165 @@ function useGreeting() {
     setText(h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好" : "晚上好");
   }, []);
   return text;
+}
+
+/**
+ * 对话流中的子智能体分发卡片（类 Claude 风格）：
+ * 自动解析本轮 delegate_tasks 的派发参数与回执结果，并与实时 subagentThreads 对齐，
+ * 点击任意卡片即可在右侧工作台直接打开对应子智能体的运行与产出页面。
+ */
+function DelegationDispatchCards(props: {
+  steps: StoredMessage[];
+  live: boolean;
+  threads?: readonly SubagentThread[];
+  onOpenSubagent?(task: { id: string; name: string }): void;
+  onOpenAgentsPanel?(): void;
+}) {
+  const { steps, live, threads = [], onOpenSubagent, onOpenAgentsPanel } = props;
+  const items = useMemo(() => {
+    const results = new Map<string, StoredMessage>();
+    for (const s of steps) if (s.role === "tool" && s.toolCallId) results.set(s.toolCallId, s);
+    const out: {
+      key: string;
+      taskId?: string;
+      name: string;
+      brief: string;
+      status: string;
+      outputCount: number;
+      artifactCount: number;
+    }[] = [];
+
+    const parseJsonBlock = (text: string): Record<string, unknown> | null => {
+      const m = /```(?:json)?\s*([\s\S]*?)```/.exec(text);
+      const raw = m ? m[1] : text;
+      try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
+      } catch {
+        return null;
+      }
+    };
+
+    for (const a of steps) {
+      if (a.role !== "assistant" || !a.toolCalls?.length) continue;
+      for (const call of a.toolCalls) {
+        if (call.name !== "delegate_tasks") continue;
+        const parentCallId = `${a.id}:${call.id}`;
+        const toolResult = results.get(call.id);
+        const receipt = toolResult ? parseJsonBlock(toolResult.content) : null;
+        const receiptResults = Array.isArray(receipt?.results) ? receipt.results as Record<string, unknown>[] : null;
+
+        if (receiptResults?.length) {
+          for (const r of receiptResults) {
+            const taskId = typeof r.taskId === "string" ? r.taskId : undefined;
+            const liveThread = taskId ? threads.find((t) => t.id === taskId) : undefined;
+            const name = String(r.name || liveThread?.name || "子智能体");
+            const rawTask = String(r.task || name).replace(/\s+/g, " ").trim();
+            const written = liveThread?.writtenPaths ?? (Array.isArray(r.writtenPaths) ? r.writtenPaths : []);
+            const arts = liveThread?.artifactIds ?? (Array.isArray(r.artifactIds) ? r.artifactIds : []);
+            out.push({
+              key: taskId || `${call.id}:${name}`,
+              taskId,
+              name,
+              brief: rawTask.length > 48 ? rawTask.slice(0, 48) + "…" : rawTask,
+              status: liveThread?.awaitingApproval ? "approval" : String(liveThread?.status ?? r.status ?? "completed"),
+              outputCount: written.length,
+              artifactCount: arts.length,
+            });
+          }
+          continue;
+        }
+
+        // 运行中或尚无 JSON 回执时：从调用参数解析，并按 parentCallId + taskKey/name 关联实时线程（再按同批次顺序兜底）
+        try {
+          const args = JSON.parse(call.arguments || "{}") as Record<string, unknown>;
+          const list = Array.isArray(args.tasks) ? args.tasks : Array.isArray(args.assignments) ? args.assignments : [];
+          const sameCallThreads = threads.filter((t) => t.parentCallId === parentCallId);
+          for (const [idx, entry] of list.entries()) {
+            const rec = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
+            const keyId = typeof rec.id === "string" ? rec.id : typeof rec.taskKey === "string" ? rec.taskKey : `t${idx + 1}`;
+            const rawName = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "";
+            const rawTask = typeof rec.task === "string" ? rec.task.replace(/\s+/g, " ").trim() : "";
+            const displayName = rawName || rawTask.split(/[。！？\n]/, 1)[0].trim().slice(0, 24) || `子智能体 ${idx + 1}`;
+            const matched =
+              sameCallThreads.find((t) => t.taskKey === keyId || t.name === displayName) ??
+              sameCallThreads[idx];
+            out.push({
+              key: matched?.id || `${call.id}:${keyId}`,
+              taskId: matched?.id,
+              name: matched?.name || displayName,
+              brief: rawTask.length > 48 ? rawTask.slice(0, 48) + "…" : (rawTask || displayName),
+              status: matched?.awaitingApproval ? "approval" : (matched?.status ?? (live ? "running" : "queued")),
+              outputCount: matched?.writtenPaths?.length ?? 0,
+              artifactCount: matched?.artifactIds?.length ?? 0,
+            });
+          }
+        } catch { /* 流式半截参数忽略 */ }
+      }
+    }
+    return out;
+  }, [steps, live, threads]);
+
+  if (!items.length) return null;
+
+  const statusText = (s: string) => ({
+    queued: "排队中",
+    running: "运行中",
+    approval: "待审批",
+    completed: "已完成",
+    partial: "部分完成",
+    blocked: "受阻",
+    failed: "失败",
+    "timed-out": "已超时",
+    cancelled: "已取消",
+    interrupted: "已中断",
+  }[s] ?? s);
+
+  const toneOf = (s: string) =>
+    s === "approval" ? "approval" : s === "running" ? "active" : s === "completed" ? "ok" : s === "partial" || s === "blocked" ? "warn" : s === "failed" || s === "timed-out" || s === "interrupted" ? "err" : "muted";
+
+  return (
+    <div className="dispatch-stack" role="region" aria-label="已分发的子智能体任务">
+      {items.map((item) => {
+        const tone = toneOf(item.status);
+        const clickable = Boolean((item.taskId && onOpenSubagent) || onOpenAgentsPanel);
+        return (
+          <button
+            key={item.key}
+            type="button"
+            className={cx("dispatch-card", `tone-${tone}`)}
+            disabled={!clickable}
+            onClick={() => {
+              if (item.taskId && onOpenSubagent) onOpenSubagent({ id: item.taskId, name: item.name });
+              else onOpenAgentsPanel?.();
+            }}
+            title="点击在右侧打开智能体运行页面与产出物"
+          >
+            <span className="dispatch-ico" aria-hidden>
+              <IconPicker value={subagentIcon(item.taskId || item.name)} size={15} />
+            </span>
+            <span className="dispatch-body">
+              <span className="dispatch-line ellipsis">
+                <span className="dispatch-brief">{item.brief}</span>
+                <span className="dispatch-sep">已分发给</span>
+                <strong className="dispatch-agent">{item.name}</strong>
+              </span>
+              {(item.artifactCount > 0 || item.outputCount > 0) && (
+                <span className="dispatch-outputs">
+                  {item.artifactCount > 0 ? `${item.artifactCount} 个网页/产物` : ""}
+                  {item.artifactCount > 0 && item.outputCount > 0 ? " · " : ""}
+                  {item.outputCount > 0 ? `${item.outputCount} 个文件` : ""}
+                </span>
+              )}
+            </span>
+            <span className={cx("dispatch-status", `tone-${tone}`)}>
+              {item.status === "running" ? <RingSpinner size={11} label="运行中" /> : <i aria-hidden />}
+              {statusText(item.status)}
+            </span>
+            <IChevron width={12} height={12} className="dispatch-chev" aria-hidden />
+          </button>
+        );
+      })}
+    </div>
+  );
 }

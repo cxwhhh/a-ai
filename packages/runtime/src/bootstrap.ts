@@ -50,7 +50,7 @@ export async function bootstrap() {
   await root.plugin(function subagents(ctx) {
     const service = new SubagentOrchestrator();
     ctx.provide("subagents", service);
-    ctx.effect(() => () => service.close(true));
+    ctx.effect(() => () => service.close());
   });
   await root.inject(["models", "hostTools", "queueClock", "agentPlugins", "agentSessions"], function registry(owner) {
     // 共享依赖来自 Host，实例的 Scope 由 Registry 所在的 Cordis fiber 持有。

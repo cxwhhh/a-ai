@@ -160,3 +160,14 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 
 - `packages/subagent/test/subagents.test.mjs` 的 HTTP 子任务用例以合成审批通知检查 threads=1，确保审批标记、明细、写锁和 blocked 工作流同时返回。继续验证人工核对解锁以及重复操作冲突。
 - `packages/ui/test/ui-logic.test.mjs` 模拟主题修改前后的两次 normalizeSettings，断言角色路由、并发额度、步数和颜色同时保留。
+
+## 2026-12-28 · V2 模型驱动重构与 UI 升级回归（`c286e8f` 工作区）
+
+- **清理 6 个仅面向 V1 静态分类器/强制取证的废弃测试文件**：`background-host.test.mjs`、`brute-force-audit.test.mjs`、`brute-force-round2.test.mjs`、`brute-force-round3.test.mjs`、`brute-force-round4.test.mjs`、`brute-force-round5.test.mjs`。
+- **更新 13 个子智能体测试文件与 4 个跨包测试**：对齐 `access: "readonly" | "workspace"`、运行时动态写锁（「独占写入」文案）、`DELEGATE_SPEC` 必填项 `["purpose", "objective", "tasks"]`、`ChildCapacity` 键 `{ global, user, session, provider, commands }`、`reconcileWriteReview` 409 条件、`SubagentModelSelection` 1:1 算力档位与思考强度路由（`runtime-hardening.test.mjs`）、trace 类型（`conversation-trace.test.mjs`）、聊天上下文规则（`context-rules.test.mjs`）及前端逻辑（`ui-logic.test.mjs`）。
+- **单次全量验证通过**：`check-dependencies.ts` + `tsc -p vendor/tsconfig.json` + `tsc --noEmit` + `node scripts/build.mjs` + `node --experimental-strip-types --test --test-timeout=45000 tests/*.test.mjs packages/**/test/*.test.mjs apps/**/test/*.test.mjs vendor/cordis/tests/*.test.mjs` → **`305/305` 通过（0 失败、0 取消、0 跳过，耗时 50.20s）**。
+- **隔离真实模型端到端实测**（`v2-live-eval.mjs`，本地网关 `http://127.0.0.1:3425`，模型 `workbuddy/deepseek-v4.1-flash`，密钥脱敏 `m***e`，无 Mock，数据目录 `/tmp/a-ai-v2-live-d7vEkf` 已清理）：
+  - **S1（3 分支待办应用）**：`classifier403s: 0`、`parentToolErrors: 0`，`parentToolCalls: ["todo_write", "delegate_tasks"]`，3 个 `workspace` 子任务按 DAG 排队，实际产出 `docs/research.md`（40,582 B）、`output/todo.html`（39,722 B）及 HTML 产物 `待办清单（单文件可运行）.html`（41,038 B）；因生成体积较大在 180s 脚本超时截断。
+  - **S2（番茄钟真实网页交付）**：`classifier403s: 0`、`parentToolErrors: 0`，子任务 `written: 2, artifacts: 1`，实际产出 `output/pomodoro.html`（22,920 B）与右侧 HTML 产物 `番茄钟_·_专注计时.html`（26,249 B）；150s 时已完成文件与产物落盘，收尾阶段触及脚本超时。
+  - **S3（`dispatch="async"` + `manage_agents`）**：**`done: true`（38.97s）**，`classifier403s: 0`、`parentToolErrors: 0`，2/2 `readonly` 子任务 `completed`。
+- **浏览器视觉验收**：未执行。

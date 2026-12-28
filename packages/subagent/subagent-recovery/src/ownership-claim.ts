@@ -5,7 +5,7 @@ import { db, tx } from "../../../storage/src/db";
 import type { StoredMessage } from "../../../protocol/src/lib/shared";
 import type { ApprovalNotice } from "../../../permissions/src/approvals";
 import { emptyProgress, RETRYABLE_TASK_STATUSES, type TaskProgress, type TaskStatus } from "../../subagent-contract/src/progress-blockers";
-import { assessResult, readReviewConcern, savedToolExcerpts, type Evidence, type TaskResult, type TaskVerification } from "../../subagent-contract/src/result-contract";
+import { cleanSubagentSummary, type Evidence, type TaskResult, type TaskVerification } from "../../subagent-contract/src/result-contract";
 import { DEFAULT_FIRST_TOKEN_TIMEOUT_MS, DEFAULT_IDLE_TIMEOUT_MS, type BudgetLimits, type SubagentRole } from "../../subagent-contract/src/role-budget";
 import { SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
 
@@ -99,7 +99,7 @@ export interface FileWriteVerification {
 
 type Row = Record<string, SQLOutputValue>;
 export type TaskFileWrite = { path: string; beforeHash: string | null; expectedHash: string };
-type TaskWrites = { fileWrite?: TaskFileWrite; fileWrites?: TaskFileWrite[]; writtenPaths?: string[]; verification?: TaskVerification[]; verificationPending?: boolean };
+type TaskWrites = { fileWrite?: TaskFileWrite; fileWrites?: TaskFileWrite[]; writtenPaths?: string[]; artifactIds?: string[]; verification?: TaskVerification[]; verificationPending?: boolean };
 type Checkpoint = Pick<TaskRecord, "progress" | "evidence" | "messages" | "pendingMessages" | "unansweredMessages" | "interruptedFrom"> & {
   /** 只记完整结束的候选，半截流和待执行调用没有候选资格。 */
   candidate?: string;
@@ -150,14 +150,17 @@ export function settleInterrupted(owner: TaskOwner) {
     snapshot.progress.blockers.push({ code: "interrupted", detail });
     snapshot.interruptedFrom = task.status === "queued" ? "queued" : "running";
     const evidence = snapshot.evidence;
-    const excerpts = savedToolExcerpts(snapshot.messages);
-    // 最新任务的引用节选保存在检查点，工具正文也能从已配对的回执找回。
-    for (const [id, excerpt] of snapshot.references ?? []) excerpts.set(id, excerpt);
-    const assessed = assessResult(snapshot.candidate ?? "", task.contract.acceptance ?? [], evidence, task.contract.factKeys, excerpts, snapshot.carried);
-    if (snapshot.candidate && readReviewConcern(snapshot.candidate, excerpts,
-      !assessed.unresolved.length && assessed.acceptance.every((item) => item.met))) assessed.unresolved.push("候选结果的证据歧义仍需复核");
-    const result: TaskResult = { status: "interrupted", ...assessed, progress: snapshot.progress, evidence,
-      writtenPaths: snapshot.writtenPaths, verification: snapshot.verification };
+    const summary = snapshot.candidate ? cleanSubagentSummary(snapshot.candidate) : "";
+    const result: TaskResult = {
+      status: "interrupted",
+      summary,
+      evidence,
+      unresolved: [detail],
+      progress: snapshot.progress,
+      writtenPaths: snapshot.writtenPaths,
+      artifactIds: snapshot.artifactIds,
+      verification: snapshot.verification,
+    };
     tx(() => {
       const updated = db().prepare(`UPDATE subagent_tasks AS t SET status='interrupted', result=?, snapshot=?, updated_at=?
       WHERE ${owned} AND id=? AND executor=? AND status IN ('queued','running')`).run(
@@ -284,8 +287,10 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
       WHERE t.session_id = ?
     ),
     ranked AS (
-      SELECT t.id, r.root_id, t.status, t.chat_active, t.role, t.contract, t.created_at, t.updated_at,
+      SELECT t.id, r.root_id, t.parent_call_id, t.status, t.chat_active, t.role, t.contract, t.created_at, t.updated_at,
         json_extract(t.snapshot, '$.progress') AS progress,
+        json_extract(t.snapshot, '$.writtenPaths') AS written_paths,
+        json_extract(t.snapshot, '$.artifactIds') AS artifact_ids,
         ROW_NUMBER() OVER (
           PARTITION BY r.root_id
           ORDER BY ${threadAttemptOrder}
@@ -294,7 +299,7 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
       JOIN roots r ON r.id = t.id
       WHERE ${owned}
     )
-    SELECT id, root_id, status, chat_active, role, contract, created_at, updated_at, progress
+    SELECT id, root_id, parent_call_id, status, chat_active, role, contract, created_at, updated_at, progress, written_paths, artifact_ids
     FROM ranked
     WHERE rn = 1
       ${currentOnly ? "AND status IN ('queued','running')" : ""}
@@ -304,11 +309,17 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
   const attempts = currentOnly ? undefined : threadAttemptsByRoot(owner.sessionId, rows.map(({ root_id }) => String(root_id)));
   const now = Date.now();
   return rows.map((row) => {
-    const contract = JSON.parse(String(row.contract)) as TaskContract;
+    const parsed = JSON.parse(String(row.contract)) as TaskContract & { assignment?: TaskAssignment };
     const progress = JSON.parse(String(row.progress)) as TaskProgress;
+    const writtenPaths = row.written_paths ? (JSON.parse(String(row.written_paths)) as string[]) : undefined;
+    const artifactIds = row.artifact_ids ? (JSON.parse(String(row.artifact_ids)) as string[]) : undefined;
     return {
-      id: String(row.id), name: subagentName(contract),
+      id: String(row.id), name: subagentName(parsed),
       role: row.role as SubagentRole,
+      ...(row.parent_call_id ? { parentCallId: String(row.parent_call_id) } : {}),
+      ...(parsed.assignment?.key ? { taskKey: parsed.assignment.key } : {}),
+      ...(writtenPaths?.length ? { writtenPaths } : {}),
+      ...(artifactIds?.length ? { artifactIds } : {}),
       status: row.status as TaskStatus, chatActive: chatActive(row), createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
       tokens: progress.inputTokens + progress.outputTokens, estimated: progress.estimated,
       metrics: attempts && summarizeAttempts(attempts.get(String(row.root_id)) ?? [], now),

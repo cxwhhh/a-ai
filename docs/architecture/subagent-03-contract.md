@@ -44,3 +44,9 @@ stopReason：重复输出/工具循环 → 有部分结果则 partial，否则 b
 `budgetLimits` 为新任务生成独立的首片和流中阈值。工作流从历史 JSON 读取时仅补齐不存在的字段。显式的 `idleTimeoutMs` 控制流中和工具阶段，首片由 `firstTokenTimeoutMs` 单独设置。
 
 `assessResult` 先校验每条事实的值、引文和来源，再把验收证据与已通过的事实证据取交集。仅在所有要求满足且无其他校验错误时，才对 `unresolved` 和 `review.reason` 忽略整项否定词。`emptyFinding` 使用 NFKC（统一全角等兼容字符）、去首尾空白、忽略大小写和有限的句末标点。真实冲突、“待下游补充”和“暂无证据”仍保留。执行和中断恢复都向 `readReviewConcern` 传入当前验收结果。
+
+## 2026-12-28 · V2 同步说明（`c286e8f` 工作区）
+
+- `role-budget.ts`、`task-contract.ts`、`result-contract.ts` 切换至 V2 极简契约：以 `access: "readonly" | "workspace"` 替代 4 角色工具白名单分类，移除 `RESEARCH_SPEC` 与 `SIGNAL_SPEC`；保留旧枚举取值仅用于兼容读取历史数据与 trace 投影。
+- 移除强制结构化取证 JSON（`factKeys` / `quote` / `reviewCandidate`）及 `requiredFactKeys` 验收门槛；改为允许最多 16,000 字符的自由自然文本摘要并记录 `artifactIds`，支持真实 HTML/网页/代码交付物。
+- `delegate_tasks` 精简为 `dispatch: "all" | "async"`、`dependsOn`、`writeScope`/`readScope`（支持文件与目录）、内联 `context` 与 `modelTier`。

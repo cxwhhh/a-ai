@@ -50,7 +50,14 @@ exit 0`,
     }
     const [os, arch, cwd, writable, ...found] = output.split(/\r?\n/);
     const capabilities = Object.fromEntries(tools.map(t => [t, capability(ctx, { ranIn, temporary }, t, found.includes("ro:" + t), found.includes("cmd:" + t))]));
-    return { content: JSON.stringify({ os, arch, shell: "bash", sandbox: info.mode, network: info.mode === "local" ? "unrestricted" : info.network,
+    const sandboxNetwork = info.mode === "local" ? "unrestricted" : info.network;
+    const networkNote = info.mode === "local"
+      ? "当前为未隔离的本机模式，命令与宿主联网工具均可访问网络。"
+      : info.network
+        ? "沙箱内命令/Python 与宿主联网工具（web_search / web_fetch / download_file / http_request）均可访问公网。"
+        : "沙箱内命令/Python 当前断网，但宿主联网工具（web_search / web_fetch / download_file / http_request）仍可正常访问公网，请不要因 network=false 放弃联网查询。";
+    return { content: JSON.stringify({ os, arch, shell: "bash", sandbox: info.mode, network: sandboxNetwork,
+      sandboxNetwork, webToolsAvailable: true, networkNote,
       workspace: root, cwd, ranIn, temporary, workspaceWritable: writable === "yes", projectWrite: currentRunScope()?.projectWrite,
       temporaryMiB: currentRunScope()?.limitMiB, capabilities,
       tools: Object.fromEntries(tools.map(t => [t, capabilities[t].readonlyPath || capabilities[t].commandPath])) }) };

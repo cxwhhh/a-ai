@@ -15,12 +15,12 @@ export async function GET(req: Request) {
   return Response.json({ unavailable: await unavailableTools(true), info: warning ? { ...info, warnings: [warning, ...info.warnings] } : info, canManageNetwork: canManageNetwork(user.id), audit: listAudit(user.id, 200) });
 }
 
-/** 仅更新全局 Docker 联网策略，不接受目录、隔离方式等部署参数。 */
+/** 更新全局沙箱联网策略（适用于 docker / seatbelt / bwrap），不接受目录、隔离方式等部署参数。 */
 export async function PUT(req: Request) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
   if (!canManageNetwork(user.id)) return Response.json({ error: "请使用最早注册的管理账号修改" }, { status: 403 });
-  if (sandboxInfo().mode !== "docker") return Response.json({ error: "此开关仅用于 Docker 沙箱" }, { status: 409 });
+  if (sandboxInfo().mode === "local") return Response.json({ error: "当前是未隔离的本机模式，不支持沙箱联网开关" }, { status: 409 });
   const body = await req.json().catch(() => null);
   if (!body || typeof body.network !== "boolean") return Response.json({ error: "network 必须是布尔值" }, { status: 400 });
   saveNetworkPolicy(user.id, body.network);

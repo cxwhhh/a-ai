@@ -110,6 +110,37 @@ test("同会话按策略版本创建 bridge/none 容器，重复执行复用，�
   for (const name of names) assert.equal(commands.filter((args) => args[0] === "rm" && args.includes(name)).length, 1);
 });
 
+test("Docker 沙箱联网开启时自动改写回环代理并注入 host-gateway，禁用代理时保持直连公网", async (t) => {
+  const savedProxy = { A_HTTP_PROXY: process.env.A_HTTP_PROXY, A_AUTO_DETECT_PROXY: process.env.A_AUTO_DETECT_PROXY };
+  const publicFetch = load("packages/sandbox/src/public-fetch.ts");
+  t.after(() => {
+    publicFetch.resetProxyCache();
+    for (const [k, v] of Object.entries(savedProxy)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  });
+  const sandbox = load("packages/sandbox/src/sandbox.ts");
+  policy.saveNetworkPolicy("owner", true);
+
+  process.env.A_AUTO_DETECT_PROXY = "0";
+  process.env.A_HTTP_PROXY = "http://127.0.0.1:7897";
+  const envWithProxy = sandbox.sandboxEnv("/workspace");
+  assert.equal(envWithProxy.HTTPS_PROXY, "http://host.docker.internal:7897");
+  assert.match(envWithProxy.NO_PROXY, /host\.docker\.internal/);
+  const start = commands.length;
+  await sandbox.sandboxExec({ sessionId: "proxy-on", workspace: path.join(data, "proxy-on"), cwd: "/workspace", script: "true", env: envWithProxy });
+  const runWithProxy = commands.slice(start).find((args) => args[0] === "run" && args.includes("-d"));
+  assert.ok(runWithProxy.some((v, i) => v === "--add-host" && runWithProxy[i + 1] === "host.docker.internal:host-gateway"));
+
+  process.env.A_HTTP_PROXY = "off";
+  const envDirect = sandbox.sandboxEnv("/workspace");
+  assert.equal(envDirect.HTTPS_PROXY, undefined);
+  const startDirect = commands.length;
+  await sandbox.sandboxExec({ sessionId: "proxy-off", workspace: path.join(data, "proxy-off"), cwd: "/workspace", script: "true", env: envDirect });
+  const runDirect = commands.slice(startDirect).find((args) => args[0] === "run" && args.includes("-d"));
+  assert.ok(!runDirect.includes("--add-host"));
+});
+
 test("Docker 执行并发达上限时拒绝分配，命令退出后可以继续执行", async () => {
   const saved = process.env.A_SANDBOX_MAX_CONCURRENT;
   process.env.A_SANDBOX_MAX_CONCURRENT = "1";

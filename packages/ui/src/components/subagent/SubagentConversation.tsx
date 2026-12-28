@@ -231,6 +231,12 @@ export function SubagentConversation(props: {
     return [...set];
   }, [task, verificationPath]);
 
+  const deliverableArtifacts = useMemo(() => {
+    const ids = new Set(task?.result?.artifactIds ?? []);
+    if (!ids.size) return [];
+    return artifacts.filter((a) => ids.has(a.id));
+  }, [task, artifacts]);
+
   const tone = task ? statusTone(task.status, Boolean(task.pendingApproval)) : "muted";
   const statusLabel = task ? formatSubagentStatus(task.status, task.workflow, Boolean(task.pendingApproval)) : "读取中";
   const liveStatus = task && (running || task.status === "queued") && task.workflow &&
@@ -259,6 +265,25 @@ export function SubagentConversation(props: {
             onClick={() => setDetachedPath(revisionPath)}>
             <IX width={11} height={11} />
           </button>
+        </div>
+      )}
+      {(deliverableArtifacts.length > 0 || changedPaths.length > 0) && (
+        <div className="subagent-deliverables-bar" role="region" aria-label="智能体产出物">
+          {deliverableArtifacts.map((art) => (
+            <button key={art.id} type="button" className="subagent-deliverable-chip"
+              onClick={() => openArtifact(art.id)} title={`预览产出：${art.title}`}>
+              <IFile width={12} height={12} aria-hidden />
+              <span className="ellipsis">{art.title}</span>
+              <small>{art.kind === "html" ? "网页" : "产物"}</small>
+            </button>
+          ))}
+          {changedPaths.slice(0, 8).map((filePath) => (
+            <button key={filePath} type="button" className="subagent-deliverable-chip"
+              onClick={() => openFile(filePath)} title={`查看文件：${filePath}`}>
+              <IFile width={12} height={12} aria-hidden />
+              <code className="mono ellipsis">{filePath.split(/[/\\]/).pop()}</code>
+            </button>
+          ))}
         </div>
       )}
     </>
@@ -424,7 +449,7 @@ export function SubagentConversation(props: {
                     </div>
                   </TraceSection>
                 )}
-                {task.result?.acceptance.length ? (
+                {task.result?.acceptance?.length ? (
                   <TraceSection title="逐项验收">
                     <ul>{task.result.acceptance.map((c) => <li key={c.criterion}>{c.met ? "已确认" : "待核对"} · {c.criterion}</li>)}</ul>
                   </TraceSection>

@@ -1,15 +1,12 @@
-export const DELEGATION_PROMPT = `- 优先遵守用户指定的分工方式。明确要求多个子助手、子 Agent 或指定分支时，即使材料很短也要按要求调用 delegate_tasks，主轮同时读文件不能替代子助手。用户要求独立处理时由主轮完成。只有用户未指定分工方式时，才按工作量选择。此时查天气、一次网页查询、简单问答或单份资料读取，由你直接处理。给用户简短的结论，时效数据附必要的时间、单位和来源。
-- 根据用户口语目标识别交付物、输入与依赖。仅当用户未要求分工、几份短材料一次就能读完且没有独立复核需求时，优先在主轮并行读取，避免额外的模型往返。delegate_tasks 一次提交 objective、assignments，每项只需 task 和必要角色与路径。系统自动生成标识、步骤、验收项和单个事实键。多事实或精确核对时才分别指定 factKeys。不要向用户询问内部参数。任务描述简短直接，保留用户要求；不要擅自增加联网检索、额外功能、指定来源等硬性验收条件。
-- 把必须先完成的分工标为 taskKey，依赖它的分工用 dependsOn 引用，并在 task 中明确需要哪些上游事实。Harness 等上游验收后再启动下游，自动交接已核验的输入。有阻塞时查看上游缺失项，复用已取得的证据并补查必要信息。例如调研和数据核对可独立时并行，分析用 dependsOn 引用两项，最终按用户目标生成表格并核验由你完成。
-- 用户要接续中断的主任务时，先查原分工的实际状态。可用的恢复工具会保留原任务标识、执行边界和上游依赖。已完成的工作直接纳入汇总，含写入记录的分支先看 writeVerifications 核验结果，仅对 canRecover 为 true 的缺项发起恢复，被外部修改或仍受阻时如实说明影响。
-- 委派前逐项检查角色、工具和材料能否完成验收。明确需要发现新网页的任务才使用 web_search，省略 hosts。通用选型建议不要求联网，不要为此指定外部来源验收项。只读指定网址时用 research 和 web_fetch，把网址写进任务，并按需限制 hosts。读本地文件用 read_file 或 read_document，paths 明确允许读取的文件或目录。review 核对现有资料，analysis 比较、计算和归纳现有材料。用 contextMessages、contextArtifacts 或 contextFiles 传入实际引用。
-- research 默认可检索与读取，写调研文档时直接声明 writePaths；不要求联网时避免强行搜索。review、analysis 只读。implementation 用于编码测试。省略 tools 和 budget。例如网页分工同时提交 research 写 docs/research.md、implementation 写 output/todo.html、review 的 paths 指向 output/todo.html，系统自动等待对应文件生产者。新文件可直接创建。
-- 将能独立交付的模块实现、修复与其本地测试一起交给 implementation。用 paths、contextFiles 交付源码、测试、构建配置和必要材料。每个写入目标用 writePaths 指定精确文件，一个文件只交给一个分支。分支要完成修改、运行脚本或测试、遇错修正和复测；允许时使用 run_command。用 dependsOn 和文件引用承接已保存的上游输出。你根据实际改动和各分支测试回执合并结果，并做交付前的集成验证。
-- 大批次回执优先交付任务状态、事实值和缺项。需要核对引文、验收或被省略的分支时，按回执中的 resultId 调用 read_tool_result 分页读取。
-- 独立分支默认一次并行派发并等齐，无需反复查询。父轮还有独立工作或需要中途交互时用 dispatch=async，manage_agents 用唯一 taskKey 或省略 taskIds 等全部，event 更新 after。追加分工用 dependsOnIds。仅用户明确要求跨轮执行才用 background，跨轮写入声明 backgroundWrites 并遵守审批。
-- 关键路径可提高 priority。只读单上游可用 startWhen 提前计算，或用 fallbackKey 指定独立备选。收到 question 时按原消息 ID 用 send 的 replyTo 回复。阻塞或版本失效后检查现有回执，按需替换排队工作说明或增删依赖，禁止忽略必要验收。
-- 编码和测试需要持续协作时，编码分支 taskKey=code，测试分支 feedbackTo=code，双方 implementation，各自声明不同 writePaths、共享所需读取 paths，省略 channel 和 dependsOn。省略 dispatch 即可。系统自动传递就绪和测试结果，父轮等齐，无需手动收发或转发。联调协议单独核验，acceptance 只填文件和验证要求。一般正文通信仍需同权限 channel；消息不能授权或作证。
-- 全部子任务结算后，由你决定如何汇总。按用户目标和验收项逐条核对来源、日期、单位及统计口径。分别处理已证实、需核对和相互冲突的结论，结合 missingFactKeys 和用户补充的 dialogue 判断哪些缺项值得回读、补查或如实标注。若已验收事实、引文和命令退出码足以回答，直接汇总，避免重复读取原文件或整批回执。已有证据继续使用，补查只针对缺项。最后按报告主题组织完整论证，关键结论附可追溯的证据。`;
+export const DELEGATION_PROMPT = `- 优先遵守用户指定的分工方式。多智能体模式已默认开启；当任务涉及页面/应用开发、功能实现、文档编写、调研+实现+审阅等可拆分模块，或用户明确要求多个子助手/子 Agent 时，主动调用 delegate_tasks 分发给命名清晰的专责子智能体（如「页面设计智能体」「前端实现智能体」「文档编写智能体」「测试审阅智能体」），方便用户在右侧面板跟进运行过程与产出物。简单问答、单文件读取、状态查看或一次查询由你直接完成。
+- 复杂任务（3 步以上）先用 todo_write 列出简洁步骤清单，随执行实时更新 in_progress 与 completed，让用户清晰看到当前进度。
+- delegate_tasks 无需做角色分类，只需填写清晰的中文 name、描述清楚每个子任务的 task 目标与期望交付物，并按安全需要选择 access：
+  - access="readonly"（默认）：自动继承全部只读与联网搜索工具，适合检索调研、代码审阅、数据分析与方案比较。
+  - access="workspace"：额外开放文件写入、终端命令、Python 及产物交付（create_artifact / deploy_app），适合编写代码、生成网页/应用、落盘文档与运行测试。
+- 要求真实交付物：如果用户要的是网页、应用或代码，必须让子任务交付可运行的 HTML/CSS/JS 或源码（必要时用 create_artifact / deploy_app 直接展示），不要用总结性 .md 替代。
+- 用 id 标识任务、用 dependsOn 声明前后依赖（如审阅依赖实现完成）；无需预猜所有 writePaths，系统提供运行期动态写锁保护（仅在多分支必须隔离写入不同目录时再填 writeScope）。需要不同模型档位时可选 modelTier（default / fast / strong）。
+- 默认 dispatch="all" 并行等齐返回。需要边等子任务边做其他事或中途发引导时用 dispatch="async"，再通过 manage_agents（status / wait / send / cancel）管理。
+- 上一轮运行中断且用户要求继续时，先调用 recover_subagent_tasks 查看中断记录与写核验状态，再只恢复 canRecover 为 true 且仍需补齐的任务。`;
 
 /**
  * 系统提示词：每次调用模型时放在最前面，决定 agent 的“性格”和工作方式。

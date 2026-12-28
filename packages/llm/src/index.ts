@@ -3,7 +3,7 @@ import { MockProvider } from "./providers/mock";
 import { OpenAICompatibleProvider } from "./providers/openai-compatible";
 import { AnthropicProvider } from "./providers/anthropic";
 import { OpenAIResponsesProvider } from "./providers/openai-responses";
-import { openAIReasoningProtocol, reasoningOptions, resolveSubagentModel, type Settings, type SubagentModelRole } from "../../protocol/src/lib/settings";
+import { openAIReasoningProtocol, reasoningOptions, resolveSubagentModel, type Settings, type SubagentModelTier } from "../../protocol/src/lib/settings";
 
 export * from "./types";
 
@@ -41,19 +41,21 @@ export function getProvider(s: Pick<Settings, "connections" | "currentModel"> & 
   }));
 }
 
-/** 构造按子 Agent 角色/维护任务解析模型的函数；连接缺失或鉴权字段不完整时返回 undefined，安全回退主模型。 */
+/** 构造按子 Agent 算力档位/维护任务解析模型与思考强度的函数；连接缺失或鉴权字段不完整时返回 undefined，安全回退主模型。 */
 export function makeSubagentResolver(
   settings: Pick<Settings, "connections" | "subagentModels">,
   models: (s: Pick<Settings, "connections" | "currentModel"> & Partial<Pick<Settings, "reasoningEffort">>) => LLMProvider = getProvider,
 ) {
   if (!settings.subagentModels) return undefined;
-  return (role: SubagentModelRole): { provider: LLMProvider; contextWindow?: number } | undefined => {
-    const resolved = resolveSubagentModel(settings, role);
+  return (tier: SubagentModelTier): { provider: LLMProvider; contextWindow?: number; model?: string; effort?: Settings["reasoningEffort"] } | undefined => {
+    const resolved = resolveSubagentModel(settings, tier);
     if (!resolved) return undefined;
     try {
       return {
-        provider: models({ connections: settings.connections, currentModel: resolved.model, reasoningEffort: "default" }),
+        provider: models({ connections: settings.connections, currentModel: resolved.model, reasoningEffort: resolved.effort }),
         contextWindow: resolved.contextWindow,
+        model: resolved.model,
+        effort: resolved.effort,
       };
     } catch {
       return undefined;

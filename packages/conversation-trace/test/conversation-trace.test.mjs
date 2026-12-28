@@ -59,7 +59,7 @@ test("轨迹保存真实请求顺序与调用时工具定义，子请求和子�
     yield { type: "reasoning", delta: research ? "调研思考" : "主流程思考" };
     if (calls === 1) {
       yield { type: "raw", raw: { fixture: "provider-internal" } };
-      yield { type: "tool_call", call: { id: "reused", name: "research", arguments: '{"task":"检查目录"}' } };
+      yield { type: "tool_call", call: { id: "reused", name: "delegate_tasks", arguments: '{"objective":"检查目录","tasks":[{"id":"t1","task":"检查目录","access":"readonly"}]}' } };
     } else if (calls === 2) {
       yield { type: "tool_call", call: { id: "reused", name: "read_file", arguments: '{"path":"src/index.ts"}' } };
     } else {
@@ -78,7 +78,7 @@ test("轨迹保存真实请求顺序与调用时工具定义，子请求和子�
     const req = new Request("http://localhost/");
     const list = await (await traceList(req, { params: Promise.resolve({ id: stream.sessionId }) })).json();
     const top = list.rows.filter((row) => row.kind === "model" && row.traceId && !row.parentId);
-    const research = list.rows.find((row) => row.tool === "research");
+    const research = list.rows.find((row) => row.tool === "delegate_tasks");
     const nested = list.rows.filter((row) => row.kind === "model" && row.parentId === research.id);
     const child = list.rows.find((row) => row.kind === "tool" && row.parentId === nested[0].id);
     assert.deepEqual(top.map((row) => row.step), [1, 2]);
@@ -123,9 +123,9 @@ test("轨迹保存真实请求顺序与调用时工具定义，子请求和子�
     assert.equal(childResult.result.errorKind, "network");
     const followup = await (await read(nested[1].id)).json();
     assert.ok(followup.request.messages.some((message) => message.role === "tool" && message.content === childResult.result.content));
-    assert.deepEqual(followup.context.messages, { system: 1, user: 1, assistant: 1, tool: 1 });
+    assert.deepEqual(followup.context.messages, { system: 1, user: 2, assistant: 1, tool: 1 });
     assert.equal(followup.context.previous.id, nested[0].id);
-    assert.equal(followup.context.previous.firstChanged, 3);
+    assert.equal(followup.context.previous.firstChanged, 4);
     assert.equal(followup.context.previous.added, 2);
     assert.equal((await read(child.id, store.createSession("u").id)).status, 404);
     routeState.caller = "other";

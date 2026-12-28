@@ -3,62 +3,24 @@
 import { useState } from "react";
 import { extOf, iconForExt } from "../../../../protocol/src/lib/outputs";
 import { cx } from "../../utils/cx";
-import { api } from "../../lib/client";
 import { join, useFile } from "./FileDrawer";
 import { IChevron } from "../shared/Icons";
 import { KindIcon } from "../shared/KindIcon";
 import { Button } from "../shadcn/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../shadcn/collapsible";
 
-/** 目录展开时读取一层。用户可从旧账号工作区挑选文件复制进当前对话。 */
-export function FileTree({ sessionId, activePath, refreshKey, canImport, onOpen }: {
-  sessionId: string; activePath?: string; refreshKey: string; canImport: boolean; onOpen(path: string): void;
+/** 目录展开时按需读取一层，仅展示当前会话工作区文件。 */
+export function FileTree({ sessionId, activePath, refreshKey, onOpen }: {
+  sessionId: string; activePath?: string; refreshKey: string; onOpen(path: string): void;
 }) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
-  const [legacy, setLegacy] = useState(false);
-  const [importFolders, setImportFolders] = useState<ReadonlySet<string>>(() => new Set());
-  const [importing, setImporting] = useState(false);
-  const [error, setError] = useState("");
-  const [importCount, setImportCount] = useState(0);
-  async function importFile(path: string) {
-    if (importing) return;
-    setImporting(true);
-    setError("");
-    try {
-      await api.importLegacyFile(sessionId, path);
-      setLegacy(false);
-      setImportFolders(new Set());
-      // 导入保留相对路径，展开父级后就能在对话树中看到新文件。
-      const parents = path.split("/").slice(0, -1).map((_, index, parts) => parts.slice(0, index + 1).join("/"));
-      setExpanded((previous) => new Set([...previous, ...parents]));
-      setImportCount((count) => count + 1);
-      onOpen(path);
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "无法导入文件");
-    } finally {
-      setImporting(false);
-    }
-  }
 
   return (
     <div className="workspace-file-tree">
-      {sessionId ? <FileTreeBranch sessionId={sessionId} path="." legacy={false}
-        refreshKey={`${refreshKey}:${importCount}`} activePath={activePath}
+      {sessionId ? <FileTreeBranch sessionId={sessionId} path="."
+        refreshKey={refreshKey} activePath={activePath}
         expanded={expanded} setExpanded={setExpanded} onOpen={onOpen} />
         : <div className="panel-empty">工作区暂无文件。</div>}
-      {error && <div className="panel-empty" role="alert">{error}</div>}
-      {sessionId && canImport && (
-        <Collapsible open={legacy} onOpenChange={setLegacy} className="workspace-tree-import">
-          <CollapsibleTrigger render={<Button className="workspace-tree-row" />} disabled={importing}>
-            <IChevron className="workspace-tree-chevron" width={13} height={13} aria-hidden />
-            从旧工作区导入
-          </CollapsibleTrigger>
-          <CollapsibleContent aria-label="旧工作区文件">
-            <FileTreeBranch sessionId={sessionId} path="." legacy refreshKey={refreshKey}
-              expanded={importFolders} setExpanded={setImportFolders} onOpen={(path) => void importFile(path)} />
-          </CollapsibleContent>
-        </Collapsible>
-      )}
     </div>
   );
 }
@@ -66,14 +28,13 @@ export function FileTree({ sessionId, activePath, refreshKey, canImport, onOpen 
 function FileTreeBranch({ path, ...props }: {
   path: string;
   sessionId: string;
-  legacy: boolean;
   refreshKey: string;
   activePath?: string;
   expanded: ReadonlySet<string>;
   setExpanded(update: (previous: ReadonlySet<string>) => ReadonlySet<string>): void;
   onOpen(path: string): void;
 }) {
-  const { res } = useFile(props.sessionId, path, props.refreshKey, true, props.legacy);
+  const { res } = useFile(props.sessionId, path, props.refreshKey, true, false);
   if (!res) return <div className="panel-empty" role="status">读取中…</div>;
   if ("error" in res) {
     const message = path === "." && res.error === "文件不存在" ? "工作区暂无文件。" : res.error;
@@ -107,7 +68,7 @@ function FileTreeBranch({ path, ...props }: {
               </Collapsible>
             ) : (
               <Button className={cx("workspace-tree-row workspace-tree-file", active && "active")} aria-current={active || undefined}
-                title={props.legacy ? `导入 ${childPath}` : childPath} onClick={() => props.onOpen(childPath)}>
+                title={childPath} onClick={() => props.onOpen(childPath)}>
                 <KindIcon kind={iconForExt(extOf(entry.name))} />
                 <span className="ellipsis">{entry.name}</span>
               </Button>

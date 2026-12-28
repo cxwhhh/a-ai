@@ -674,3 +674,19 @@ manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 repl
 | pendingApproval | ApprovalNotice | 默认 undefined。来自当前运行时的 pendingApproval(owner, id)，工作台据此建立审批卡片。 |
 | workflow | TaskWorkflowView | 默认 undefined。inspectWorkflowTasks 批量读取，缺失时 formatSubagentStatus 使用旧状态。 |
 | writeReviewPending | boolean | 按 pendingWriteReviews 的 ID 集合求值，未命中为 false。交由用户核对，成功 PATCH 后为 false。 |
+
+## 2026-12-28 · V2 数据字典增量（`c286e8f` 工作区）
+
+以下为本轮 V2 模型驱动重构、1:1 模型强度路由、派发卡片及任务规划清单新增或变更的核心类型与字段。
+
+| 对象与定义位置 | 字段 / 类型 / 默认值 | 创建、消费、持久化与边界 |
+| --- | --- | --- |
+| `packages/protocol/src/lib/settings.ts` · `SubagentModelSelection` | `{ model: string; effort: ReasoningEffort }` | 由 `normalizeSubagentModels` 向后兼容解析（兼容旧纯字符串及新对象）；`resolveSubagentModel` 在非默认档位缺失时回退至 `default`，并按 `reasoningOptions` 校验 `effort`。持久化于用户设置，不直接进入子模型上下文。 |
+| `packages/protocol/src/lib/settings.ts` · `SUBAGENT_MODEL_TIERS` | `["default", "fast", "strong", "maintenance"]` | 定义 1:1 模型与思考强度计算档位路由；设置页按该列表 1:1 复刻 `DefaultModelRows`。 |
+| `packages/subagent/subagent-contract/src/role-budget.ts` · `SubagentAccess` | `"readonly" \| "workspace"` | V2 极简权限模型，替代原 4 角色静态工具白名单。结合 `ToolMeta.effect`、`isSensitivePath` 与工作区边界做运行期鉴权。 |
+| `packages/conversation-trace/src/types.ts` · `SubagentTraceKind` | 新增 `"readonly" \| "workspace"`（保留历史枚举值） | 兼容历史会话 trace 投影与新 V2 子任务轨迹展示。 |
+| `packages/subagent/subagent-recovery/src/runtime-types.ts` · `ResearchContext` | 新增 `projectId?: string`、`emitArtifact?: ...`、`acquireWriteLock?: ...`、`resolveExplicitModel?: ...` | 由 `agent-loop/run.ts` 与 `subagents/route.ts` 装配传入；仅存于当前进程执行链，不落盘、不序列化给模型。 |
+| `packages/subagent/subagent-recovery/src/runtime-types.ts` · `RunningTask` | 新增 `activeWriteLocks?: Set<...>`（或动态锁释放句柄集合） | 跟踪运行中子任务通过 `acquireChildWrite` 持有的动态写锁；任务结算或取消时在 `finally` 中释放。 |
+| `packages/subagent/subagent-recovery/src/ownership-claim.ts` · `listSubagentThreads` 返回项 | 新增 `parentCallId`、`taskKey`、`writtenPaths`、`artifactIds` | 供前端 `DelegationDispatchCards` 与 `SubagentConversation` 产出栏渲染任务归属、写入文件与 HTML/应用产物列表；缺省值向后兼容旧记录。 |
+| `packages/subagent/subagent-contract/src/task-contract.ts` · `DELEGATE_SPEC` | 保留 `dispatch: "all" \| "async"`、`dependsOn`、`writeScope` / `readScope`（文件或目录）、内联 `context`、`modelTier`；移除 `background`、`channel`、`feedbackTo`、`startWhen`、`fallbackKey`、`requiredFactKeys` | 模型可见工具协议；同步移除 `RESEARCH_SPEC` 与 `SIGNAL_SPEC`。 |
+| `packages/subagent/subagent-contract/src/result-contract.ts` · `TaskResult` | 支持最高 16,000 字符自由自然文本摘要与 `artifactIds` | 不再强制结构化取证 JSON、`factKeys`、`quote` 或 `reviewCandidate` 校验；支持真实网页/代码交付。 |

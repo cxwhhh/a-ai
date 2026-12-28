@@ -79,3 +79,12 @@
 | `packages/terminal-runtime/src/manager.ts` | `stopProcess(term: Terminal, source: string)` 异步等待退出，按用户或工具区分停止来源，不改写已自然退出的结果。`snapshot` 在错误分类后附 `note` 恢复提示，`input_ready` 仍由实际通道决定。 |
 | `packages/terminal-runtime/src/output.ts` | `recentLogs(owner)` 同步按账号、会话及有效期读取最多 20 行，返回 log_id、created_at、final_status 和 log_dropped_chars。`list_terminal_logs` 只提供索引，正文由 `readLog` 重新核权。 |
 | `packages/tool-runtime/src/types.ts`、`packages/protocol/src/lib/shared.ts` | `ToolContext.disabledTools?: Readonly<Record<string, string>>` 为本轮禁用原因，供加载器过滤。`ToolInfo.deferred?: boolean` 表示按需加载，缺失时沿用普通显示。`suggestedTools` 在进程内临时推荐工具，不能修改禁用表。 |
+
+## 7. 2026-12-28 · Linux `bwrap` 沙箱、统一联网开关与环境回执增补
+
+- `SandboxMode` 扩展为 `"docker" | "seatbelt" | "bwrap" | "local"`；`bwrapBin()` 探测 `A_BWRAP`、`/usr/bin/bwrap`、`/bin/bwrap` 与 `PATH`。
+- `bwrapArgs(workspace, info, opts)` 构造 `--unshare-user-try`、`--unshare-pid`、`--unshare-ipc`、`--unshare-uts`、`--new-session`、`--die-with-parent`、断网 `--unshare-net`、只读系统路径、工作区 `--bind`、授权目录 `:ro/:rw` 挂载及敏感子目录 `--tmpfs` 遮罩；支持 `A_SANDBOX_SECCOMP_BPF`（`--seccomp <fd>`）与 `A_SANDBOX_CGROUP=1`（`systemd-run --user --scope`）。
+- `readSandboxNetworkEnabled()` 仅在数据库已打开或磁盘存在 `a.db` 时读库，否则回退环境变量 `A_SANDBOX_NETWORK`；`PUT /api/sandbox` 与 `SandboxPane` 联网开关扩展支持全部隔离模式（`docker` / `seatbelt` / `bwrap`）。
+- `get_environment` 回执新增 `sandboxNetwork`、`webToolsAvailable: true` 与 `networkNote`，明确区分沙箱命令断网与宿主联网工具可用。
+- `public-fetch.ts` 新增 `isFakeIpAddress`、`resolveProxyUrl`、`resolveHostProxyEnv`、`resetProxyCache`；非私有域名经 DNS 解析命中 `198.18.0.0/15` 时直连放行，字面量直连仍被拦截。
+- 新增单测位于 `packages/terminal-runtime/test/terminal.test.mjs` 与 `packages/tools/test/tools-hardening.test.mjs`。

@@ -15,7 +15,6 @@ import { useApprovals, useLiveOutput, type OutputChunk } from "../../lib/live";
 import {
   cmdStatus,
   codeLang,
-  currentPhase,
   failedCmd,
   fieldLang,
   firstLine,
@@ -286,6 +285,7 @@ export function Trace(props: {
   sessionId?: string;
   steps: StoredMessage[]; // 本轮的 assistant + tool 消息，按时间顺序
   live: boolean;
+  startedAt?: number; // 用户发送本轮消息的时间戳：首片到达前 steps 仍为空，用作运行计时兜底
   running: Record<string, number>; // 正在执行的工具 callId → 开始时间
   artifacts: Artifact[];
   namesOnly?: boolean;
@@ -294,14 +294,15 @@ export function Trace(props: {
 }) {
   const { steps, live, running } = props;
 
-  // 默认收起（运行中也是）：只显示一行标题，用户手动点开才展示每一步
+  // 默认收起（运行中也是）：只显示一行标题，用户手动点开才展示详细思考过程与每一步
   const [open, setOpen] = useState(false);
+  // 任务规划卡片位于思考展开按钮下方、详细思考过程上方，默认展开以便随时跟进步骤进度
+  const [planOpen, setPlanOpen] = useState(true);
   const now = useNow(live);
-  /**
-   * 每个工具调用行是否展开，由这里统一记住（key = 消息 id:第几个调用）。
-   * 写代码时显示的是 DraftRow，写完后换成 ToolRow，是两个不同的组件；
-   * 如果展开状态放在行自己里面，换组件时状态会丢，所以提到父组件来管。
-   */
+  // 首片 SSE 到达前 steps 仍为空，记录本地进入 live 的时间戳，确保 Working... 计时从 0.1s 起正常递增
+  const liveStartRef = useRef<number | null>(null);
+  if (live && liveStartRef.current === null) liveStartRef.current = Date.now();
+  else if (!live && liveStartRef.current !== null) liveStartRef.current = null;
   const [rows, setRows] = useState<Record<string, boolean>>({});
   const rowProps = (key: string) => ({ open: !!rows[key], onToggle: () => setRows((m) => ({ ...m, [key]: !m[key] })) });
 
@@ -313,69 +314,146 @@ export function Trace(props: {
 
   const assistants = steps.filter((s) => s.role === "assistant");
   const calls = assistants.flatMap((a) => a.toolCalls ?? []);
-  const started = steps[0]?.createdAt;
+
+  // 提取本轮最新一次 todo_write 的步骤清单（兼容流式 drafts 与已完成的 toolCalls）
+  const planTodos = useMemo(() => {
+    let latest: { content: string; status: "pending" | "in_progress" | "completed" }[] = [];
+    for (const a of assistants) {
+      const entries = a.toolCalls ?? a.drafts ?? [];
+      for (const entry of entries) {
+        if (entry.name !== "todo_write") continue;
+        const parsed = parsePartial(entry.arguments);
+        if (!Array.isArray(parsed.todos)) continue;
+        const items = parsed.todos
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+          .map((item) => ({
+            content: str(item.content).trim(),
+            status: (item.status === "completed" || item.status === "in_progress" ? item.status : "pending") as "pending" | "in_progress" | "completed",
+          }))
+          .filter((item) => item.content);
+        if (items.length) latest = items;
+      }
+    }
+    return latest;
+  }, [assistants]);
+  const planDone = planTodos.filter((t) => t.status === "completed").length;
+
+  const started = steps[0]?.createdAt || props.startedAt || liveStartRef.current || undefined;
   const lastStep = steps[steps.length - 1];
-  const ended = lastStep ? lastStep.createdAt + (lastStep.durationMs ?? 0) : started;
-  const elapsed = started ? ((live ? now : ended ?? now) - started) / 1000 : 0;
-  // 失败数：真正失败、超时、结果不确定的；用户拒绝、取消、系统跳过不算“出错”（M1-02）
+  const ended = lastStep ? (lastStep.createdAt || started || now) + (lastStep.durationMs ?? 0) : started;
+  const elapsed = started ? Math.max(0, ((live ? now : ended ?? now) - started) / 1000) : 0;
   const failed = calls.filter((c) => {
     const r = results.get(c.id);
     return r && rowState(toolStatus(r)) === "err";
   }).length;
 
-  // 有命令在等用户确认：标题直接说在等什么（确认弹窗在输入框上方，见 ApprovalDock）
   const approvals = useApprovals();
   const waitingCall = calls.find((c) => approvals[c.id] && !results.has(c.id));
 
-  // 本地模型很快时，标题每秒会变几十次而闪烁；运行中最多每 400ms 换一次
-  const phase = useThrottled(live ? props.namesOnly ? "子 Agent 运行中" : currentPhase(assistants, calls, results, running, (name) => TOOLS[name]?.run) : "", 400);
-  const liveHeadline = waitingCall ? `等待你确认：$ ${firstLine(approvals[waitingCall.id].command)}` : phase;
+  // 运行态顶部摘要行不透传实时思考片段，统一展示简洁的 Working... + 转圈动画（待审批提示仍优先显示）
+  const liveHeadline = waitingCall
+    ? `等待你确认：$ ${firstLine(approvals[waitingCall.id].command)}`
+    : "Working...";
   const fixes = steps.filter((x) => x.feedback?.kind === "retry").length;
   const headline = live ? liveHeadline : summarize(assistants, calls, failed, (name) => TOOLS[name]?.label) + (fixes ? `，自动修复 ${fixes} 轮` : "");
-  // 草稿只代表尚在生成的调用，不能在工具结束、等待下一次响应时冒充当前操作。
-  const activeCall = calls.find((c) => running[c.id] && !results.has(c.id));
-  const lastAssistant = assistants.at(-1);
-  const draftName = lastAssistant?.durationMs === undefined ? lastAssistant?.drafts?.at(-1)?.name : undefined;
-  const summaryIcon = live ? activeCall?.name || draftName || "thinking" : calls.at(-1)?.name || "thinking";
+  const summaryIcon = calls.at(-1)?.name || "thinking";
 
   return (
     <div className={`trace ${open ? "open" : ""} ${live ? "live" : ""}`}>
-      <button className="trace-sum" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
-        <TraceIcon name={summaryIcon} />
-        <span className={`trace-sum-text ${live ? "shimmer" : ""}`}>{headline}</span>
-        {live && <RingSpinner label="运行中" />}
-        <span className="trace-sum-time">{elapsed.toFixed(1)}s</span>
-        <IChevron className="trace-chev" width={11} height={11} />
-      </button>
+      <div className="trace-head-row">
+        <button className="trace-sum" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+          {!live && <TraceIcon name={summaryIcon} />}
+          <span className={`trace-sum-text ${live ? "shimmer" : ""}`}>{headline}</span>
+          {live && <RingSpinner label="运行中" />}
+          <span className="trace-sum-time">{elapsed.toFixed(1)}s</span>
+          <IChevron className="trace-chev" width={11} height={11} />
+        </button>
+        {planTodos.length > 0 && (
+          <button
+            type="button"
+            className={`trace-steps-pill${planOpen ? " open" : ""}`}
+            aria-expanded={planOpen}
+            onClick={() => setPlanOpen((v) => !v)}
+            title={planOpen ? "收起任务规划" : "展开任务规划"}
+          >
+            <span className="trace-steps-ring" aria-hidden />
+            <span className="tnum">{planDone}/{planTodos.length} steps</span>
+          </button>
+        )}
+      </div>
+
+      {/* 任务规划卡片：严格位于思考展开按钮下方、详细思考过程上方 */}
+      {planTodos.length > 0 && planOpen && (
+        <div className="trace-plan-card" role="region" aria-label="任务规划">
+          {planTodos.map((item, idx) => (
+            <div key={idx} className={`trace-plan-row st-${item.status}`}>
+              <span className="trace-plan-ico" aria-hidden>
+                {item.status === "completed" ? (
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="8" cy="8" r="6" />
+                    <path d="M5.4 8.2 7.2 10l3.4-3.6" />
+                  </svg>
+                ) : item.status === "in_progress" ? (
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+                    <path d="M6.2 4.8v6.4M9.8 4.8v6.4" />
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35">
+                    <circle cx="8" cy="8" r="6" />
+                  </svg>
+                )}
+              </span>
+              <span className="trace-plan-text">{item.content}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="ti-panel outer">
         <div className="ti-inner">
-          {/* 收起时不渲染里面的内容：模型输出很快时，省掉大量看不见的重绘 */}
           {open && (
           <div className="trace-box">
 
-            {/* 按时间顺序：模型的每一步，以及 agent 自动发回的检查反馈（运行报错 → 让模型修复） */}
             {steps.filter((x) => x.role === "assistant" || x.feedback).map((a) => {
               if (props.namesOnly) {
+                const i = assistants.indexOf(a);
+                const aLive = live && i === assistants.length - 1 && a.durationMs === undefined;
+                const reasoning = a.reasoning ?? "";
+                const hasReasoning = !!reasoning.trim();
                 const actions = a.toolCalls ?? a.drafts ?? [];
-                if (!actions.length) return a.reasoning || a.feedback || isPlan(a.content)
-                  ? <Row key={a.id} state="done" target={a.feedback ? "自动检查" : isPlan(a.content) ? "规划" : "思考"} /> : null;
-                return actions.map((action, index) => {
-                  const result = "id" in action && typeof action.id === "string" ? results.get(action.id) : undefined;
-                  const state = result ? rowState(toolStatus(result)) : live ? "run" : "skip";
-                  const tool = TOOLS[action.name];
-                  const args = parsePartial(action.arguments);
-                  const resultData = result && state === "done" ? parse(result.content.replace(/^\[E\d+\.\d+\]\n/, "")) : null;
-                  const path = str(resultData?.path) || str(args.path);
-                  const file = ["read_file", "read_document", "edit_file", "write_file", "make_chart"].includes(action.name);
-                  const artifact = props.artifacts.find(({ id }) => id === result?.artifactId);
-                  const name = path.split(/[/\\]/).pop() || "工作区";
-                  return <Row key={`${a.id}:${index}`} iconName={action.name} state={state}
-                    verb={state === "run" ? tool?.run ?? action.name : tool?.label ?? action.name}
-                    target={file && path ? state === "done"
-                      ? <FileLink path={path} openFile={props.onOpenFile} label={name} /> : name
-                      : artifact ? <button className="tr-link" onClick={() => props.onOpenArtifact(artifact.id)}>{artifact.title}</button> : undefined} />;
-                });
+                return (
+                  <Fragment key={a.id}>
+                    {(hasReasoning || (aLive && !a.content && !actions.length)) && (
+                      <Row
+                        state={aLive && !hasReasoning ? "run" : "done"}
+                        verb={aLive && !hasReasoning ? "正在思考" : undefined}
+                        target={<span className="tr-thought">{thoughtLine(reasoning, aLive) || "…"}</span>}
+                        meta={a.reasoningMs !== undefined ? sec(a.reasoningMs) : undefined}
+                      >
+                        {hasReasoning && <div className="tr-think"><Markdown text={reasoning} /></div>}
+                      </Row>
+                    )}
+                    {!actions.length && (a.feedback || isPlan(a.content)) && (
+                      <Row state="done" target={a.feedback ? "自动检查" : "规划"} />
+                    )}
+                    {actions.map((action, index) => {
+                      const result = "id" in action && typeof action.id === "string" ? results.get(action.id) : undefined;
+                      const state = result ? rowState(toolStatus(result)) : live ? "run" : "skip";
+                      const tool = TOOLS[action.name];
+                      const args = parsePartial(action.arguments);
+                      const resultData = result && state === "done" ? parse(result.content.replace(/^\[E\d+\.\d+\]\n/, "")) : null;
+                      const filePath = str(resultData?.path) || str(args.path);
+                      const isFile = ["read_file", "read_document", "edit_file", "write_file", "make_chart"].includes(action.name);
+                      const artifact = props.artifacts.find(({ id }) => id === result?.artifactId);
+                      const labelName = filePath.split(/[/\\]/).pop() || "工作区";
+                      return <Row key={`${a.id}:${index}`} iconName={action.name} state={state}
+                        verb={state === "run" ? tool?.run ?? action.name : tool?.label ?? action.name}
+                        target={isFile && filePath ? state === "done"
+                          ? <FileLink path={filePath} openFile={props.onOpenFile} label={labelName} /> : labelName
+                          : artifact ? <button className="tr-link" onClick={() => props.onOpenArtifact(artifact.id)}>{artifact.title}</button> : undefined} />;
+                    })}
+                  </Fragment>
+                );
               }
               if (a.feedback)
                 return (
@@ -915,30 +993,11 @@ function IOView({ json, error, lang }: { json: string; error?: boolean; lang?: s
 }
 
 
-/** 节流：value 变化时最多每 ms 毫秒更新一次显示（最后一次变化一定会显示出来） */
-function useThrottled<T>(value: T, ms: number): T {
-  const [shown, setShown] = useState(value);
-  const last = useRef(0);
-  useEffect(() => {
-    const wait = last.current + ms - Date.now();
-    if (wait <= 0) {
-      last.current = Date.now();
-      setShown(value);
-      return;
-    }
-    const t = setTimeout(() => {
-      last.current = Date.now();
-      setShown(value);
-    }, wait);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return shown;
-}
-
 function useNow(active: boolean) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!active) return;
+    setNow(Date.now());
     const t = setInterval(() => setNow(Date.now()), 100);
     return () => clearInterval(t);
   }, [active]);

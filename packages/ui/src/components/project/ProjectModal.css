@@ -1,18 +1,355 @@
-/* 新建项目 / 项目设置弹窗（ProjectModal.tsx）。遮罩、输入框、分段按钮、开关都沿用设置窗口的样式，这里只管弹窗本身的大小和排版 */
+/* 极简新建项目 / 项目设置弹窗（ProjectModal.tsx）。复用 A.ai 原生表面色、细线边框与焦点语义。 */
 .pm {
-  width: min(520px, 100%); max-height: calc(100dvh - 48px); overflow-y: auto;
-  display: flex; flex-direction: column; gap: 18px; padding: 22px 24px 20px;
-  background: var(--surface-2); border: 1px solid var(--edge); border-radius: 16px;
-  box-shadow: inset 0 1px 0 var(--edge-hi), 0 30px 80px -20px rgba(0, 0, 0, 0.45);
-  animation: modal-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+  width: min(580px, calc(100vw - 32px));
+  min-height: 360px;
+  max-height: calc(100dvh - 48px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 26px 28px 24px;
+  background: var(--surface-2);
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-popover, 0 28px 72px -20px rgba(0, 0, 0, 0.45));
+  animation: modal-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.pm-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: -4px; }
-.pm-head h2 { margin: 0; font-size: 18px; font-weight: 560; letter-spacing: -0.01em; }
-.pm-field { display: flex; flex-direction: column; gap: 8px; }
-.pm-field .set-input { width: 100%; }
-.pm-opt { margin-left: 6px; font-size: 11.5px; color: var(--fg-3); }
-.pm-seg { align-self: flex-start; }
-.pm-row { flex-direction: row; align-items: flex-start; justify-content: space-between; gap: 24px; }
-.pm-row .switch { flex: none; margin-top: 2px; }
+
+.pm-name-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pm-field-head {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pm-field-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg-2);
+  line-height: 1;
+}
+
+.pm-name-bar {
+  width: 100%;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px 0 8px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.pm-name-bar:focus-within {
+  border-color: color-mix(in srgb, var(--fg) 28%, var(--edge));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 6%, transparent);
+}
+
+.pm-icon-slot {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+}
+.pm-icon-slot::after {
+  content: "";
+  position: absolute;
+  right: -6px;
+  top: 7px;
+  bottom: 7px;
+  width: 1px;
+  background: color-mix(in srgb, var(--edge) 80%, transparent);
+}
+.pm-icon-slot .ip-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  color: var(--fg-2);
+}
+.pm-icon-slot .ip-btn:hover,
+.pm-icon-slot .ip-btn.on {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.pm-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font-size: 15px;
+  font-weight: 500;
+}
+.pm-name-input:focus,
+.pm-name-input:focus-visible { outline: none; box-shadow: none; }
+.pm-name-input::placeholder { color: var(--fg-3); font-weight: 400; }
+
+.pm-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--fg-3);
+}
+.pm-close:hover { background: var(--hover); color: var(--fg); }
+
+.pm-card {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.pm-row {
+  min-height: 66px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 18px;
+}
+.pm-row + .pm-row {
+  border-top: 1px solid color-mix(in srgb, var(--edge) 75%, transparent);
+}
+
+.pm-row-main {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  color: var(--fg);
+}
+.pm-row-ico { flex: none; margin-top: 2px; color: var(--fg-3); }
+.pm-row-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pm-row-label {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--fg);
+}
+.pm-row-sub {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+
+.pm-row-ctl {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* SettingsModal.css 的下拉菜单样式收敛在 .settings-modal 内，这里为 .pm 独立补齐一致的弹层视觉。 */
+.pm .prompt-menu-positioner { z-index: 80; }
+.pm .settings-choice-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.pm .settings-choice-trigger:hover,
+.pm .settings-choice-trigger[data-popup-open] {
+  background: var(--hover);
+  color: var(--fg);
+}
+.pm .settings-choice-trigger:focus {
+  border-color: transparent;
+  box-shadow: none;
+}
+.pm .settings-choice-trigger:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--fg) 30%, transparent);
+  outline-offset: 1px;
+}
+.pm .settings-choice-trigger svg {
+  flex: none;
+  color: var(--fg-3);
+  transform: rotate(90deg);
+  transition: transform 0.14s ease, color 0.12s;
+}
+.pm .settings-choice-trigger[data-popup-open] svg {
+  color: var(--fg-2);
+  transform: rotate(-90deg);
+}
+
+.pm .prompt-menu.settings-choice-menu {
+  width: 280px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-popover, 0 18px 44px -12px rgba(0, 0, 0, 0.36));
+}
+.pm .settings-choice-menu .prompt-menu-group { padding: 0; }
+.pm .settings-choice-menu .prompt-menu-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: auto;
+  padding: 9px 11px;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 13.5px;
+  line-height: 1.35;
+}
+.pm .settings-choice-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  text-align: left;
+}
+.pm .settings-choice-item-text > span {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+  line-height: 1.35;
+}
+.pm .settings-choice-item-text small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+  overflow-wrap: anywhere;
+}
+.pm .settings-choice-menu .prompt-menu-check {
+  flex: none;
+  margin-top: 2px;
+  color: var(--fg);
+}
+
+.pm-seg {
+  align-self: center;
+  height: 36px;
+  padding: 3px;
+  border-radius: 9px;
+  margin-right: 0;
+}
+.pm-seg button {
+  height: 30px;
+  padding: 0 14px;
+  font-size: 13px;
+  border-radius: 6px;
+}
+
+.pm-value-btn {
+  justify-self: end;
+  min-width: 0;
+  max-width: min(260px, 100%);
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px 0 12px;
+  border-radius: 9px;
+  color: var(--fg-2);
+  font-size: 13.5px;
+  transition: background 0.12s, color 0.12s;
+}
+.pm-value-btn:hover { background: var(--hover); color: var(--fg); }
+
+.pm-inline-edit {
+  min-width: 0;
+  display: flex;
+  justify-content: flex-end;
+}
+.pm-inline-input {
+  width: min(260px, 100%);
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--fg) 26%, var(--edge));
+  background: var(--surface-2);
+  color: var(--fg);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.pm-inline-input:focus {
+  border-color: color-mix(in srgb, var(--fg) 34%, var(--edge));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 6%, transparent);
+}
+.pm-inline-input::placeholder { color: var(--fg-3); }
+
 .pm-err { font-size: 12.5px; color: var(--danger); }
-.pm-foot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; }
+
+.pm-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 6px;
+}
+.pm-foot.has-delete { justify-content: space-between; }
+.pm-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.pm-foot .btn {
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 9px;
+  font-size: 13.5px;
+}
+
+/* InlineConfirm 的 .set-confirm 同样只定义在 .settings-modal 中，这里在 .pm 内补齐排版。 */
+.pm .set-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  color: var(--fg-2);
+  font-size: 13px;
+}
+.pm .set-confirm > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pm .set-confirm .btn {
+  flex: none;
+  height: 36px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+.pm .set-confirm .set-notice {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: var(--danger);
+}

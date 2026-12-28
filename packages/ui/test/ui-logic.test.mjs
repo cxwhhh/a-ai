@@ -467,6 +467,8 @@ test("buildSessionContext 按会话真实内容聚合 Changes / Sources / Termin
     },
     { id: "t1", role: "tool", toolCallId: "c1", content: '{"path":"app.ts"}', createdAt: 3 },
     { id: "t2", role: "tool", toolCallId: "c2", content: '{"exitCode":0,"stdout":"app.ts\\n"}', durationMs: 120, createdAt: 4 },
+    { id: "a2", role: "assistant", content: "", createdAt: 5, toolCalls: [{ id: "c3", name: "run_command", arguments: '{"command":"node --version"}' }] },
+    { id: "t3", role: "tool", toolCallId: "c3", content: '{"exitCode":0,"output":"v24.24.0\\n","cwd":"/workspace"}', durationMs: 40, createdAt: 6 },
   ];
   const ctx = buildSessionContext({
     messages,
@@ -480,9 +482,12 @@ test("buildSessionContext 按会话真实内容聚合 Changes / Sources / Termin
   assert.equal(ctx.sources.attachments.length, 1);
   assert.equal(ctx.sources.attachments[0], "uploads/spec.pdf");
   assert.equal(ctx.sources.total, 2);
-  assert.equal(ctx.terminals.length, 1);
-  assert.equal(ctx.terminals[0].command, "ls -la");
-  assert.equal(ctx.terminals[0].exitCode, 0);
+  assert.equal(ctx.terminals.length, 2);
+  assert.equal(ctx.terminals[0].command, "node --version");
+  assert.equal(ctx.terminals[0].stdout, "v24.24.0\n");
+  assert.equal(ctx.terminals[0].cwd, "/workspace");
+  assert.equal(ctx.terminals[1].command, "ls -la");
+  assert.equal(ctx.terminals[1].exitCode, 0);
   assert.equal(ctx.subagentsCount, 0);
   assert.equal(ctx.hasAnyContent, true);
 });
@@ -585,16 +590,17 @@ test("normalizeSettings 校验自定义字号、对比度与独立浅/深主题�
   });
 });
 
-test("主题设置保存后保留子 Agent 角色路由、并发额度和父轮步数", () => {
+test("主题设置保存后保留子 Agent 档位与强度路由、并发额度和父轮步数", () => {
   const settings = normalizeSettings({
-    ...normalizeSettings({ maxSteps: 512, subagentModels: { review: "local/check" },
+    ...normalizeSettings({ maxSteps: 512, subagentModels: { default: { model: "local/check", effort: "high" }, fast: "local/fast" },
       connections: [{ ...PRESETS.openai, preset: "openai", id: "local", maxConcurrency: 3 }] }),
     theme: "dark", themeColors: { dark: { preset: "midnight", accent: "#58a6ff" } },
   });
   assert.equal(settings.themeColors.dark.accent, "#58A6FF");
   assert.equal(settings.maxSteps, 512);
   assert.equal(settings.connections[0].maxConcurrency, 3);
-  assert.equal(settings.subagentModels.review, "local/check");
+  assert.deepEqual(settings.subagentModels.default, { model: "local/check", effort: "high" });
+  assert.deepEqual(settings.subagentModels.fast, { model: "local/fast", effort: "default" });
 });
 
 test("computeThemeVariables 与 contrastTextFor 派生独立色板并保障对比度", () => {
@@ -611,4 +617,39 @@ test("computeThemeVariables 与 contrastTextFor 派生独立色板并保障对�
   assert.equal(darkVars["--fg"], "#D6D9DE");
   assert.equal(darkVars["--accent"], "#89B4D4");
   assert.equal(darkVars["--accent-fg"], "#0b0b0d");
+});
+
+const { buildTurnRailNodes, expandTurnBar, TURN_RAIL_WINDOW } = loadTs("../src/components/chat/turn-rail-model.ts");
+
+test("TurnRail 在未超出窗口时全部渲染为圆点", () => {
+  const { nodes, winStart, winEnd } = buildTurnRailNodes(5, 0);
+  assert.equal(winStart, 0);
+  assert.equal(winEnd, 5);
+  assert.equal(nodes.length, 5);
+  assert.ok(nodes.every((n) => n.kind === "dot"));
+});
+
+test("TurnRail 超出窗口时默认顶部折条底部为点，点击顶部条展开并把底部折成条", () => {
+  const total = 24;
+  const initStart = total - TURN_RAIL_WINDOW;
+  const initial = buildTurnRailNodes(total, initStart);
+  assert.equal(initial.winStart, 12);
+  assert.equal(initial.winEnd, 24);
+  const topBars = initial.nodes.filter((n) => n.kind === "bar" && n.side === "top");
+  const initDots = initial.nodes.filter((n) => n.kind === "dot");
+  assert.equal(initDots.length, TURN_RAIL_WINDOW);
+  assert.ok(topBars.length >= 1);
+  assert.equal(initial.nodes.filter((n) => n.kind === "bar" && n.side === "bottom").length, 0);
+
+  const nextStart = expandTurnBar(total, topBars[0]);
+  assert.equal(nextStart, 0);
+  const expandedTop = buildTurnRailNodes(total, nextStart);
+  assert.equal(expandedTop.winStart, 0);
+  assert.equal(expandedTop.winEnd, TURN_RAIL_WINDOW);
+  assert.equal(expandedTop.nodes.filter((n) => n.kind === "bar" && n.side === "top").length, 0);
+  const bottomBars = expandedTop.nodes.filter((n) => n.kind === "bar" && n.side === "bottom");
+  assert.ok(bottomBars.length >= 1);
+
+  const backToBottom = expandTurnBar(total, bottomBars[bottomBars.length - 1]);
+  assert.equal(backToBottom, total - TURN_RAIL_WINDOW);
 });

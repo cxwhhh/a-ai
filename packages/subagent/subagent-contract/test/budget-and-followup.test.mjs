@@ -1,116 +1,96 @@
 import assert from "node:assert/strict";
-import { writeFile as saveFixture } from "node:fs/promises";
+import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { load, overrides, store } from "../../../../tests/fixtures/agent-runtime.mjs";
+import { data, load, overrides } from "../../../../tests/fixtures/agent-runtime.mjs";
 
-const { openSessionWorkspace } = load("packages/workspace/src/session-workspace.ts");
-const { budgetLimits, EXECUTION_TOOLS, MAX_TASK_TOKENS, ROLES } = load("packages/subagent/subagent-contract/src/role-budget.ts");
-const { parseTaskContract } = load("packages/subagent/subagent-contract/src/task-contract.ts");
+const { budgetLimits, MAX_TASK_STEPS, MAX_TASK_TOOL_CALLS, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS } = load("packages/subagent/subagent-contract/src/role-budget.ts");
+const { parseTaskContract, DELEGATE_SPEC, MANAGE_SPEC } = load("packages/subagent/subagent-contract/src/task-contract.ts");
 const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
-const { readFile: readText, writeFile, editFile } = load("packages/tools/src/files.ts");
-const { writeDocument } = load("packages/tools/src/write-document.ts");
-const { runPython } = load("packages/tools/src/run-python.ts");
+const { readFile, writeFile, editFile } = load("packages/tools/src/files.ts");
+const { webSearch } = load("packages/tools/src/web-search.ts");
 const { runCommand } = load("packages/tools/src/run-command.ts");
+const { runPython } = load("packages/tools/src/run-python.ts");
+const { createArtifact } = load("packages/tools/src/create-artifact.ts");
+const { deployApp } = load("packages/tools/src/deploy-app.ts");
+const { todoWrite } = load("packages/tools/src/todo.ts");
 const sandbox = load("packages/sandbox/src/sandbox.ts");
 
-function useAllExecTools() {
-  const registry = overrides["packages/tool-runtime/src/index.ts"];
-  const saved = { ...registry };
-  const extra = [readText, writeFile, editFile, writeDocument, runPython, runCommand];
-  const byName = new Map(extra.map((t) => [t.spec.name, t]));
-  registry.findTool = (name) => byName.get(name) ?? saved.findTool(name);
-  registry.toolSpecs = () => [...saved.toolSpecs().filter(({ name }) => !byName.has(name)), ...extra.map(({ spec }) => spec)];
-  return () => Object.assign(registry, saved);
-}
+test("budgetLimits 与 parseTaskContract 支持 V2 极简契约、legacy role 归一化与最小安全约束", () => {
+  const ro = budgetLimits("readonly", {}, 128_000);
+  assert.equal(ro.steps, 64);
+  assert.equal(ro.toolCalls, 192);
+  assert.equal(ro.timeoutMs, MIN_TASK_TIMEOUT_MS);
+  assert.equal(ro.unlimitedTokens, true);
 
-test("role-budget 与 parseTaskContract 区分默认预留与显式累计预算，约束工具和步数", () => {
-  // 所有角色使用统一步数，保留目标预算预留量
-  assert.deepEqual(
-    { steps: budgetLimits("research", {}, 32_000).steps, toolCalls: budgetLimits("research", {}, 32_000).toolCalls, tokens: budgetLimits("research", {}, 32_000).tokens },
-    { steps: 96, toolCalls: 192, tokens: 48_000 },
+  const ws = budgetLimits("workspace", { steps: 999, toolCalls: 999, timeoutMs: 999_999_999 }, 128_000);
+  assert.equal(ws.steps, MAX_TASK_STEPS);
+  assert.equal(ws.toolCalls, MAX_TASK_TOOL_CALLS);
+  assert.equal(ws.timeoutMs, MAX_TASK_TIMEOUT_MS);
+
+  const parsed = parseTaskContract({
+    task: "实现交互待办网页",
+    role: "implementation",
+    modelTier: "strong",
+    writeScope: ["output/"],
+    readScope: ["src/"],
+    context: "使用纯 HTML/CSS/JS",
+  });
+  assert.equal(parsed.access, "workspace");
+  assert.equal(parsed.modelTier, "strong");
+  assert.deepEqual(parsed.writeScope, ["output/"]);
+  assert.deepEqual(parsed.readScope, ["src/"]);
+  assert.equal(parsed.context, "使用纯 HTML/CSS/JS");
+
+  assert.throws(
+    () => parseTaskContract({ task: "非法写", access: "readonly", writeScope: ["a.txt"] }),
+    /readonly/,
   );
-  assert.equal(budgetLimits("review", {}, 128_000).tokens, 128_000);
-  assert.equal(budgetLimits("analysis", { tokens: 12_000 }, 128_000).tokens, 12_000);
 
-  // 执行分支仍按双倍窗口估算目标预留
-  const impl128k = budgetLimits("implementation", {}, 128_000);
-  assert.equal(impl128k.steps, 96);
-  assert.equal(impl128k.timeoutMs, 1_200_000);
-  assert.equal(budgetLimits("implementation", { timeoutMs: 600_000 }, 128_000).timeoutMs, 600_000);
-  assert.equal(impl128k.unlimitedTokens, true);
-  assert.equal(budgetLimits("implementation", { tokens: 1000 }, 128_000).unlimitedTokens, undefined);
-  assert.throws(() => parseTaskContract({ task: "越权预算", budget: { unlimitedTokens: true } }), /未知预算/);
-  assert.throws(() => parseTaskContract({ task: "过多步数", budget: { steps: 97 } }), /steps/);
-  assert.equal(impl128k.toolCalls, 192);
-  assert.equal(impl128k.tokens, 256_000);
-  assert.equal(budgetLimits("implementation", {}, 200_000).tokens, MAX_TASK_TOKENS);
-  assert.equal(budgetLimits("implementation", {}, 32_000).tokens, 64_000);
-  assert.equal(budgetLimits("implementation", { tokens: 100_000, toolCalls: 48 }, 128_000).tokens, 100_000);
-  assert.equal(budgetLimits("implementation", { toolCalls: 48 }, 128_000).toolCalls, 48);
-
-  // 契约边界校验
-  assert.equal(parseTaskContract({ task: "大执行", role: "implementation", budget: { steps: 24, toolCalls: 48, tokens: 256_000 } }).budget.toolCalls, 48);
-  assert.throws(() => parseTaskContract({ task: "超工具数", role: "implementation", budget: { toolCalls: 385 } }), /toolCalls/);
-  assert.throws(() => parseTaskContract({ task: "只读超工具数", role: "review", budget: { toolCalls: 385 } }), /toolCalls/);
-  assert.throws(() => parseTaskContract({ task: "超 token 上限", role: "implementation", budget: { tokens: MAX_TASK_TOKENS + 1 } }), /tokens/);
+  // 确认对外暴露的是极简 V2 工具面
+  assert.deepEqual(DELEGATE_SPEC.parameters.required, ["purpose", "objective", "tasks"]);
+  assert.deepEqual(MANAGE_SPEC.parameters.properties.action.enum, ["status", "wait", "cancel", "send"]);
 });
 
-test("capabilityScope 在 readOnlyFollowup 下彻底屏蔽执行工具，并按沙箱模式精确开放能力", async () => {
-  const session = store.createSession("u");
-  const { workspace } = openSessionWorkspace("u", session.id);
-  await saveFixture(path.join(workspace, "app.ts"), "export const x = 1;\n");
-  const restoreTools = useAllExecTools();
+test("capabilityScope 自动继承同类工具、开放 todo_write，并在 readonly 与 readOnlyFollowup 下屏蔽写/执行工具", () => {
+  const workspace = mkdtempSync(path.join(data, "cap-scope-"));
+  const allTools = [readFile, writeFile, editFile, webSearch, runCommand, runPython, createArtifact, deployApp, todoWrite];
+  const builtins = overrides["packages/tool-runtime/src/index.ts"];
+  const saved = { ...builtins };
   const realMode = sandbox.sandboxInfo;
-
   try {
-    // 1) Docker 模式下，普通只读续聊即使省略 tools 也绝不暴露任何 EXECUTION_TOOLS
-    sandbox.sandboxInfo = () => ({ ...realMode(), mode: "docker" });
-    const followupScope = capabilityScope(
-      { task: "解释刚才的改动", role: "implementation", paths: ["app.ts"] },
-      ROLES.implementation.tools,
-      { workspace, disabled: {}, readOnlyFollowup: true },
-    );
-    const followupNames = followupScope.specs.map(({ name }) => name);
-    assert.ok(followupNames.includes("read_file"));
-    for (const name of EXECUTION_TOOLS) {
-      assert.ok(!followupNames.includes(name), `readOnlyFollowup 不应暴露 ${name}`);
-      assert.equal(followupScope.find(name), undefined);
+    builtins.findTool = (name) => allTools.find((t) => t.spec.name === name);
+    builtins.toolSpecs = () => allTools.map((t) => t.spec);
+    sandbox.sandboxInfo = () => ({ ...realMode(), mode: "seatbelt" });
+
+    const ro = capabilityScope({ task: "调研与审阅", access: "readonly" }, { workspace, disabled: {}, canEmitArtifact: true });
+    const roNames = ro.specs.map((s) => s.name);
+    assert.ok(roNames.includes("read_file"));
+    assert.ok(roNames.includes("web_search"));
+    assert.ok(roNames.includes("todo_write"));
+    for (const blocked of ["write_file", "edit_file", "run_command", "run_python", "create_artifact", "deploy_app"]) {
+      assert.ok(!roNames.includes(blocked), `readonly should not include ${blocked}`);
     }
 
-    // readOnlyFollowup 误传 writePaths 直接报 403
-    assert.throws(
-      () => capabilityScope(
-        { task: "越权续聊", role: "implementation", paths: ["app.ts"], writePaths: ["app.ts"] },
-        ROLES.implementation.tools,
-        { workspace, disabled: {}, readOnlyFollowup: true },
-      ),
-      /只读续聊不能声明 writePaths/,
-    );
+    const ws = capabilityScope({ task: "实现网页", access: "workspace" }, { workspace, disabled: {}, canEmitArtifact: true });
+    const wsNames = ws.specs.map((s) => s.name);
+    for (const allowed of ["read_file", "web_search", "write_file", "edit_file", "run_command", "run_python", "create_artifact", "deploy_app", "todo_write"]) {
+      assert.ok(wsNames.includes(allowed), `workspace should include ${allowed}`);
+    }
 
-    // 2) 正常 implementation 在三种沙箱模式下的能力差异
-    const implContract = { task: "修改并验证", role: "implementation", paths: ["app.ts"], writePaths: ["app.ts"] };
+    const wsNoArtifact = capabilityScope({ task: "写本地文件", access: "workspace" }, { workspace, disabled: {}, canEmitArtifact: false });
+    assert.ok(!wsNoArtifact.specs.some((s) => s.name === "create_artifact"));
+    assert.ok(!wsNoArtifact.specs.some((s) => s.name === "deploy_app"));
 
-    sandbox.sandboxInfo = () => ({ ...realMode(), mode: "docker" });
-    const dockerScope = capabilityScope(implContract, ROLES.implementation.tools, { workspace, disabled: {} });
-    assert.ok(dockerScope.find("run_python"));
-    assert.ok(dockerScope.find("run_command"));
-    assert.ok(dockerScope.specs.find(({ name }) => name === "run_command").parameters.properties.outputs);
-
-    sandbox.sandboxInfo = () => ({ ...realMode(), mode: "seatbelt" });
-    const seatbeltScope = capabilityScope(implContract, ROLES.implementation.tools, { workspace, disabled: {} });
-    assert.equal(seatbeltScope.find("run_python"), undefined);
-    assert.ok(seatbeltScope.find("run_command"));
-    assert.equal(seatbeltScope.specs.find(({ name }) => name === "run_command").parameters.properties.outputs, undefined);
-
-    sandbox.sandboxInfo = () => ({ ...realMode(), mode: "local" });
-    const localScope = capabilityScope(implContract, ROLES.implementation.tools, { workspace, disabled: {} });
-    assert.equal(localScope.find("run_python"), undefined);
-    assert.equal(localScope.find("run_command"), undefined);
-    assert.ok(localScope.find("write_file"));
-    assert.ok(localScope.find("edit_file"));
+    const followup = capabilityScope({ task: "继续解释", access: "workspace" }, { workspace, disabled: {}, readOnlyFollowup: true, canEmitArtifact: true });
+    const followNames = followup.specs.map((s) => s.name);
+    assert.ok(followNames.includes("read_file"));
+    assert.ok(followNames.includes("todo_write"));
+    for (const blocked of ["write_file", "edit_file", "run_command", "run_python", "create_artifact", "deploy_app"]) {
+      assert.ok(!followNames.includes(blocked), `readOnlyFollowup should not include ${blocked}`);
+    }
   } finally {
+    Object.assign(builtins, saved);
     sandbox.sandboxInfo = realMode;
-    restoreTools();
   }
 });

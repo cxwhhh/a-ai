@@ -68,3 +68,10 @@ assignment 与依赖写入原 contract JSON。updateQueuedPlan 只修改当前�
 2. 首次文件调用停在审批且找不到写入检查点时可重新请求审批。旧审批 ID 不可复用。已有文件写入检查点、脚本或其他不确定调用会阻断自动接管。`pendingWriteReviews` 仅对 `state='blocked'` 且 `blocker='external_effect'`（或失主 `running`）且尚未创建 `retry:<id>` 的 implementation 文件保留路径保护，父任务和新写者均须避让。原记录的显式重试需要所有已知路径核验通过。若用户人工核对并改动磁盘文件导致重试被 409 拒绝，可通过 `PATCH /api/sessions/:id/agent/subagents?taskId=<id>`（`{ acknowledgeWrites: true }`）触发 `reconcileWriteReview`：按 `stopIntent` 走 `reconciled_cancel` 或 `abandoned` 退出 `blocked` 并清除 `blocker` 与 `stopIntent`，保留历史终态并释放写锁。该保护无法阻止外部程序修改磁盘。
 3. 恢复按原 ID、剩余预算、期限和最新权限重新领取。若旧投影显示中断但正式结果仍在，restoreAccepted 核对摘要、契约与权限后修复结果，不重新执行。事务完成后才启动新尝试。边界为单服务进程，不能同时运行两个 Host 争用同一库。
 4. 2026-12-25 P1 新增：`inspectWorkflowTasks` 批量投影 `TaskWorkflowView` 并由 HTTP 列表/详情/线程接口透出；`GET ?workflowId=&after=&taskId=` 支持按任务增量读取，省略 taskId 时读取整个工作流。限定用户与会话后先过滤再取 200 行，沿用全局 seq。空页返回原游标，空白 taskId 返回 400。`finishWorkflow` 与 `interruptWorkflow` 补齐 `waiting(retryAt)` 退避态的 `cancel_backoff` / `deadline_backoff` / `pause_backoff` 路径。`pruneWorkflowHistory` 仅裁剪超过保留期且已进入终态的工作流冗余事件（默认保留最新 20 条）与旧计划版本，保留所有活跃工作流、`workflow_outputs` 与 `subagent_tasks`。
+
+## 2026-12-28 · V2 同步说明（`c286e8f` 工作区）
+
+- SQLite 表结构 100% 向后兼容，未新增破坏性迁移。
+- `runtime-types.ts` 新增 `projectId`、`emitArtifact`、`acquireWriteLock`、`resolveExplicitModel` 与 `RunningTask.activeWriteLocks`，用于支撑子任务真实产出物发布、运行时动态写锁释放与显式模型路由。
+- `ownership-claim.ts` 的 `listSubagentThreads` 扩展返回 `parentCallId`、`taskKey`、`writtenPaths`、`artifactIds`，供前端渲染派发卡片与子智能体产出栏。
+- `workflow-store.ts` 同步适配 V2 精简状态与任务模型。

@@ -14,6 +14,8 @@ export const requestTabs = ["请求消息", "助手输出", "选项", "用量", 
 export type RequestTab = typeof requestTabs[number];
 const phaseNames = { chat: "主请求", compact: "历史压缩", research: "子 Agent" };
 export const subagentKindNames: Record<SubagentTraceKind, string> = {
+  readonly: "子 Agent · 只读",
+  workspace: "子 Agent · 读写与执行",
   research: "子 Agent · 调研",
   review: "子 Agent · 审阅",
   analysis: "子 Agent · 分析",

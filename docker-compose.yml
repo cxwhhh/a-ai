@@ -27,8 +27,19 @@ services:
       A_PRIVATE_MODEL_ORIGINS: ${A_PRIVATE_MODEL_ORIGINS:-}
       TZ: Asia/Tokyo
       # web_search 的搜索 API Key（可选）：写在同目录的 .env 文件里，例如 TAVILY_API_KEY=tvly-xxx
+      # 未配 Key 时默认走 Google 网页搜索，失败后自动回退百度
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
+      GOOGLE_SEARCH_API_KEY: ${GOOGLE_SEARCH_API_KEY:-}
+      GOOGLE_SEARCH_CX: ${GOOGLE_SEARCH_CX:-}
+      # 代理配置（可选）：默认留空自动探测/直连公网；有代理时自动走代理，填 A_HTTP_PROXY=off 可强制直连
+      A_HTTP_PROXY: ${A_HTTP_PROXY:-}
+      HTTP_PROXY: ${HTTP_PROXY:-}
+      HTTPS_PROXY: ${HTTPS_PROXY:-}
+      ALL_PROXY: ${ALL_PROXY:-}
+      NO_PROXY: ${NO_PROXY:-}
+      A_ALLOW_FAKE_IP: ${A_ALLOW_FAKE_IP:-1}
+      A_AUTO_DETECT_PROXY: ${A_AUTO_DETECT_PROXY:-1}
       # ---- 终端沙箱（学习笔记 §7.25）----
       # 持久模式按会话工作区隔离，临时模式按轮次再隔离。已部署应用的数据由主服务管理。
       A_SANDBOX: docker
@@ -52,6 +63,8 @@ services:
     # Docker Desktop（Mac）用默认的 0 就行
     group_add:
       - "${DOCKER_GID:-0}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       # 数据库 a.db、每个用户的工作区都在这里，删容器、重建镜像都不会丢
       - a-ai-data:/app/.data

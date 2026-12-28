@@ -14,6 +14,8 @@ const { fileOp } = load("packages/tools/src/file-ops.ts");
 const { queryData } = load("packages/tools/src/query-data.ts");
 const { evaluate, calculator } = load("packages/tools/src/calculator.ts");
 const { decode } = load("packages/tools/src/web-fetch.ts");
+const { webSearch, parseGoogleHtml, parseBaiduHtml } = load("packages/tools/src/web-search.ts");
+const { isFakeIpAddress, isPrivateHost, resolveProxyUrl, rewriteProxyForDocker, resolveDockerProxyEnv, fetchPublic, resetProxyCache } = load("packages/sandbox/src/public-fetch.ts");
 const { globToRegExp } = load("packages/tools/src/search.ts");
 const { readFile: readFileTool } = load("packages/tools/src/files.ts");
 const { resolvePath } = load("packages/workspace/src/access.ts");
@@ -201,4 +203,133 @@ test("resolvePath 在 Windows 风格 ~\\ 路径下正确展开主目录前缀", 
   const otherWs = path.join(os.tmpdir(), "aai-tilde-ws");
   // 若未展开 ~\，会被错当成工作区内相对路径而不抛错；正确展开后应按绝对路径命中授权拦截。
   assert.throws(() => resolvePath(otherWs, "~\\not-in-workspace.txt", "read"), /不在授权范围内/);
+});
+
+test("public-fetch 支持代理环境变量、NO_PROXY 与禁用开关，并在域名 DNS 命中 Fake-IP 时放行而继续拦截字面量内网", async (t) => {
+  const saved = {
+    A_HTTP_PROXY: process.env.A_HTTP_PROXY,
+    HTTPS_PROXY: process.env.HTTPS_PROXY,
+    HTTP_PROXY: process.env.HTTP_PROXY,
+    NO_PROXY: process.env.NO_PROXY,
+    A_NO_SYSTEM_PROXY: process.env.A_NO_SYSTEM_PROXY,
+    A_ALLOW_FAKE_IP: process.env.A_ALLOW_FAKE_IP,
+  };
+  t.after(() => {
+    resetProxyCache();
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  process.env.A_NO_SYSTEM_PROXY = "1";
+  delete process.env.A_HTTP_PROXY;
+  process.env.HTTPS_PROXY = "http://127.0.0.1:7897";
+  process.env.NO_PROXY = "localhost,.internal.example,192.168.0.0/16";
+  assert.equal(resolveProxyUrl(new URL("https://www.google.com/")), "http://127.0.0.1:7897");
+  assert.equal(resolveProxyUrl(new URL("https://api.internal.example/")), null);
+  assert.equal(resolveProxyUrl(new URL("https://192.168.1.5/")), null);
+
+  process.env.A_HTTP_PROXY = "http://127.0.0.1:8888";
+  assert.equal(resolveProxyUrl(new URL("https://www.google.com/")), "http://127.0.0.1:8888");
+  // 空串视作未配置（兼容 docker-compose ${A_HTTP_PROXY:-}），继续回退到 HTTPS_PROXY
+  process.env.A_HTTP_PROXY = "";
+  assert.equal(resolveProxyUrl(new URL("https://www.google.com/")), "http://127.0.0.1:7897");
+  // 显式 off / direct 强制直连公网
+  process.env.A_HTTP_PROXY = "off";
+  assert.equal(resolveProxyUrl(new URL("https://www.google.com/")), null);
+  process.env.A_HTTP_PROXY = "direct";
+  assert.equal(resolveProxyUrl(new URL("https://www.google.com/")), null);
+
+  // Docker 容器代理改写：宿主机回环改为 host.docker.internal，非回环保持原样
+  assert.deepEqual(rewriteProxyForDocker("http://127.0.0.1:7897"), { url: "http://host.docker.internal:7897", needsHostGateway: true });
+  assert.deepEqual(rewriteProxyForDocker("http://10.0.0.5:8080"), { url: "http://10.0.0.5:8080", needsHostGateway: false });
+  process.env.A_HTTP_PROXY = "http://127.0.0.1:7897";
+  const dockerProxy = resolveDockerProxyEnv();
+  assert.equal(dockerProxy.needsHostGateway, true);
+  assert.equal(dockerProxy.env.HTTPS_PROXY, "http://host.docker.internal:7897");
+  assert.match(dockerProxy.env.NO_PROXY, /host\.docker\.internal/);
+  process.env.A_HTTP_PROXY = "off";
+
+  // 字面量 Fake-IP 仍被 isPrivateHost 拦截
+  assert.equal(isPrivateHost("198.18.0.1"), true);
+  assert.equal(isFakeIpAddress("198.18.0.1"), true);
+  assert.equal(isFakeIpAddress("::ffff:198.19.1.2"), true);
+  assert.equal(isFakeIpAddress("192.168.1.1"), false);
+  await assert.rejects(fetchPublic(new URL("http://198.18.0.1/"), {}), /不允许访问本机或内网地址/);
+
+  // 域名经 DNS 解析到 198.18.x.x（TUN Fake-IP）时直连放行；真实内网 127.0.0.1 仍拦截
+  const dns = await import("node:dns/promises");
+  t.mock.method(dns.default, "lookup", async (host) =>
+    host === "fakeip.example"
+      ? [{ address: "198.18.0.42", family: 4 }]
+      : [{ address: "127.0.0.1", family: 4 }],
+  );
+  t.mock.method(globalThis, "fetch", async () => new Response("ok"));
+  assert.equal(await (await fetchPublic(new URL("https://fakeip.example/"), {})).text(), "ok");
+  await assert.rejects(fetchPublic(new URL("https://evil-loopback.example/"), {}), /受限地址/);
+});
+
+test("web_search 解析 Google / 百度 HTML，默认 Google 失败后自动切换百度", async (t) => {
+  const googleSample = `<div class="g"><a href="/url?q=https%3A%2F%2Fexample.com%2Fa&amp;sa=U"><h3>Example <b>Title</b></h3></a><div class="BNeawe s3v9rd">Google snippet text</div></div>`;
+  const googleHits = parseGoogleHtml(googleSample, 5);
+  assert.equal(googleHits.length, 1);
+  assert.equal(googleHits[0].url, "https://example.com/a");
+  assert.equal(googleHits[0].title, "Example Title");
+  assert.match(googleHits[0].snippet, /Google snippet/);
+
+  const baiduSample = `<div class="result c-container" mu="https://example.org/b"><h3 class="t"><a href="http://www.baidu.com/link?url=abc">百度<em>结果</em>标题</a></h3><div class="content-right_8Zs40">百度摘要内容</div></div>`;
+  const baiduHits = parseBaiduHtml(baiduSample, 5);
+  assert.equal(baiduHits.length, 1);
+  assert.equal(baiduHits[0].url, "https://example.org/b");
+  assert.equal(baiduHits[0].title, "百度结果标题");
+  assert.match(baiduHits[0].snippet, /百度摘要内容/);
+
+  const savedKeys = {
+    TAVILY_API_KEY: process.env.TAVILY_API_KEY,
+    BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY,
+    GOOGLE_SEARCH_API_KEY: process.env.GOOGLE_SEARCH_API_KEY,
+    GOOGLE_SEARCH_CX: process.env.GOOGLE_SEARCH_CX,
+    A_HTTP_PROXY: process.env.A_HTTP_PROXY,
+    A_NO_SYSTEM_PROXY: process.env.A_NO_SYSTEM_PROXY,
+  };
+  delete process.env.TAVILY_API_KEY;
+  delete process.env.BRAVE_SEARCH_API_KEY;
+  delete process.env.GOOGLE_SEARCH_API_KEY;
+  delete process.env.GOOGLE_SEARCH_CX;
+  process.env.A_HTTP_PROXY = "http://127.0.0.1:7897";
+  process.env.A_NO_SYSTEM_PROXY = "1";
+  t.after(() => {
+    resetProxyCache();
+    for (const [k, v] of Object.entries(savedKeys)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  // Google 正常返回
+  let calls = [];
+  const fetchMock = t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("google.com")) return new Response(googleSample, { status: 200 });
+    return new Response(baiduSample, { status: 200 });
+  });
+  const okGoogle = JSON.parse((await webSearch.run({ query: "test" }, {})).content);
+  assert.equal(okGoogle.engine, "google");
+  assert.equal(okGoogle.fallbackFrom, undefined);
+  assert.equal(okGoogle.results[0].url, "https://example.com/a");
+  assert.equal(calls.length, 1);
+
+  // Google 触发验证码 → 自动切换百度
+  calls = [];
+  fetchMock.mock.mockImplementation(async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("google.com")) return new Response("<html>unusual traffic recaptcha</html>", { status: 200 });
+    return new Response(baiduSample, { status: 200 });
+  });
+  const fallback = JSON.parse((await webSearch.run({ query: "test fallback" }, {})).content);
+  assert.equal(fallback.engine, "baidu");
+  assert.equal(fallback.fallbackFrom, "google");
+  assert.equal(fallback.results[0].url, "https://example.org/b");
+  assert.equal(calls.length, 2);
 });

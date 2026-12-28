@@ -290,7 +290,7 @@ export async function submitChat(req: Request, userId: string, services: {
           contextWindow: currentOption(settings).contextWindow,
           resolveSubagentProvider: makeSubagentResolver(settings, runtime.models),
           subagents: services.subagents,
-          multiAgent: !!(project || s.multiAgent),
+          multiAgent: true,
         })) {
           if (ev.type === "done") outcome = ev.interrupted ? "interrupted" : ev.awaitingUser ? "waiting-for-answer"
             : lastModelOutcome === "output-truncated" ? "output-truncated" : "completed";

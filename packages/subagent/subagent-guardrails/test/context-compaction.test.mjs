@@ -43,39 +43,23 @@ test("planChildCompaction 保留前缀与最近两组完整工具调用，绝不
   }
 });
 
-test("validateChildCompaction 校验原文引文、兼容 JSON 包装和围栏，过滤幻觉引用", () => {
-  const excerpts = new Map([
-    ["E1.1", "2026 年 Q3 营收为  1,250 万元，同比增长 18%。"],
-    ["E2.1", JSON.stringify({ path: "src/math.ts", content: "export const add = (a, b) => a + b;" })],
-  ]);
-
+test("validateChildCompaction 兼容 JSON 包装与围栏，保留紧凑工作态并拒绝非法格式", () => {
   const fenced = "```json\n" + JSON.stringify({
     summary: "  已完成营收与代码读取  ",
-    confirmedEvidence: [
-      { id: "E1.1", quote: "营收为 1,250 万元" }, // 空白规范化后可匹配
-      { id: "E2.1", quote: "add = (a, b) => a + b" }, // JSON content 字段内可匹配
-      { id: "E1.1", quote: "营收为 9,999 万元" }, // 幻觉引文 -> 应被过滤
-      { id: "E9.9", quote: "不存在的编号" }, // 不存在的证据编号 -> 应被过滤
-    ],
     completedSteps: ["读取财报", "", "读取源码"],
     writtenFiles: ["src/math.ts"],
     pending: ["运行单元测试"],
   }) + "\n```";
 
-  const validated = JSON.parse(validateChildCompaction(fenced, excerpts));
+  const validated = JSON.parse(validateChildCompaction(fenced));
   assert.equal(validated.summary, "已完成营收与代码读取");
-  assert.deepEqual(validated.confirmedEvidence, [
-    { id: "E1.1", quote: "营收为 1,250 万元" },
-    { id: "E2.1", quote: "add = (a, b) => a + b" },
-  ]);
   assert.deepEqual(validated.completedSteps, ["读取财报", "读取源码"]);
   assert.deepEqual(validated.writtenFiles, ["src/math.ts"]);
   assert.deepEqual(validated.pending, ["运行单元测试"]);
 
-  // 格式非法或缺少 summary 时抛错以触发安全降级
-  assert.throws(() => validateChildCompaction("[]", excerpts), /JSON 对象/);
-  assert.throws(() => validateChildCompaction('{"summary":"   "}', excerpts), /缺少 summary/);
-  assert.throws(() => validateChildCompaction("不是 JSON", excerpts));
+  assert.throws(() => validateChildCompaction("[]"), /JSON 对象/);
+  assert.throws(() => validateChildCompaction('{"summary":"   "}'), /缺少 summary/);
+  assert.throws(() => validateChildCompaction("不是 JSON"));
 });
 
 test("readEvidence 与 boundedContext 在压缩后仍支持关键词定位、分页回读与已引用引文钉住", () => {

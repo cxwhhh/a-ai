@@ -277,8 +277,8 @@ export interface Settings {
   commandApproval: "ask" | "readonly" | "auto";
     /** 模型连接 */
   connections: Connection[];
-  /** 按子 Agent 角色或维护任务覆盖默认模型，留空则跟随主对话模型 */
-  subagentModels?: Partial<Record<SubagentModelRole, string>>;
+  /** 按子 Agent 算力档位或维护任务覆盖默认模型与思考强度，留空则跟随主对话模型 */
+  subagentModels?: Partial<Record<SubagentModelTier, SubagentModelSelection>>;
   /** 在对话模型选择器中隐藏的模型厂商 */
   hiddenModelVendors: ModelVendorId[];
   /** 当前使用的模型："mock" 或 "连接id/模型名" */
@@ -288,9 +288,18 @@ export interface Settings {
   version: number;
 }
 
-/** 支持按角色或维护任务（压缩/复核）独立配置专用模型。 */
-export const SUBAGENT_MODEL_ROLES = ["research", "review", "analysis", "implementation", "maintenance"] as const;
-export type SubagentModelRole = (typeof SUBAGENT_MODEL_ROLES)[number];
+/** 子 Agent 模型与思考强度选择（与主对话 model + effort 结构保持 1:1 一致）。 */
+export interface SubagentModelSelection {
+  model: string;
+  effort: ReasoningEffort;
+}
+
+/** 支持按算力档位或维护任务（压缩摘要）独立配置专用模型与思考强度。 */
+export const SUBAGENT_MODEL_TIERS = ["default", "fast", "strong", "maintenance"] as const;
+export type SubagentModelTier = (typeof SUBAGENT_MODEL_TIERS)[number];
+/** @deprecated 旧角色别名，统一使用 SubagentModelTier。 */
+export type SubagentModelRole = SubagentModelTier;
+export const SUBAGENT_MODEL_ROLES = SUBAGENT_MODEL_TIERS;
 
 export const CODE_FONTS = ["jetbrains", "fira", "plex", "source", "geist", "roboto", "cascadia", "consolas"] as const;
 export type CodeFont = (typeof CODE_FONTS)[number];
@@ -371,29 +380,46 @@ export function normalizeSettings(input: unknown): Settings {
   };
 }
 
-function normalizeSubagentModels(raw: unknown): Partial<Record<SubagentModelRole, string>> | undefined {
+function normalizeSubagentModels(raw: unknown): Partial<Record<SubagentModelTier, SubagentModelSelection>> | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-  const out: Partial<Record<SubagentModelRole, string>> = {};
-  for (const role of SUBAGENT_MODEL_ROLES) {
-    const value = (raw as Record<string, unknown>)[role];
-    if (typeof value === "string" && value.trim() && value.trim().length <= 180) out[role] = value.trim();
+  const out: Partial<Record<SubagentModelTier, SubagentModelSelection>> = {};
+  for (const tier of SUBAGENT_MODEL_TIERS) {
+    const value = (raw as Record<string, unknown>)[tier];
+    if (typeof value === "string" && value.trim() && value.trim().length <= 180) {
+      // 兼容旧版仅存模型字符串的 settings.json
+      out[tier] = { model: value.trim(), effort: "default" };
+    } else if (value && typeof value === "object" && !Array.isArray(value)) {
+      const rec = value as Record<string, unknown>;
+      if (typeof rec.model === "string" && rec.model.trim() && rec.model.trim().length <= 180) {
+        const effort = REASONING_EFFORTS.find((item) => item === rec.effort) ?? "default";
+        out[tier] = { model: rec.model.trim(), effort };
+      }
+    }
   }
   return Object.keys(out).length ? out : undefined;
 }
 
-/** 解析指定子 Agent 角色的专用模型与窗口；若连接已删除或未配置，安全回退为 undefined（沿用主模型）。 */
+/**
+ * 解析指定子 Agent 档位的专用模型、思考强度与上下文窗口：
+ * - 先查目标档位；非 default 档位未配置时回退到 default 档位；
+ * - 模型连接已删除或不可用时返回 undefined（安全回退主对话模型）；
+ * - 若所存思考强度超出该模型支持列表，自动收敛为 "default"。
+ */
 export function resolveSubagentModel(
   s: Pick<Settings, "connections" | "subagentModels">,
-  role: SubagentModelRole,
-): { model: string; contextWindow: number } | undefined {
-  const model = s.subagentModels?.[role];
-  if (!model) return undefined;
+  tier: SubagentModelTier,
+): { model: string; effort: ReasoningEffort; contextWindow: number } | undefined {
+  const picked = s.subagentModels?.[tier] ?? (tier !== "default" ? s.subagentModels?.default : undefined);
+  if (!picked?.model) return undefined;
   const options = modelOptions({ connections: s.connections });
-  const matched = options.find((opt) => opt.value === model);
+  const matched = options.find((opt) => opt.value === picked.model);
   if (!matched) return undefined;
+  const supported = reasoningOptions(s, picked.model);
+  const effort = supported.includes(picked.effort) ? picked.effort : "default";
   return {
-    model,
-    contextWindow: currentOption({ ...DEFAULT_SETTINGS, connections: s.connections, currentModel: model }).contextWindow,
+    model: picked.model,
+    effort,
+    contextWindow: currentOption({ ...DEFAULT_SETTINGS, connections: s.connections, currentModel: picked.model }).contextWindow,
   };
 }
 

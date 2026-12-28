@@ -17,6 +17,7 @@ import {
   IMoreV,
   IPlus,
   IPuzzle,
+  IRetry,
   ITerminal,
 } from "../shared/Icons";
 import type { SessionContextSummary } from "./session-context";
@@ -54,9 +55,13 @@ export function ContextPopover(props: {
   onClose(): void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [activeTerminals, setActiveTerminals] = useState<SessionControls["terminals"]>([]);
+  const [controls, setControls] = useState<SessionControls>();
+  const [controlsError, setControlsError] = useState("");
+  const [controlsBusy, setControlsBusy] = useState(false);
+  const [controlsRevision, setControlsRevision] = useState(0);
   const [showAllSubagents, setShowAllSubagents] = useState(false);
   const [showAllTasks, setShowAllTasks] = useState(false);
+  const [bgExpanded, setBgExpanded] = useState(false);
 
   // 点击外部或按 Escape 收起浮层；触发按钮自身交由其 onClick 切换
   useEffect(() => {
@@ -81,25 +86,43 @@ export function ContextPopover(props: {
     };
   }, [props.open, props.onClose]);
 
-  // 展开时按需拉取当前会话的活跃后台终端；收起或切换会话时立即取消请求
+  // 展开时按需拉取当前会话的工具授权与活跃后台终端；收起或切换会话时立即取消请求
   useEffect(() => {
     if (!props.open || !props.sessionId) {
-      setActiveTerminals([]);
+      setControls(undefined);
+      setControlsError("");
       return;
     }
     const controller = new AbortController();
+    setControlsError("");
     api.sessionControls(props.sessionId, undefined, controller.signal).then(
       (data) => {
-        if (!controller.signal.aborted) setActiveTerminals(data.terminals);
+        if (!controller.signal.aborted) setControls(data);
       },
       () => {
-        if (!controller.signal.aborted) setActiveTerminals([]);
+        if (!controller.signal.aborted) setControlsError("读取失败，请刷新");
       },
     );
     return () => controller.abort();
-  }, [props.open, props.sessionId]);
+  }, [props.open, props.sessionId, controlsRevision]);
+
+  async function actControls(operation: () => Promise<unknown>) {
+    setControlsBusy(true);
+    setControlsError("");
+    try {
+      await operation();
+      setControlsRevision((n) => n + 1);
+    } catch (e) {
+      setControlsError(e instanceof Error ? e.message : "操作失败");
+    } finally {
+      setControlsBusy(false);
+    }
+  }
 
   if (!props.open) return null;
+
+  const grants = controls?.grants ?? [];
+  const activeTerminals = controls?.terminals ?? [];
 
   const { context, outputs, threads } = props;
   const hasChanges = context.changes.files.length > 0;
@@ -280,14 +303,20 @@ export function ContextPopover(props: {
 
       {/* Section 3: Background Tasks */}
       <section className="wb-ctx-group">
-        <div className="wb-ctx-group-head">
+        <button
+          type="button"
+          className="wb-ctx-group-toggle"
+          aria-expanded={bgExpanded}
+          onClick={() => setBgExpanded((v) => !v)}
+        >
           <span className="wb-ctx-head-title">
             <span>Background Tasks</span>
             <span className="wb-ctx-pill tnum">{bgTasks.length}</span>
           </span>
-        </div>
+          <IChevron width={13} height={13} className={cx("wb-ctx-fold-ico", bgExpanded && "open")} aria-hidden />
+        </button>
 
-        {bgTasks.length === 0 ? (
+        {bgExpanded && (bgTasks.length === 0 ? (
           <button type="button" className="wb-ctx-empty-row" onClick={closeAnd(() => props.onOpenTerminal())}>
             暂无后台任务 · 打开终端
           </button>
@@ -327,6 +356,92 @@ export function ContextPopover(props: {
               >
                 {showAllTasks ? "See less" : "See more"}
               </button>
+            )}
+          </>
+        ))}
+      </section>
+
+      {/* Section 4: 工具与权限（仅保留本会话临时授权撤销与后台终端停止） */}
+      <section className="wb-ctx-group">
+        <div className="wb-ctx-group-head">
+          <span className="wb-ctx-head-title">
+            <span>工具与权限</span>
+            <span className="wb-ctx-pill tnum">{grants.length + activeTerminals.length}</span>
+          </span>
+          {props.sessionId && (
+            <button
+              type="button"
+              className="icon-btn wb-ctx-head-act"
+              title="刷新状态"
+              aria-label="刷新状态"
+              disabled={controlsBusy}
+              onClick={() => {
+                setControlsError("");
+                setControlsRevision((n) => n + 1);
+              }}
+            >
+              <IRetry width={13} height={13} />
+            </button>
+          )}
+        </div>
+
+        {props.sessionId && (
+          <>
+            {controlsError && <div className="wb-ctx-note err" role="alert">{controlsError}</div>}
+            {!controls && !controlsError && <div className="wb-ctx-note" role="status">读取中…</div>}
+            {controls && grants.length === 0 && activeTerminals.length === 0 && (
+              <div className="wb-ctx-note">暂无临时授权或运行中终端</div>
+            )}
+            {controls && (grants.length > 0 || activeTerminals.length > 0) && (
+              <>
+                {grants.length > 0 && (
+                  <>
+                    <div className="wb-ctx-subhead">
+                      <span>本会话临时授权</span>
+                      <span className="wb-ctx-pill tnum">{grants.length}</span>
+                    </div>
+                    {grants.map((g) => (
+                      <button
+                        key={g.tool}
+                        type="button"
+                        className="wb-ctx-row"
+                        disabled={controlsBusy}
+                        onClick={() => void actControls(() => api.sessionControls(props.sessionId, g.tool))}
+                      >
+                        <span className="wb-ctx-row-label ellipsis">
+                          {g.tool} · {new Date(g.expiresAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} 到期
+                        </span>
+                        <span className="wb-ctx-action">撤销</span>
+                      </button>
+                    ))}
+                    <div className="wb-ctx-note">撤销仅影响后续审批，不会停止已启动的任务。</div>
+                  </>
+                )}
+
+                {activeTerminals.length > 0 && (
+                  <>
+                    <div className="wb-ctx-subhead">
+                      <span>后台终端</span>
+                      <span className="wb-ctx-pill tnum">{activeTerminals.length}</span>
+                    </div>
+                    {activeTerminals.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className="wb-ctx-row"
+                        disabled={controlsBusy || t.stopping}
+                        title={t.cwd}
+                        onClick={() => void actControls(() => api.stopTerminal(props.sessionId, t.id))}
+                      >
+                        <span className="wb-ctx-row-label ellipsis">
+                          {t.id.slice(0, 8)} · {t.cwd}
+                        </span>
+                        <span className="wb-ctx-action">{t.stopping ? "停止中" : "停止"}</span>
+                      </button>
+                    ))}
+                  </>
+                )}
+              </>
             )}
           </>
         )}

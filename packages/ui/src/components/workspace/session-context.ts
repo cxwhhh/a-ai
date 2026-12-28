@@ -13,6 +13,7 @@ export interface ChangedFileSummary {
 export interface TerminalCommandLog {
   id: string;
   command: string;
+  cwd?: string;
   exitCode?: number;
   timedOut?: boolean;
   status: string;
@@ -132,12 +133,25 @@ export function buildSessionContext(params: {
       const res = resMsg ? { ...resMsg.toolResult?.fields, ...safeJson(resMsg.content) } : {};
       const exitCode = typeof res.exitCode === "number" ? res.exitCode : undefined;
       const timedOut = Boolean(res.timedOut);
-      const stdout = typeof res.stdout === "string" ? res.stdout : "";
+      // 真实 run_command 返回合并输出字段 output；兼容旧格式或测试夹具中的 stdout
+      const stdout = typeof res.stdout === "string" && res.stdout
+        ? res.stdout
+        : typeof res.output === "string"
+          ? res.output
+          : "";
       const stderr = typeof res.stderr === "string" ? res.stderr : "";
+      const cwd = typeof res.cwd === "string"
+        ? res.cwd
+        : typeof res.ranIn === "string"
+          ? res.ranIn
+          : typeof args.cwd === "string"
+            ? args.cwd
+            : undefined;
       const status = resMsg ? toolStatus(resMsg) : "running";
       terminals.push({
         id: call.id,
         command,
+        cwd,
         exitCode,
         timedOut,
         status,

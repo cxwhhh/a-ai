@@ -81,3 +81,9 @@ fact 只交接通过 assessResult 的事实。文件提交从写入检查点取�
 `703728f` 工作区。默认不指定普通生成、维护复核和历史压缩的固定输出 Token 上限。单步工具参数、工具批次、上下文容量、显式额度、提供方协议和超时仍独立生效。推理与正文不再共用固定字符截断阈值。正文存储、摘要校验与重复输出检测保留。模型以 length 结束时不执行任何不完整调用，未交付且具备可用工具、步数和预算时最多两次恢复；已有只读证据的结构化收尾仍可无工具补证。
 
 联调等待通过 suspend("message") 挂起看门狗并记录等待，finally 唤醒。发布和通过分别记录 changes 版本号。代码再次修改后旧 PASS 失效。测试若尚在等待修复、没有成功执行回执或修改后未验证则不能提交。详见[调度](subagent-02-orchestration.md)。
+
+## 2026-12-28 · V2 同步说明（`c286e8f` 工作区）
+
+- `child-prompt.ts` 移除旧强制 JSON/取证样例与 `SIGNAL_SPEC` 提示，加入真实交付物（HTML/代码/网页产物而非强制 `.md`）与 `todo_write` 步骤规划引导。
+- `child-runner.ts` 与 `scoped-tool-executor.ts` 接入真实 `emitArtifact` 与 `projectId`（支持 `create_artifact` / `deploy_app`），取消 `workspace` 下 `write_file`/`edit_file` 的额外 `confirm` 确认，移除 `reviewCandidate`、`DelegatedLookups`、`agent_signal` 与 2.5s 流式同步写 SQLite 节流刷库。
+- `child-maintenance.ts` 同步简化压缩校验逻辑，保留预算与取消信号护栏。

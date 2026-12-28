@@ -12,7 +12,12 @@ import { workspaceOf } from "../../../../../../../../../packages/tools/src/files
 import { openSessionWorkspace } from "../../../../../../../../../packages/workspace/src/session-workspace";
 import { resolvePath } from "../../../../../../../../../packages/workspace/src/access";
 import { readFileHash } from "../../../../../../../../../packages/workspace/src/file-fingerprint";
-import { makeSubagentResolver } from "../../../../../../../../../packages/llm/src/index";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { addArtifact } from "../../../../../../../../../packages/storage/src/store";
+import { artifactExt } from "../../../../../../../../../packages/protocol/src/lib/outputs";
+import { artifactDirectory } from "../../../../../../../../../packages/tool-runtime/src/targets";
+import { getProvider, makeSubagentResolver } from "../../../../../../../../../packages/llm/src/index";
 import { inspectWorkflowTasks, readWorkflowEvents } from "../../../../../../../../../packages/subagent/subagent-recovery/src/workflow-store";
 import { canAccessTasks, getInterruptedWrite, getInterruptedWrites, getSubagentTask, isFileRevision, listRunningDelegations, listSubagentTasks,
   listSubagentThreads, pendingWriteReviews, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
@@ -151,7 +156,6 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
   const session = runtime.agentSessions.get(owner.sessionId, owner.userId);
   if (!session) return notFound();
   if (runtime.agentSessions.isArchived(owner.sessionId, owner.userId)) return json({ error: "对话或项目已归档，请先恢复" }, 409);
-  if (!session.projectId && !session.multiAgent) return json({ error: "请先开启多agent智能体模式" }, 409);
   const defaults = getSettings(user.id);
   let selection;
   try { selection = resolveModelSelection(session.id, user.id, defaults); }
@@ -167,8 +171,34 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
   const inputId = `subagent-input:${randomUUID()}`;
   try {
     const context = {
-      ...owner, session, disabled, workspace, projectRules, provider: runtime.models(settings),
+      ...owner, projectId: session.projectId, session, disabled, workspace, projectRules, provider: runtime.models(settings),
       resolveProvider: makeSubagentResolver(settings, runtime.models),
+      resolveExplicitModel: (ov: { model: string; effort?: typeof defaults.reasoningEffort }) => {
+        try {
+          const picked = { connections: defaults.connections, currentModel: ov.model, reasoningEffort: ov.effort ?? "default" as const };
+          return {
+            provider: getProvider(picked),
+            contextWindow: currentOption({ ...defaults, currentModel: ov.model }).contextWindow,
+          };
+        } catch {
+          return undefined;
+        }
+      },
+      emitArtifact: (a: Omit<import("../../../../../../../../../packages/protocol/src/lib/shared").Artifact, "id" | "createdAt">) => {
+        const art = { ...a, id: `a_${randomUUID().slice(0, 8)}`, createdAt: Date.now() };
+        if (!art.workspaceApp) {
+          const dir = path.join(workspace, artifactDirectory(session.id));
+          mkdirSync(dir, { recursive: true });
+          const safe = art.title.replace(/[^\p{L}\p{N}_-]+/gu, "_").slice(0, 40) || "artifact";
+          const fileName = `${safe}-${art.id.slice(-4)}.${artifactExt(art)}`;
+          const rel = path.posix.join(artifactDirectory(session.id), fileName);
+          writeFileSync(path.join(workspace, rel), art.content, "utf8");
+          art.file = rel;
+          art.fileCreated = true;
+        }
+        addArtifact(session, art);
+        return art;
+      },
       commandApproval: settings.commandApproval,
       contextWindow: currentOption(settings).contextWindow,
       trace: { recorder: createConversationTrace({ sessionId: session.id, runId, inputId, ...selection }), step: 1 },
@@ -216,7 +246,6 @@ export async function PATCH(req: Request, { params, runtime }: RouteContext) {
       return requestFailure(error);
     }
   }
-  if (!session.projectId && !session.multiAgent) return json({ error: "请先开启多agent智能体模式" }, 409);
   const task = setSubagentChatActive(owner, id, true);
   return task ? json({ task }) : json({ error: "子 Agent 已开始新的轮次，请重新打开线程" }, 409);
 }

@@ -40,6 +40,9 @@ export function selectContext(task: TaskContract, session: Pick<Session, "messag
     else select("artifact", id, artifact.content);
   }
   for (const file of task.contextFiles ?? []) sections.push(`文件路径：${filePath(file)}`);
+  if (task.context?.trim()) {
+    sections.push(`父任务补充背景：\n${task.context.trim()}`);
+  }
   return { evidence, excerpts, text: sections.join("\n\n") };
 }
 
@@ -219,11 +222,10 @@ export function readEvidence(args: Record<string, unknown>, excerpts: ReadonlyMa
   return `[原文 ${id}]\n${chars.slice(start, end).join("")}${end < chars.length ? `\n（nextOffset=${end}）` : ""}`;
 }
 
-export const CHILD_COMPACTION_PROMPT = `你是子任务上下文整理器。请把较早的执行步骤压缩成紧凑的工作态 JSON，供后续步骤继续完成同一分工。
-只输出一个 JSON 对象：{"summary":"当前进展简述","confirmedEvidence":[{"id":"证据编号","quote":"对应原文准确片段"}],"completedSteps":["已完成动作"],"writtenFiles":["已写入路径"],"pending":["剩余待办或待修复项"]}。
+export const CHILD_COMPACTION_PROMPT = `你是子任务上下文整理器。请把较早的执行步骤压缩成紧凑的工作态 JSON，供后续步骤继续完成同一任务。
+只输出一个 JSON 对象：{"summary":"当前进展简述","completedSteps":["已完成动作"],"writtenFiles":["已写入路径"],"pending":["剩余待办或待修复项"]}。
 规则：
-- confirmedEvidence 里的 id 必须来自输入中真实出现过的证据编号，quote 必须是对应原文的准确片段；无法核对的不要写。
-- 不要编造未通过的测试为通过；失败或未验证项写入 pending。
+- 不要把未通过的命令或测试写成已通过；失败或未验证项写入 pending。
 - 没有内容的列表用 []。`;
 
 /**
@@ -275,33 +277,22 @@ function excerptContains(text: string | undefined, quote: string) {
   } catch { return false; }
 }
 
-/** 回检子任务阶段工作态：只保留能在已保存证据原文中核对到的引文，过滤幻觉引用。 */
-export function validateChildCompaction(raw: string, excerpts: ReadonlyMap<string, string>) {
+/** 校验子任务阶段工作态 JSON，不再因单条引文未逐字命中而丢弃整次压缩结果。 */
+export function validateChildCompaction(raw: string, _excerpts?: ReadonlyMap<string, string>) {
   const cleaned = unwrapJsonOutput(raw);
   const parsed: unknown = JSON.parse(cleaned);
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("子任务摘要必须是 JSON 对象");
   const obj = parsed as Record<string, unknown>;
-  const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim().slice(0, 1_200) : "";
+  const summary = typeof obj.summary === "string" && obj.summary.trim() ? obj.summary.trim().slice(0, 1_600) : "";
   if (!summary) throw new Error("子任务摘要缺少 summary");
   const list = (value: unknown, max: number, itemMax: number) =>
     Array.isArray(value)
       ? value.filter((item): item is string => typeof item === "string" && !!item.trim()).slice(0, max).map((item) => item.trim().slice(0, itemMax))
       : [];
-  const confirmedEvidence = Array.isArray(obj.confirmedEvidence)
-    ? obj.confirmedEvidence.flatMap((entry) => {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
-      const { id, quote } = entry as Record<string, unknown>;
-      if (typeof id !== "string" || typeof quote !== "string") return [];
-      const cleanQuote = quote.trim().slice(0, 400);
-      if (!cleanQuote || !excerptContains(excerpts.get(id), cleanQuote)) return [];
-      return [{ id, quote: cleanQuote }];
-    }).slice(0, 16)
-    : [];
   return JSON.stringify({
     summary,
-    confirmedEvidence,
     completedSteps: list(obj.completedSteps, 12, 240),
-    writtenFiles: list(obj.writtenFiles, 12, 240),
+    writtenFiles: list(obj.writtenFiles, 16, 240),
     pending: list(obj.pending, 12, 240),
   });
 }

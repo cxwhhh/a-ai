@@ -39,3 +39,9 @@
 直接运行使用回执 `ranIn`、参数 `cwd`、默认 `.` 的优先级。识别单条 Python 脚本命令、有限的 pytest 选项及内联全文。目录套件只匹配指定范围内的 `test_*.py` 和 `*_test.py`，不推论业务模块覆盖率。后台回执按终端 ID 关联启动时版本，成功退出后再检查版本。外部修改在下次刷新时使旧证据失效。`snapshot` 返回独立副本，`check` 仍受反馈预算限制。证据保存在本轮内存，未接入跨轮完成状态。命令识别不覆盖复杂 Shell 表达式，也无法证明解释器内部执行过哪些行。
 
 `ToolSelectionTracker` 在有轨迹的主请求登记实际提供的说明书，按工具名去重。轮末 `runAgent` 的 `finally` 通过 `recordToolSelection → saveToolSelection` 定位最后一条主请求，使用 SQLite 的 `json_set` 补充 `meta.options.toolSelection`。更新同时约束会话、运行、输入、请求 ID、类型与阶段，已有字段不覆盖。失败只影响诊断。旧轨迹可缺省该字段，模型请求体、提示词缓存前缀和数据库表结构均保持兼容。
+
+## 04　2026-12-28 · 宿主联网与沙箱网络双层解耦
+
+- **宿主联网工具层**（`web_search` / `web_fetch` / `download_file` / `http_request`）在 Node 服务端直接通过 `public-fetch.ts` 发起出站请求，自动复用系统/环境变量 HTTP(S) 代理并兼容 TUN Fake-IP（字面量私有 IP 仍严格拦截），不受沙箱断网策略限制。
+- **`web_search` 搜索链**：默认无 Key 时先试 Google（`parseGoogleHtml`），遇超时、网络错误、反爬验证或空结果自动切换百度（`parseBaiduHtml`），不再绕过验证码。
+- **沙箱执行层**（`run_command` / `run_python`）支持 `docker`、`seatbelt`、`bwrap` 三种隔离后端统一读取设置页「沙箱联网」策略；断网时通过 `sandboxPrompt`、`networkHint` 与 `get_environment.networkNote` 显式提醒模型宿主联网工具仍可用。

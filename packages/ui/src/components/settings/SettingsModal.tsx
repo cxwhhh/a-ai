@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../lib/client";
 import { useDebouncedSave } from "../../lib/debounced-save";
-import { currentOption, DEFAULT_SETTINGS, MODEL_VENDORS, modelOptions, reasoningOptions, SUBAGENT_MODEL_ROLES, type ModelVendorId, type Settings, type SubagentModelRole } from "../../../../protocol/src/lib/settings";
+import { currentOption, DEFAULT_SETTINGS, MODEL_VENDORS, modelOptions, reasoningOptions, SUBAGENT_MODEL_TIERS, type ModelVendorId, type Settings, type SubagentModelTier } from "../../../../protocol/src/lib/settings";
 import type { ToolInfo, UserMemory } from "../../../../protocol/src/lib/shared";
 import { Avatar, type SettingsTab } from "../sidebar/UserMenu";
 import { VendorIcon } from "../shared/VendorIcon";
@@ -316,7 +316,7 @@ export function SettingsModal(props: {
                     <DefaultModelRows settings={s} update={update} portalContainer={modalLayer} />
                   </Section>
 
-                  <Section title="子 Agent 角色模型路由" hint="按子 Agent 角色指定专用模型（留空默认跟随主对话模型）。调研、压缩与复核可选轻量模型以降低成本与延迟。">
+                  <Section title="子 Agent 模型与思考强度" hint="与主对话模型完全独立，可主用 Gemini、子 Agent 用 ChatGPT 等异构组合。留空默认跟随主对话模型。">
                     <SubagentModelRows settings={s} update={update} portalContainer={modalLayer} />
                   </Section>
 
@@ -633,41 +633,68 @@ function VendorVisibilityGrid({ settings, update }: {
   );
 }
 
-const SUBAGENT_MODEL_ROLE_META: Record<SubagentModelRole, { label: string; hint: string }> = {
-  research: { label: "调研角色", hint: "网页与资料检索" },
-  review: { label: "审阅角色", hint: "资料核对与缺口审查" },
-  analysis: { label: "分析角色", hint: "对比推导与指标整理" },
-  implementation: { label: "执行与验证角色", hint: "代码编写、修改与测试" },
-  maintenance: { label: "维护任务", hint: "子 Agent 压缩摘要与收尾复核" },
+const SUBAGENT_MODEL_TIER_META: Record<SubagentModelTier, { label: string; hint: string }> = {
+  default: { label: "子 Agent 默认模型", hint: "与主对话操作逻辑一致；未单独配置档位时使用此模型与强度" },
+  fast: { label: "轻量快速档 (fast)", hint: "父模型标记 modelTier=\"fast\" 时使用" },
+  strong: { label: "深度推理档 (strong)", hint: "父模型标记 modelTier=\"strong\" 时使用" },
+  maintenance: { label: "维护摘要档", hint: "子 Agent 长上下文压缩摘要专用" },
 };
 
-/** 复用 SettingsChoice 提供角色级模型覆盖，留空自动回退主对话模型。 */
+/** 1:1 复刻 DefaultModelRows 的分组模型选择器 + 思考强度选择器，确保主/子 Agent 设置体验完全一致。 */
 function SubagentModelRows({ settings: s, update, portalContainer }: { settings: Settings; update: (patch: Partial<Settings>, debounce?: number) => void; portalContainer: SettingsMenuPortal }) {
-  const options = modelOptions(s);
-  const items = [
-    { value: "", label: "跟随主对话模型（默认）" },
-    ...options.map((opt) => ({ value: opt.value, label: opt.label })),
+  const groups = new Map<string, { value: string; label: string; detail?: string }[]>();
+  for (const model of modelOptions(s)) {
+    const options = groups.get(model.group) ?? [];
+    options.push({ value: model.value, label: model.label, detail: model.modelId !== model.label ? model.modelId : undefined });
+    groups.set(model.group, options);
+  }
+  const groupedOptions = [
+    { options: [{ value: "", label: "跟随主对话模型（默认）" }] },
+    ...[...groups].map(([label, options]) => ({ label, options })),
   ];
   return <>
-    {SUBAGENT_MODEL_ROLES.map((role) => {
-      const meta = SUBAGENT_MODEL_ROLE_META[role];
-      const current = s.subagentModels?.[role] ?? "";
-      const selectedLabel = items.find((item) => item.value === current)?.label ?? (current ? `已删除或不可用 (${current})` : items[0].label);
-      return <Row key={role} label={meta.label} hint={meta.hint}>
-        <SettingsChoice
-          name={meta.label}
-          value={current}
-          text={selectedLabel}
-          portalContainer={portalContainer}
-          groups={[{ options: items }]}
-          onChange={(value) => {
-            const next = { ...(s.subagentModels ?? {}) };
-            if (value) next[role] = value;
-            else delete next[role];
-            update({ subagentModels: Object.keys(next).length ? next : undefined });
-          }}
-        />
-      </Row>;
+    {SUBAGENT_MODEL_TIERS.map((tier) => {
+      const meta = SUBAGENT_MODEL_TIER_META[tier];
+      const current = s.subagentModels?.[tier];
+      const currentValue = current?.model ?? "";
+      const selectedModel = currentValue ? modelOptions(s).find((opt) => opt.value === currentValue) : undefined;
+      const selectedLabel = currentValue ? (selectedModel?.label ?? `已删除或不可用 (${currentValue})`) : "跟随主对话模型（默认）";
+      const efforts = currentValue ? reasoningOptions(s, currentValue) : [];
+      const activeEffort = current?.effort ?? "default";
+      return <div key={tier}>
+        <Row label={meta.label} hint={meta.hint}>
+          <SettingsChoice
+            name={meta.label}
+            value={currentValue}
+            text={selectedLabel}
+            portalContainer={portalContainer}
+            groups={groupedOptions}
+            onChange={(value) => {
+              const next = { ...(s.subagentModels ?? {}) };
+              if (value) next[tier] = { model: value, effort: "default" };
+              else delete next[tier];
+              update({ subagentModels: Object.keys(next).length ? next : undefined });
+            }}
+          />
+        </Row>
+        {currentValue && efforts.length > 1 && (
+          <Row label={`${meta.label} · 思考强度`}>
+            <SettingsChoice
+              name={`${meta.label}思考强度`}
+              value={activeEffort}
+              text={efforts.includes(activeEffort) ? SETTINGS_EFFORT_LABEL[activeEffort] : "不可用"}
+              groups={[{ options: efforts.map((value) => ({ value, label: SETTINGS_EFFORT_LABEL[value] })) }]}
+              portalContainer={portalContainer}
+              onChange={(value) => {
+                const effort = efforts.find((item) => item === value);
+                if (!effort) return;
+                const next = { ...(s.subagentModels ?? {}), [tier]: { model: currentValue, effort } };
+                update({ subagentModels: next });
+              }}
+            />
+          </Row>
+        )}
+      </div>;
     })}
   </>;
 }

@@ -36,6 +36,10 @@
 /* overflow-anchor: none —— 关掉浏览器的“滚动锚定”，避免展开代码边写边把页面拉走。 */
 .chat-scroll { flex: 1; overflow-y: auto; overflow-anchor: none; }
 .thread { max-width: max(var(--thread-w), min(100%, 480px)); margin: 0 auto; padding: 24px 24px 40px; display: flex; flex-direction: column; gap: 30px; font-size: var(--chat-fs); }
+.chat.has-turn-rail .thread { padding-left: 38px; }
+@media (max-width: 640px) {
+  .chat.has-turn-rail .thread { padding-left: 24px; }
+}
 .turn { display: flex; flex-direction: column; gap: 14px; }
 
 .msg.user { display: flex; justify-content: flex-end; }
@@ -349,7 +353,7 @@ main.chat > .composer-wrap:has(> .prompt-composer) { max-width: min(728px, var(-
 .composer-add-pop {
   position: fixed;
   z-index: 60;
-  width: min(236px, calc(100vw - 20px));
+  width: min(168px, calc(100vw - 20px));
   max-height: min(360px, calc(100vh - 80px));
   overflow-y: auto;
   padding: 5px;
@@ -404,16 +408,11 @@ main.chat > .composer-wrap:has(> .prompt-composer) { max-width: min(728px, var(-
 }
 .composer-add-item:hover .composer-add-ico { color: var(--fg); }
 .composer-add-item strong {
-  flex: none;
+  flex: 1;
+  min-width: 0;
   font-size: 12.5px;
   font-weight: 520;
   color: var(--fg);
-}
-.composer-add-desc {
-  flex: 1;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--fg-3);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -584,3 +583,40 @@ button.att:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%,
   .thread, .composer-wrap { padding-left: 16px; padding-right: 16px; }
   .hint { display: none; }
 }
+
+/* ============ 对话流子智能体分发卡片（类 Claude 风格，点击右侧打开运行页与产出物） ============ */
+.dispatch-stack {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 8px; width: 100%;
+}
+.dispatch-card {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  padding: 9px 12px; border-radius: 12px; text-align: left;
+  border: 1px solid var(--edge); background: var(--surface-2);
+  color: var(--fg); transition: background 0.14s, border-color 0.14s;
+}
+.dispatch-card:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--fg) 18%, var(--edge));
+}
+.dispatch-card:disabled { cursor: default; opacity: 0.85; }
+.dispatch-ico {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px;
+  border-radius: 8px; background: var(--soft); color: var(--fg-2);
+}
+.dispatch-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dispatch-line { display: flex; align-items: baseline; gap: 5px; font-size: 13px; line-height: 1.4; min-width: 0; }
+.dispatch-brief { color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 58%; }
+.dispatch-sep { flex: none; color: var(--fg-3); font-size: 12px; }
+.dispatch-agent { flex: none; color: var(--fg); font-weight: 560; }
+.dispatch-outputs { font-size: 11.5px; color: var(--fg-3); }
+.dispatch-status {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 11.5px; font-weight: 500; white-space: nowrap; color: var(--fg-2);
+}
+.dispatch-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.dispatch-status.tone-approval, .dispatch-status.tone-err { color: var(--danger); }
+.dispatch-status.tone-active { color: var(--fg); }
+.dispatch-status.tone-ok { color: var(--ok); }
+.dispatch-status.tone-warn { color: var(--warn); }
+.dispatch-status.tone-muted { color: var(--fg-3); }
+.dispatch-chev { flex: none; color: var(--fg-3); }

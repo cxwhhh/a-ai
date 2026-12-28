@@ -45,7 +45,7 @@ export function ApprovalDock(props: { extraApprovals?: ExtraApprovalItem[]; onRe
 
 const CHOICES = [
   { d: "allow", label: "允许" },
-  { d: "allow_session", label: "允许 30 分钟", hint: "本会话该工具的后续操作，可在「工具」撤销" },
+  { d: "allow_session", label: "允许 30 分钟", hint: "本会话该工具的后续操作，可在右上角「工具与权限」撤销" },
   { d: "deny", label: "拒绝" },
 ] as const;
 

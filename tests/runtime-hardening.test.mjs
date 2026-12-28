@@ -217,17 +217,31 @@ test("renameSession 保留 history_revision 与 archivedAt", async () => {
   assert.equal(renamed.archivedAt, archivedAt);
 });
 
-test("normalizeSettings 与 resolveSubagentModel 校验角色模型路由并安全回退已删连接", () => {
+test("normalizeSettings 与 resolveSubagentModel 校验算力档位与思考强度路由并安全回退已删连接", () => {
   const { normalizeSettings, resolveSubagentModel } = load("packages/protocol/src/lib/settings.ts");
   const s = normalizeSettings({
-    connections: [{ id: "c1", name: "测试", preset: "custom", baseUrl: "https://example.com/v1", apiKey: "k", models: [{ id: "lite", contextWindow: 64_000 }] }],
-    subagentModels: { research: "c1/lite", maintenance: "mock", invalidRole: "c1/lite", implementation: "deleted/model" },
+    connections: [{
+      id: "c1", name: "测试", preset: "custom", baseUrl: "https://example.com/v1", apiKey: "k",
+      models: [{ id: "lite", contextWindow: 64_000, reasoningEfforts: ["low", "high"] }],
+    }],
+    subagentModels: {
+      default: { model: "c1/lite", effort: "high" },
+      fast: "c1/lite",
+      maintenance: "mock",
+      invalidTier: "c1/lite",
+      strong: { model: "deleted/model", effort: "low" },
+    },
   });
-  assert.deepEqual(s.subagentModels, { research: "c1/lite", maintenance: "mock", implementation: "deleted/model" });
-  assert.deepEqual(resolveSubagentModel(s, "research"), { model: "c1/lite", contextWindow: 64_000 });
+  assert.deepEqual(s.subagentModels, {
+    default: { model: "c1/lite", effort: "high" },
+    fast: { model: "c1/lite", effort: "default" },
+    maintenance: { model: "mock", effort: "default" },
+    strong: { model: "deleted/model", effort: "low" },
+  });
+  assert.deepEqual(resolveSubagentModel(s, "default"), { model: "c1/lite", effort: "high", contextWindow: 64_000 });
+  assert.deepEqual(resolveSubagentModel(s, "fast"), { model: "c1/lite", effort: "default", contextWindow: 64_000 });
   assert.equal(resolveSubagentModel(s, "maintenance")?.model, "mock");
-  assert.equal(resolveSubagentModel(s, "implementation"), undefined);
-  assert.equal(resolveSubagentModel(s, "analysis"), undefined);
+  assert.equal(resolveSubagentModel(s, "strong"), undefined);
 });
 
 test("工具 JSON 只修复串内裸控制字符和结构尾逗号，错误窗口回映原文", () => {

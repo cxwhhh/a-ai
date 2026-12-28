@@ -289,10 +289,50 @@ test("Seatbelt 启动异常保留故障层级和退出码，网络诊断区分�
   });
   await assert.rejects(getEnvironment.run({}, ctx), /Seatbelt.*71/);
   assert.equal(diagnose("pwd", 71, false, "sandbox-exec: sandbox_apply: Operation not permitted", false), "sandbox_error");
-  for (const mode of ["docker", "seatbelt", "local"]) {
+  for (const mode of ["docker", "seatbelt", "bwrap", "local"]) {
     const note = sandbox.networkHint("ENOTFOUND", { ...sandbox.sandboxInfo(), mode, network: false });
     if (mode === "docker") assert.match(note, /Docker/);
     if (mode === "seatbelt") assert.match(note, /Seatbelt/);
+    if (mode === "bwrap") assert.match(note, /Bubblewrap/);
     if (mode === "local") assert.equal(note, undefined);
   }
+
+  // 验证 bwrap 参数构造：只读挂载运行时、断网 --unshare-net、屏蔽敏感目录、可选 seccomp fd，且不挂载 DATA_DIR
+  const existing = new Set(["/usr", "/bin", "/lib", "/etc/ssl", "/etc/resolv.conf", "/data/ro", "/data/ro/.ssh", "/data/rw"]);
+  const bwrapNetOff = sandbox.bwrapArgs("/ws/session-1", {
+    mode: "bwrap", isolated: true, network: false,
+    dirs: [{ path: "/data/ro", mode: "ro" }, { path: "/data/rw", mode: "rw" }],
+    warnings: [],
+  }, { cwd: "/ws/session-1", script: "echo hi", existingPaths: (p) => existing.has(p), seccompFd: 3 });
+  assert.ok(bwrapNetOff.includes("--unshare-net"));
+  assert.ok(bwrapNetOff.includes("--unshare-pid"));
+  assert.ok(bwrapNetOff.includes("--die-with-parent"));
+  assert.ok(bwrapNetOff.includes("--new-session"));
+  assert.ok(bwrapNetOff.includes("--seccomp"));
+  assert.ok(!bwrapNetOff.includes("/etc/resolv.conf"));
+  assert.ok(bwrapNetOff.some((v, i) => v === "--ro-bind" && bwrapNetOff[i + 1] === "/data/ro"));
+  assert.ok(bwrapNetOff.some((v, i) => v === "--bind" && bwrapNetOff[i + 1] === "/data/rw"));
+  assert.ok(bwrapNetOff.some((v, i) => v === "--tmpfs" && bwrapNetOff[i + 1] === "/data/ro/.ssh"));
+
+  const bwrapNetOn = sandbox.bwrapArgs("/ws/session-1", {
+    mode: "bwrap", isolated: true, network: true, dirs: [{ path: "/data/ro", mode: "ro" }], warnings: [],
+  }, { cwd: "/ws/session-1", script: "curl https://example.com", existingPaths: (p) => existing.has(p) });
+  assert.ok(!bwrapNetOn.includes("--unshare-net"));
+  assert.ok(bwrapNetOn.includes("/etc/resolv.conf"));
+
+  const bwrapIsolated = sandbox.bwrapArgs("/ws/copy", {
+    mode: "bwrap", isolated: true, network: true, dirs: [{ path: "/data/rw", mode: "rw" }], warnings: [],
+  }, { cwd: "/ws/copy", script: "npm test", isolatedWorkspace: true, existingPaths: (p) => existing.has(p) });
+  assert.ok(bwrapIsolated.includes("--unshare-net"));
+  assert.ok(!bwrapIsolated.includes("/data/rw"));
+
+  // get_environment 返回明确区分沙箱网络与宿主联网工具的字段
+  t.mock.method(sandbox, "runInSandbox", async (opts) => {
+    opts.onData("out", "Linux\nx86_64\n/ws\nyes\n");
+    return { code: 0, timedOut: false };
+  });
+  const envOut = JSON.parse((await getEnvironment.run({ tools: ["bash"] }, ctx)).content);
+  assert.equal(envOut.webToolsAvailable, true);
+  assert.equal("sandboxNetwork" in envOut, true);
+  assert.match(envOut.networkNote, /web_search/);
 });

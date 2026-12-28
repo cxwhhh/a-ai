@@ -35,8 +35,16 @@
 
 打开工具菜单时，`ToolControls` 请求会话的 `agent/controls`。服务端核验登录身份和会话归属，返回尚有效的临时授权和活动终端摘要。撤销操作只删除后续授权。用户停止终端仍走独立的终端接口，与模型调用的停止工具共用 `stopProcess`，审计记录保留发起来源。进程已经退出时保留其原有退出码。
 
+> 2026-12-28 UI 迁移说明：上述会话控制入口已从主输入框底栏（`ToolControls`）整体迁移至右上角工作台总览浮层 `ContextPopover` 的「工具与权限」分组（保留原有 `api.sessionControls` / `api.stopTerminal` 接口与状态同步）。
+
 带搜索词的 `report` 在等待期限内逐次检查输出，前后保留搜索词长度减一的重叠区，避免漏掉跨块文本。例如前一块以 rea 结束、下一块以 dy 开始时仍能找到 ready。命中时进程可能还在运行。工具找回历史日志标识后可以回读已存内容，不能继续向历史进程写入。
 
 ## 5. 验收边界
 
 真实 macOS Seatbelt 已覆盖前台 Bash 与 Python。Docker 部分使用替代 spawn 的进程夹具，验证命令构造、输入输出、策略变化、清理请求和验证器。Linux 实机 PTY、容器回收和模型自主调用仍待独立验收。当前没有跨轮次常驻 Shell 或 DSH 外部运行时依赖。
+
+## 6. 2026-12-28 · Linux Bubblewrap（`bwrap`）与代理透传架构
+
+- `sandboxInfo()` 在 `A_SANDBOX=auto` 下按 `macOS seatbelt → A_SANDBOX_IMAGE docker → Linux bwrap → local` 选择后端；`docker`、`seatbelt`、`bwrap` 均动态读取 `readSandboxNetworkEnabled()`，设置页「沙箱联网」开关对三者统一生效。
+- `bwrapExec` 通过 `child_process.spawn` 直接派生 `bwrap`（可选经 `systemd-run --user --scope` 套 `cgroups v2` 及传入 `--seccomp` fd），宿主机 `$HOME` 与 `DATA_DIR` 根本不进入挂载命名空间；开启联网时 `sandboxEnv` 自动透传宿主机已探测代理（`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`）。
+- 实际 Linux 内核上的 `bwrap` 执行尚未在当前 macOS 宿主实测，当前由 `terminal.test.mjs` 验证 `bwrapArgs` 与 `networkHint` 契约。

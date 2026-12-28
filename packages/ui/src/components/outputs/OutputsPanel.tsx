@@ -26,7 +26,6 @@ export function OutputsPanel(props: {
   artifacts: Artifact[];
   outputs: OutputItem[];
   activeView?: View | null;
-  canImport: boolean;
   refreshKey: string;
   onModeChange?(mode: "deliverables" | "files"): void;
   onOpenView(view: View, title?: string, turnId?: string): void;
@@ -96,7 +95,7 @@ export function OutputsPanel(props: {
         <div className="outputs-panel-body outputs-files-body">
           <FileTree key={props.sessionId} sessionId={props.sessionId}
             activePath={activeView?.type === "file" ? activeView.path : undefined}
-            canImport={props.canImport} refreshKey={props.refreshKey}
+            refreshKey={props.refreshKey}
             onOpen={(path) => props.onOpenView({ type: "file", path }, path.split("/").pop() || path)} />
         </div>
       </section>

@@ -78,11 +78,10 @@ export function Sidebar(props: {
   artifactsActive?: boolean;
   onEditProject(p: Project): void;
   onDeleteProject(id: string): void;
-  onNewInProject(id: string): void;
-  /** 点项目名：打开项目页 */
+  /** 点项目名：直接进入该项目唯一的持续对话 */
   onOpenProject(id: string): void;
-  /** 当前打开的项目页（左栏这一行高亮） */
-  projectHomeId?: string;
+  /** 当前打开的项目（左栏这一行高亮） */
+  activeProjectId?: string;
   onMoveToProject(sessionId: string, projectId: string | null): void;
   /** 固定模式下是“收起”，悬浮模式下是“固定” */
   onCollapse(): void;
@@ -409,15 +408,7 @@ export function Sidebar(props: {
                 <IPencil width={13} height={13} />
                 重命名
               </button>
-              {/* 移到项目：列出全部项目；已经在项目里的对话多一个“移出项目” */}
-              {projects
-                .filter((p) => p.id !== s.projectId)
-                .map((p) => (
-                  <button key={p.id} className="pop-item" onClick={() => (setMenu(null), props.onMoveToProject(s.id, p.id))}>
-                    <IFolder width={13} height={13} />
-                    <span className="ellipsis">移到“{p.name}”</span>
-                  </button>
-                ))}
+              {/* 单进程项目模型下不再向项目移入普通对话，仅保留历史遗留会话的“移出项目” */}
               {s.projectId && (
                 <button className="pop-item" onClick={() => (setMenu(null), props.onMoveToProject(s.id, null))}>
                   <IFolder width={13} height={13} />
@@ -439,28 +430,24 @@ export function Sidebar(props: {
     </div>
   );
 
-  /** 项目与归档项目共用文件夹行和子对话缩进，归档项目的右侧只提供恢复。 */
+  /** 单进程项目行：点击直接进入项目持续对话，运行态直接反馈主会话状态，不再展开子对话列表或提供新建对话按钮。 */
   function renderProject(p: Project, items: SessionMeta[]) {
     const archived = !!p.archivedAt;
-    const key = "p:" + p.id;
     const openMenu = projectMenu?.id === p.id ? projectMenu : null;
-    // 普通项目在搜索或打开其中一条对话时自动展开，归档项目由箭头独立控制。
-    const isFolded = !folded.has(key) && (archived || (!q && !items.some((x) => x.id === currentId)));
+    const primary = items.find((x) => !x.archivedAt) ?? items[0];
+    const runStatus = primary ? props.sessionRunStatuses.get(primary.id) : undefined;
     return (
-      <div key={p.id} className={`grp proj-grp ${dropOn === key ? "drop" : ""}`} {...(!archived && dropHandlers(key, (sid) => props.onMoveToProject(sid, p.id)))}>
+      <div key={p.id} className="grp proj-grp">
         <div
-          className={`grp-head proj-head ${openMenu ? "menu-open" : ""} ${props.projectHomeId === p.id ? "on" : ""}`}
+          className={`grp-head proj-head ${openMenu ? "menu-open" : ""} ${props.activeProjectId === p.id ? "on" : ""}`}
           onClick={() => props.onOpenProject(p.id)}
           title={p.description || p.name}
         >
-          <button type="button" className="proj-fold" title={isFolded ? "展开" : "收起"} aria-expanded={!isFolded} onClick={(e) => (e.stopPropagation(), toggleFold(key))}>
-            <IChevron width={10} height={10} className={`grp-chev ${isFolded ? "" : "rot"}`} />
-          </button>
           <AgentIcon name={p.icon || "folder"} width={14} height={14} className="proj-ico" />
           {archived ? (
             <button type="button" className="grp-name archive-name" onClick={(e) => (e.stopPropagation(), props.onOpenProject(p.id))}>{p.name}</button>
           ) : <span className="grp-name ellipsis">{p.name}</span>}
-          <span className="grp-count">{items.length || ""}</span>
+          <SessionRunIndicator status={runStatus} />
           {archived ? (
             <div className="archive-actions">
               <button type="button" className="grp-act show" title="恢复项目" onClick={(e) => (e.stopPropagation(), props.onArchive("project", p.id, false))}>
@@ -469,13 +456,6 @@ export function Sidebar(props: {
             </div>
           ) : (
             <>
-              <button className="grp-act" title="在这个项目里新建对话" onClick={(e) => {
-                e.stopPropagation();
-                if (isFolded) toggleFold(key);
-                props.onNewInProject(p.id);
-              }}>
-                <IPlus width={12} height={12} />
-              </button>
               <button type="button" className="grp-act more" title="项目设置" aria-expanded={!!openMenu} onClick={(e) => {
                 e.stopPropagation();
                 if (openMenu) setMenu(null);
@@ -509,7 +489,6 @@ export function Sidebar(props: {
             </>
           )}
         </div>
-        {!isFolded && <div className="grp-items">{items.map((s) => renderRow(s, undefined, archived))}</div>}
       </div>
     );
   }

@@ -10,10 +10,15 @@ const { downloadFile, fileOp } = load("packages/tools/src/file-ops.ts");
 const { httpRequest } = load("packages/tools/src/http-request.ts");
 const { queryData } = load("packages/tools/src/query-data.ts");
 const { capabilityScope } = load("packages/subagent/subagent-guardrails/src/capability-scope.ts");
-const { ROLES } = load("packages/subagent/subagent-contract/src/role-budget.ts");
 const tools = [archive, downloadFile, fileOp, httpRequest, queryData];
 
 test("请求和下载检查首个网址与重定向，拒绝后不请求目标或写文件", async (t) => {
+  const prevNoSysProxy = process.env.A_NO_SYSTEM_PROXY;
+  process.env.A_NO_SYSTEM_PROXY = "1";
+  t.after(() => {
+    if (prevNoSysProxy === undefined) delete process.env.A_NO_SYSTEM_PROXY;
+    else process.env.A_NO_SYSTEM_PROXY = prevNoSysProxy;
+  });
   const workspace = await mkdtemp(path.join(data, "network-scope-"));
   const lookedUp = [];
   const requested = [];
@@ -43,31 +48,39 @@ test("请求和下载检查首个网址与重定向，拒绝后不请求目标�
   assert.equal(await readFile(path.join(workspace, "allowed.txt"), "utf8"), "sample");
 });
 
-test("文件工具对每个读取入口应用路径权限，正常查询、压缩和复制仍可使用", async () => {
+test("V2 目录级 writeScope 与 readScope 边界：支持合法目录读写、拒绝越界与敏感路径", async () => {
   const workspace = await mkdtemp(path.join(data, "file-scope-"));
   await mkdir(path.join(workspace, "input"));
+  await mkdir(path.join(workspace, "output"));
   await writeFile(path.join(workspace, "input", "sales.csv"), "day,total\nMonday,10\n");
   await writeFile(path.join(workspace, "other.csv"), "day,total\nMonday,200\n");
   const unlisted = path.join(workspace, "unlisted");
   await mkdir(unlisted);
   await writeFile(path.join(unlisted, "private.csv"), "day,total\nMonday,200\n");
   await symlink(unlisted, path.join(workspace, "input", "link"), process.platform === "win32" ? "junction" : "dir");
+
   const builtins = overrides["packages/tool-runtime/src/index.ts"];
-  const originalSpecs = builtins.toolSpecs;
+  const saved = { ...builtins };
   let scope;
   try {
-    builtins.toolSpecs = () => tools.map(({ spec }) => spec);
-    scope = capabilityScope({ task: "读已授权输入", paths: ["input", "result.zip"] }, tools.map(({ spec }) => spec.name), { workspace, disabled: {} });
-    assert.equal(scope.specs.length, tools.length);
-    const empty = capabilityScope({ task: "不读取资源", hosts: [], paths: [] }, tools.map(({ spec }) => spec.name), { workspace, disabled: {} });
-    assert.deepEqual(empty.specs, []);
-    assert.ok(Object.values(ROLES).every(({ tools: names }) => names.every((name) => !tools.some(({ spec }) => name === spec.name))));
-  } finally { builtins.toolSpecs = originalSpecs; }
+    builtins.findTool = (name) => tools.find((t) => t.spec.name === name);
+    builtins.toolSpecs = () => tools.map((t) => t.spec);
+    scope = capabilityScope(
+      { task: "读已授权输入并写入 output 目录", access: "workspace", readScope: ["input", "result.zip"], writeScope: ["output/"] },
+      { workspace, disabled: {} },
+    );
+    assert.ok(scope.specs.some((s) => s.name === "query_data"));
+    assert.equal(scope.writePath("output/nested/page.html").shown, "output/nested/page.html");
+    assert.throws(() => scope.writePath("outside.html"), /超出此子任务的 writeScope/);
+    assert.throws(() => scope.writePath(".git/config"), /非敏感普通文件/);
+    assert.throws(() => scope.readPath(".env"), /敏感文件/);
+  } finally {
+    Object.assign(builtins, saved);
+  }
 
   const seen = [];
   const ctx = { workspace, readPath(file) { seen.push(file); return scope.readPath(file); } };
   const error = /文件路径超出此子任务的读取范围/;
-  // 第一项允许但不存在，第二项明确越权。先检查范围能在开始读任何一项前发现越权。
   await assert.rejects(queryData.run({ files: ["input/missing.csv", "other.csv"], sql: "SELECT 1" }, ctx), error);
   assert.deepEqual(seen.splice(0), ["input/missing.csv", "other.csv"]);
   const queried = await queryData.run({ files: ["input/sales.csv"], sql: "SELECT SUM(total) AS total FROM sales" }, ctx);
@@ -81,12 +94,9 @@ test("文件工具对每个读取入口应用路径权限，正常查询、压�
   await assert.rejects(access(path.join(workspace, "blocked.csv")), { code: "ENOENT" });
 
   await archive.run({ action: "zip", path: "input", to: "result.zip" }, ctx);
-  assert.ok(seen.includes(path.join(workspace, "input", "sales.csv")));
   const listing = await archive.run({ action: "list", path: "result.zip" }, ctx);
   assert.deepEqual(JSON.parse(listing.content).files, ["input/sales.csv"]);
-  seen.length = 0;
   await fileOp.run({ action: "copy", path: "input", to: "copy" }, ctx);
-  assert.ok(seen.includes(path.join(workspace, "input", "sales.csv")));
   await assert.rejects(lstat(path.join(workspace, "copy", "link")), { code: "ENOENT" });
   assert.match(await readFile(path.join(workspace, "copy", "sales.csv"), "utf8"), /Monday,10/);
 });

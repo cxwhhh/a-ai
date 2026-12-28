@@ -20,8 +20,8 @@ export interface TraceLocation {
 }
 
 export type TracePhase = "chat" | "compact" | "research";
-/** 子 Agent 请求的细分类型，向后兼容旧记录（旧记录省略此字段，统一按原“子 Agent”展示）。 */
-export type SubagentTraceKind = "research" | "review" | "analysis" | "implementation" | "revision" | "followup" | "review-check" | "compact";
+/** 子 Agent 请求的细分类型，V2 使用 readonly/workspace，同时保留历史角色值以兼容旧轨迹读取。 */
+export type SubagentTraceKind = "readonly" | "workspace" | "research" | "review" | "analysis" | "implementation" | "revision" | "followup" | "review-check" | "compact";
 
 /** 列表快照只存数量和短片段，完整请求与响应仍在压缩正文。 */
 export interface TracePreview {

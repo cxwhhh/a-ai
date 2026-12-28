@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import type { AgentEvent, AgentQueueSnapshot, Groups, Project, ProjectChat, Session, SessionMeta, StoredMessage, ToolInfo } from "../../../../protocol/src/lib/shared";
+import type { AgentEvent, AgentQueueSnapshot, Groups, Project, Session, SessionMeta, StoredMessage, ToolInfo } from "../../../../protocol/src/lib/shared";
 import type { WorkspaceAppSummary } from "../../../../protocol/src/workspace-app";
 import { api, ChatHistoryConflict, mod, streamChat, subscribeRun } from "../../lib/client";
 import { applyAppearanceToDocument } from "../../lib/theme-palette";
@@ -12,13 +12,12 @@ import { IDocOutline, IPanelRight } from "../shared/Icons";
 import { collectOutputs, type View } from "../../../../protocol/src/lib/outputs";
 import { DEFAULT_SETTINGS, currentOption, reasoningOptions, type Settings } from "../../../../protocol/src/lib/settings";
 import type { AgentEventScope, AgentModelSelection, ReasoningEffort } from "../../../../protocol/src/agent-events";
-import { ContextRing, ModelSelector, ToolControls } from "../chat/ComposerBar";
+import { ContextRing, ModelSelector } from "../chat/ComposerBar";
 import { joinAttachments, type PendingAttachment } from "../../../../protocol/src/lib/attachments";
 import { SettingsModal } from "../settings/SettingsModal";
 import { ProjectModal } from "../project/ProjectModal";
 import { AgentLogModal } from "../trace/AgentLogModal";
 import { ArtifactsPage } from "../outputs/ArtifactsPage";
-import { ProjectApps, ProjectChats, ProjectHead } from "../project/ProjectHome";
 import { SkillToast } from "../settings/SkillToast";
 import type { SettingsTab } from "../sidebar/UserMenu";
 import { useWorkspaceLayout } from "./useWorkspaceLayout";
@@ -91,9 +90,6 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   const [page, setPage] = useState<"chat" | "artifacts">("chat");
   const [conversationView, setConversationView] = useState<ConversationView>("chat");
   const [traceScopeVersion, setTraceScopeVersion] = useState(0);
-  /** 项目页：点左栏项目名打开的那个项目（新对话输入框上面是项目头，下面是这个项目的全部对话）；projectChats：那些对话，null = 读取中 */
-  const [projectHome, setProjectHome] = useState<string | null>(null);
-  const [projectChats, setProjectChats] = useState<ProjectChat[] | null>(null);
   /** 浏览器式右侧工作台 FSM + 图一动态上下文浮层 */
   const [workbench, dispatchWorkbench] = useReducer(workbenchReducer, undefined, initialWorkbenchState);
   const [contextPopoverOpen, setContextPopoverOpen] = useState(false);
@@ -326,7 +322,6 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     setDraftModel(undefined);
     setPage("chat");
     setConversationView("chat");
-    setProjectHome(null);
     setCur({ ...emptySession(), ...(projectId ? { projectId } : {}) });
     dispatchWorkbench({ type: "RESET_SESSION" });
     setError(null);
@@ -337,17 +332,23 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     setTimeout(() => inputRef.current?.focus());
   }, [setCur]);
 
-  /* ---------- 项目 ---------- */
-  /** 点左栏项目名：开项目页 = 在这个项目里开一个新对话 + 标记成项目页（发出第一条消息后就是普通对话） */
+  /* ---------- 项目（单进程持续对话模型） ---------- */
+  /** 点左栏项目名：直接进入该项目唯一的持续对话（历史记录 + 输入框 + 右侧子智能体线程与产出），没有则进入绑定该项目的空对话。 */
   function openProject(id: string) {
-    newChat(id);
-    setProjectHome(id);
+    const primary = sessions.find((s) => s.projectId === id && !s.archivedAt) ?? sessions.find((s) => s.projectId === id);
+    if (primary) {
+      setPage("chat");
+      void open(primary.id);
+    } else {
+      newChat(id);
+    }
   }
   async function saveProject(p: Omit<Project, "id" | "createdAt">) {
     const editing = projectModal && projectModal !== "new" ? projectModal : null;
     const saved = await api.saveProject(p, editing?.id);
     setProjects((l) => (editing ? l.map((x) => (x.id === saved.id ? saved : x)) : [...l, saved]));
     setProjectModal(null);
+    if (!editing) newChat(saved.id);
   }
   /** 换项目图标：先改界面（立刻看到），再存到服务端；失败了改回去 */
   async function setProjectIcon(id: string, icon: string) {
@@ -851,7 +852,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   }, [newChat, stop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isArchived = !!(cur.archivedAt || projects.some((p) => p.id === cur.projectId && p.archivedAt));
-  const multiAgent = !!(cur.projectId || cur.multiAgent);
+  const multiAgent = true;
   const selection = cur.modelSelection ?? (!cur.id ? draftModel : undefined) ?? { model: settings.currentModel, effort: settings.reasoningEffort };
   const chatSettings = { ...settings, currentModel: selection.model, reasoningEffort: selection.effort };
   const modelOption = currentOption(chatSettings);
@@ -878,25 +879,6 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       if (viewKey.current === id) setCur((s) => ({ ...s, modelSelection: saved }));
     } catch (error) {
       if (viewKey.current === id) setError(error instanceof Error ? error.message : "无法保存对话模型");
-    } finally {
-      modelAction.current.delete(id);
-      setModelBusyIds([...modelAction.current]);
-    }
-  };
-
-  const changeMultiAgent = async (enabled: boolean) => {
-    const { id, projectId } = curRef.current;
-    const key = viewKey.current;
-    if (projectId || modelAction.current.has(key) || runs.current.has(key) || isArchived) return;
-    if (!id) { setCur((s) => ({ ...s, multiAgent: enabled })); return; }
-    modelAction.current.add(id);
-    setModelBusyIds([...modelAction.current]);
-    try {
-      await api.setMultiAgent(id, enabled);
-      setCur((s) => s.id === id ? { ...s, multiAgent: enabled } : s);
-      setSessions((items) => items.map((s) => s.id === id ? { ...s, multiAgent: enabled } : s));
-    } catch (err) {
-      if (viewKey.current === id) setError(err instanceof Error ? err.message : "无法保存多agent智能体模式");
     } finally {
       modelAction.current.delete(id);
       setModelBusyIds([...modelAction.current]);
@@ -969,23 +951,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     });
   }, [cur.id, workbench, activeTab]);
 
-  // 项目页只在“还没发消息的项目新对话”时显示；打开别的对话、发了消息、进产出物页，它自然就不满足了
-  const homeProject =
-    page === "chat" && projectHome && !cur.id && cur.messages.length === 0 && cur.projectId === projectHome
-      ? projects.find((p) => p.id === projectHome)
-      : undefined;
-  const sessionsKey = sessions.filter((s) => s.projectId === homeProject?.id).map((s) => `${s.id}:${s.updatedAt}:${s.title}:${s.archivedAt ?? ""}`).join("|");
-  // 换了项目先显示“读取中”，再读这个项目的对话
-  useEffect(() => setProjectChats(null), [homeProject?.id]);
-  useEffect(() => {
-    if (!homeProject) return;
-    let off = false;
-    api.projectChats(homeProject.id).then((l) => !off && setProjectChats(l));
-    return () => {
-      off = true;
-    };
-    // 左栏里这个项目的对话有变化（新建、改名、删除、移动）就重新读一次
-  }, [homeProject?.id, sessionsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const activeProject = cur.projectId ? projects.find((p) => p.id === cur.projectId) : undefined;
 
   const sidebarProps = {
     // 当前对话有没有文件，直接用前端算好的 outputs（生成过程中就能实时出现图标）
@@ -1011,9 +977,8 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     onNewProject: () => setProjectModal("new"),
     onEditProject: (p: Project) => setProjectModal(p),
     onDeleteProject: (id: string) => void deleteProject(id),
-    onNewInProject: (id: string) => newChat(id),
     onOpenProject: openProject,
-    projectHomeId: homeProject?.id,
+    activeProjectId: page === "chat" ? cur.projectId : undefined,
     onMoveToProject: (sid: string, pid: string | null) => void moveToProject(sid, pid),
     onDelete: remove,
     onRename: rename,
@@ -1073,25 +1038,14 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           conversationView={conversationView}
           traceScopeVersion={traceScopeVersion}
           onConversationView={setConversationView}
-          home={
-            homeProject && {
-              head: <ProjectHead project={homeProject} onIcon={(i) => setProjectIcon(homeProject.id, i)} onSettings={() => setProjectModal(homeProject)} />,
-              chats: <>
-                <ProjectApps key={homeProject.id} projectId={homeProject.id} version={libraryVersion}
-                  onOpenArtifact={(artifact) => void open(artifact.sessionId, artifact.id)} onOpen={openAppTab} />
-                <ProjectChats chats={projectChats} onOpen={(id) => void open(id)} />
-              </>,
-            }
-          }
           title={cur.title}
-          multiAgent={multiAgent}
-          multiAgentLocked={!!cur.projectId}
-          multiAgentDisabled={isArchived || modelBusyIds.includes(cur.id) || streaming}
-          onToggleMultiAgent={(enabled) => void changeMultiAgent(enabled)}
-          projectName={projects.find((p) => p.id === cur.projectId)?.name}
-          projectIcon={projects.find((p) => p.id === cur.projectId)?.icon}
-          onProjectIcon={cur.projectId ? (icon: string) => setProjectIcon(cur.projectId!, icon) : undefined}
-          onRename={cur.id ? (t: string) => rename(cur.id, t) : undefined}
+          subagentThreads={subagentSession.threads}
+          onOpenSubagent={openSubagent}
+          onOpenAgentsPanel={() => dispatchWorkbench({ type: "OPEN_SECTION", section: "agents" })}
+          projectName={activeProject?.name}
+          projectIcon={activeProject?.icon}
+          onProjectIcon={activeProject ? (icon: string) => setProjectIcon(activeProject.id, icon) : undefined}
+          onRename={cur.id && !activeProject ? (t: string) => rename(cur.id, t) : undefined}
           messages={cur.messages}
           artifacts={cur.artifacts}
           outputs={outputs}
@@ -1111,17 +1065,14 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           scrollToTurn={scrollToTurn}
           sendKey={settings.sendKey}
           modelSelector={
-            <>
-              <ToolControls key={cur.id} session={cur.id} onManage={() => setSettingsTab("agent")} />
-              <ModelSelector
-                settings={chatSettings}
-                onPickModel={(value) => void pickModel(value, value === settings.currentModel ? settings.reasoningEffort : "default")}
-                onPickEffort={(effort) => void pickModel(selection.model, effort)}
-                modelDisabled={isArchived || modelBusyIds.includes(cur.id) || (streaming && !runId)}
-                streaming={streaming}
-                onManage={() => setSettingsTab("model")}
-              />
-            </>
+            <ModelSelector
+              settings={chatSettings}
+              onPickModel={(value) => void pickModel(value, value === settings.currentModel ? settings.reasoningEffort : "default")}
+              onPickEffort={(effort) => void pickModel(selection.model, effort)}
+              modelDisabled={isArchived || modelBusyIds.includes(cur.id) || (streaming && !runId)}
+              streaming={streaming}
+              onManage={() => setSettingsTab("model")}
+            />
           }
           contextStatus={
             <ContextRing
@@ -1237,11 +1188,21 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
             outputs={outputs}
             used={used}
             archived={isArchived}
-            canImport={Boolean(cur.id) && !isArchived && !loadingId}
             multiAgent={multiAgent}
             refreshKey={`${cur.messages.length}:${attachments.filter((item) => item.path).length}`}
             sendKey={settings.sendKey}
             modKey={modKey}
+            settings={settings}
+            onUpdateSubagentModel={(next) => {
+              const prev = settings.subagentModels ?? {};
+              const updated = next ? { ...prev, default: next } : (() => {
+                const { default: _removed, ...rest } = prev;
+                return Object.keys(rest).length ? rest : undefined;
+              })();
+              setSettings((s) => ({ ...s, subagentModels: updated }));
+              void api.saveSettings({ subagentModels: updated }).then((saved) => setSettings(saved)).catch(() => {});
+            }}
+            onManageModels={() => setSettingsTab("model")}
             subagents={{
               threads: subagentSession.threads,
               loading: subagentSession.loading,
@@ -1284,7 +1245,12 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       />
       {logView && <AgentLogModal key={logView.sessionId ?? "all"} sessionId={logView.sessionId} onClose={() => setLogView(null)} />}
       {projectModal && (
-        <ProjectModal project={projectModal === "new" ? undefined : projectModal} onSave={saveProject} onClose={() => setProjectModal(null)} />
+        <ProjectModal
+          project={projectModal === "new" ? undefined : projectModal}
+          onSave={saveProject}
+          onDelete={projectModal !== "new" ? async () => { await deleteProject(projectModal.id); setProjectModal(null); } : undefined}
+          onClose={() => setProjectModal(null)}
+        />
       )}
       <SkillToast runEnd={runEnd} onOpen={() => setSettingsTab("skills")} />
       {settingsTab && (

@@ -1,5 +1,6 @@
 "use client";
 
+import type { Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
 import type { Artifact, StoredMessage } from "../../../../protocol/src/lib/shared";
 import type { OutputItem, UsedItem, View } from "../../../../protocol/src/lib/outputs";
 import { extOf, iconForExt } from "../../../../protocol/src/lib/outputs";
@@ -52,11 +53,13 @@ export function RightWorkbench(props: {
   outputs: OutputItem[];
   used: UsedItem[];
   archived: boolean;
-  canImport: boolean;
   multiAgent: boolean;
   refreshKey: string;
   sendKey: "enter" | "mod-enter";
   modKey: string;
+  settings: Settings;
+  onUpdateSubagentModel(next: SubagentModelSelection | null): void;
+  onManageModels(): void;
   subagents: {
     threads: SubagentThread[];
     loading: boolean;
@@ -173,7 +176,6 @@ export function RightWorkbench(props: {
             artifacts={props.artifacts}
             outputs={props.outputs}
             activeView={null}
-            canImport={props.canImport}
             refreshKey={props.refreshKey}
             onOpenView={props.onOpenView}
             onLocateTurn={props.onLocateTurn}
@@ -186,7 +188,6 @@ export function RightWorkbench(props: {
             artifacts={props.artifacts}
             outputs={props.outputs}
             activeView={null}
-            canImport={props.canImport}
             refreshKey={props.refreshKey}
             onModeChange={(m) => props.onOpenModule(m === "files" ? "files" : "outputs")}
             onOpenView={props.onOpenView}
@@ -224,6 +225,9 @@ export function RightWorkbench(props: {
             enabled={props.multiAgent}
             archived={props.archived}
             sendKey={props.sendKey}
+            settings={props.settings}
+            onUpdateSubagentModel={props.onUpdateSubagentModel}
+            onManageModels={props.onManageModels}
             onSelect={props.onOpenSubagent}
             onLoadOlder={subagents.loadOlder}
             onRefresh={subagents.refresh}
@@ -268,7 +272,6 @@ export function RightWorkbench(props: {
             artifacts={props.artifacts}
             messages={props.messages}
             refreshKey={props.refreshKey}
-            canImport={props.canImport}
             initialMode={state.tabCache[activeTab.id]?.canvasMode}
             onModeChange={(canvasMode) => props.onUpdateTabCache(activeTab.id, { canvasMode })}
             initialTreeOpen={state.tabCache[activeTab.id]?.treeOpen}

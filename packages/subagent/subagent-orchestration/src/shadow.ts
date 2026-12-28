@@ -18,7 +18,7 @@ export function observeShadow({ record, finished }: Assignment, report?: (result
       apply("claim", { attemptId: final.id, budget: true, authorized: true });
       if (final.status === "completed") {
         apply("candidate");
-        apply("accepted", { verified: !!final.result && !final.result.unresolved.length && final.result.acceptance.every((a) => a.met) });
+        apply("accepted", { verified: !!final.result && !final.result.unresolved.length && (final.result.acceptance ?? []).every((a) => a.met) });
       } else if (final.status === "cancelled" || final.status === "timed-out") {
         const cancel = final.status === "cancelled";
         apply("stop", { intent: cancel ? "cancel" : "timeout" });

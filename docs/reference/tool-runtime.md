@@ -80,3 +80,10 @@
 - `tool-runtime/test/tool-runtime.test.mjs` 的 8 项覆盖全量声明、严格校验和旧参数、插件生命周期、显式审批、推荐边界、真实协调器冲突与部分释放、同名产出、SQLite 轨迹及请求隔离。
 - `verifier/test/evidence.test.mjs` 的 6 项覆盖同名路径、修改或删除、后台版本与终端 ID、pytest 范围、内联全文、缩进和无落盘标题等边界。
 - `tools/test/tools-hardening.test.mjs`、`terminal-runtime/test/terminal.test.mjs`、`permissions/test/approvals.test.mjs`、`subagent/test/brute-force-round5.test.mjs` 及仓库根 `tests/runtime-hardening.test.mjs` 保留原有工具、终端、审批、子任务和旧构造接口回归。
+
+## 06　2026-12-28 · 宿主联网代理与 `web_search` 默认 Google → 百度回退
+
+- `packages/sandbox/src/public-fetch.ts`：`resolveProxyUrl` 按 `A_HTTP_PROXY`（显式空串禁用全部代理）→ `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` → macOS `scutil --proxy` 探测（`A_NO_SYSTEM_PROXY=1` 关闭）选择 `undici.ProxyAgent`；直连路径继续通过 DNS 检查防 SSRF，仅对非私有域名放行 `198.18.0.0/15`（`A_ALLOW_FAKE_IP !== "0"`）。
+- `packages/sandbox/src/public-fetch.ts`（Docker 代理增强）：`A_HTTP_PROXY` 空串兼容 Docker Compose `${VAR:-}` 缺省回退，仅 `off`/`none`/`direct` 显式强制直连；Linux 自动探测 `/etc/environment` 与 GNOME `gsettings`（`A_AUTO_DETECT_PROXY=0` 关闭）；新增 `rewriteProxyForDocker` 与 `resolveDockerProxyEnv`，宿主机回环代理自动改写为 `host.docker.internal` 并在 `createContainer` 注入 `--add-host host.docker.internal:host-gateway`。
+- `packages/tools/src/web-search.ts`：全部请求经 `fetchPublic` 发送；无 API Key 时默认 `google`（`parseGoogleHtml`）→ 失败/超时/验证码/空结果自动切换 `baidu`（`parseBaiduHtml`）；配置 `GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_CX`、`TAVILY_API_KEY` 或 `BRAVE_SEARCH_API_KEY` 时优先调用对应 API 并在失败后沿链回退。回执含 `{ query, engine, fallbackFrom?, results }`。
+- `packages/tools/src/get-environment.ts`：新增 `sandboxNetwork`、`webToolsAvailable: true`、`networkNote`，避免模型因 `network: false` 误判为无法联网。

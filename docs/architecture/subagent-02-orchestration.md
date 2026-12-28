@@ -99,3 +99,10 @@ ChildCapacity 为每个编排器持有一个请求队列。模型流开始迭代
 只有保存到磁盘的交付和真实执行回执能支撑验收。测试失败后编码分支在原任务修复，测试端能并行准备新断言。下一条命令在领取 FIXED 后才竞争命令槽。测试终态通过且末次命令成功，才给代码分支发 PASS。上限为首版加三版修复。跨重启不恢复内存握手，单边重试被拒绝，需要核对已有文件后成对重派。
 
 联调上限在测试方请求再次修复之前检查。第四版仍失败时保留命令回执并返回 STOP，测试分支结算后唤醒编码方，不触发第五版写入。串行工具批次遇到协议异常后不再执行后续调用。全量同步回执中，全部通过且各分支有事实、没有写入时，tool-adapter 提醒父轮优先复用引文，保留冲突、缺证和独立复核的补读能力。
+
+## 2026-12-28 · V2 同步说明（`c286e8f` 工作区）
+
+- 废弃静态 4 角色分类准入、`DelegatedLookups` 跨分支只读阻塞、一对一 `feedbackTo` 联调槽位、`channel`、`startWhen`、`fallbackKey` 与 `background` 守护模式。
+- `write-lock.ts` 新增运行时动态写锁 `acquireChildWrite`（配合 `RunningTask.activeWriteLocks` 释放），子任务在执行写入操作时按实际目标路径动态加锁互斥，保留「独占写入」语义并兼容既有静态批次预检。
+- `task-board.ts`、`task-scheduler.ts`、`workflow-engine.ts` 与 `plan-compiler.ts` 精简为支持 `dispatch: "all" | "async"`、DAG `dependsOn`、目录/文件级 `writeScope`/`readScope`、内联 `context` 与 `modelTier`（`default` / `fast` / `strong` / `maintenance`）。
+- `makeSubagentResolver`（`packages/llm/src/index.ts`）按 `resolveSubagentModel` 解析结果透传 `reasoningEffort: resolved.effort`，支持主/子异构模型与思考强度组合。

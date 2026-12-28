@@ -8,13 +8,38 @@
 .ip-btn:hover, .ip-btn.on { background: var(--hover); color: var(--fg); }
 
 .ip-pop {
-  position: absolute; z-index: 60; top: calc(100% + 6px); left: 0;
-  width: 316px; padding: 10px 10px 0; border-radius: 14px;
-  background: var(--surface); border: 1px solid var(--edge);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06);
+  position: fixed; z-index: 90;
+  width: min(316px, calc(100vw - 16px)); padding: 10px 10px 0; border-radius: 14px;
+  background: var(--surface-2); border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-popover, 0 18px 44px -12px rgba(0, 0, 0, 0.36));
   animation: ip-in 0.14s ease-out;
 }
 @keyframes ip-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
+
+/* 搜索框对齐侧栏 .side-search-box 视觉语言；外层接管焦点态，内部 input 显式关闭 :focus-visible 避免双框。 */
+.ip-search {
+  display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 6px 0 9px;
+  border-radius: 9px; border: 1px solid var(--edge); background: var(--surface);
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+.ip-search:focus-within {
+  border-color: color-mix(in srgb, var(--fg) 26%, var(--edge));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--fg) 6%, transparent);
+}
+.ip-search-ico { flex: none; color: var(--fg-3); }
+.ip-search .picker-search {
+  flex: 1; min-width: 0; height: 100%; padding: 0; border: 0;
+  background: transparent; color: var(--fg); font-size: 12.5px;
+  outline: none; box-shadow: none;
+}
+.ip-search .picker-search::placeholder { color: var(--fg-3); }
+.ip-search .picker-search:focus,
+.ip-search .picker-search:focus-visible { outline: none; box-shadow: none; }
+.ip-search-clear {
+  flex: none; width: 20px; height: 20px; display: grid; place-items: center;
+  border-radius: 5px; color: var(--fg-3); transition: background 0.12s, color 0.12s;
+}
+.ip-search-clear:hover { background: var(--hover); color: var(--fg); }
 
 .ip-grid {
   display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px;

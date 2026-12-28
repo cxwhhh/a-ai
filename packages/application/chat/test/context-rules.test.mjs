@@ -16,7 +16,7 @@ test("项目规则逐轮刷新并传给委派，其他项目不加载，绑定�
   routeState.provider = { id: "mock", async *stream({ messages }) {
     calls.push(messages[0].content);
     if (calls.length === 1) {
-      yield { type: "tool_call", call: { id: "delegate", name: "research", arguments: '{"task":"查看公开资料"}' } };
+      yield { type: "tool_call", call: { id: "delegate", name: "delegate_tasks", arguments: '{"objective":"查看公开资料","tasks":[{"id":"t1","task":"查看公开资料","access":"readonly"}]}' } };
       yield { type: "done", finishReason: "tool_calls" };
       return;
     }

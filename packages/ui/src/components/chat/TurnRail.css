@@ -1,0 +1,128 @@
+/* 对话左侧轮次导航选择条（TurnRail.tsx）：圆点 + 折叠竖条 + 悬停波纹与预览卡片。 */
+.tr-rail {
+  position: absolute;
+  left: 8px;
+  top: 56px;
+  bottom: 96px;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  pointer-events: none;
+}
+
+.tr-track {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 4px;
+  border-radius: 999px;
+}
+
+.tr-item {
+  width: 20px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  outline: none;
+}
+.tr-item.is-dot { height: 14px; }
+.tr-item.is-bar { height: 22px; }
+
+.tr-glyph {
+  display: block;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 24%, transparent);
+  transition:
+    transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.tr-item.is-dot .tr-glyph {
+  width: 7px;
+  height: 7px;
+}
+.tr-item.is-bar .tr-glyph {
+  width: 4.5px;
+  height: 16px;
+  background: color-mix(in srgb, var(--fg) 20%, transparent);
+}
+
+.tr-item.is-active .tr-glyph {
+  background: color-mix(in srgb, var(--fg) 80%, transparent);
+}
+.tr-item.is-dot.is-active .tr-glyph {
+  width: 8px;
+  height: 8px;
+}
+.tr-item.is-bar.is-active .tr-glyph {
+  background: color-mix(in srgb, var(--fg) 62%, transparent);
+}
+
+/* 悬停动态波纹放大反馈 */
+.tr-item[data-dist="1"] .tr-glyph {
+  transform: scale(1.22);
+  background: color-mix(in srgb, var(--fg) 48%, transparent);
+}
+.tr-item[data-dist="0"] .tr-glyph,
+.tr-item:hover .tr-glyph {
+  transform: scale(1.55);
+  background: var(--fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 10%, transparent);
+}
+.tr-item.is-bar[data-dist="0"] .tr-glyph,
+.tr-item.is-bar:hover .tr-glyph {
+  transform: scaleX(1.3) scaleY(1.16);
+}
+.tr-item:focus-visible .tr-glyph {
+  background: var(--fg);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 22%, transparent);
+}
+
+/* 悬停预览卡片 */
+.tr-tip {
+  position: fixed;
+  z-index: 40;
+  transform: translateY(-50%);
+  width: min(260px, calc(100vw - 64px));
+  padding: 9px 11px;
+  border-radius: 10px;
+  pointer-events: none;
+  background: var(--surface-2);
+  border: 1px solid var(--edge);
+  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-popover, 0 12px 32px -12px rgba(0, 0, 0, 0.36));
+  animation: tr-tip-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes tr-tip-in {
+  from { opacity: 0; transform: translate(-4px, -50%) scale(0.98); }
+  to { opacity: 1; transform: translate(0, -50%) scale(1); }
+}
+
+.tr-tip-head {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--fg-3);
+  margin-bottom: 3px;
+}
+.tr-tip-body {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+@media (max-width: 640px) {
+  .tr-rail { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tr-glyph, .tr-tip { transition: none; animation: none; }
+}

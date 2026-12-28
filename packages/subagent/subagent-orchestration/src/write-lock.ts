@@ -12,6 +12,13 @@ export const pathKey = (filePath: string) => {
 
 const ownerKey = (owner: TaskOwner) => `${owner.userId}\0${owner.sessionId}`;
 
+function pathsOverlap(held: string, target: string, heldIsTree: boolean, targetIsTree: boolean): boolean {
+  if (held === target) return true;
+  if (heldIsTree && (held === "." || target.startsWith(`${held.replace(/\/+$/, "")}/`))) return true;
+  if (targetIsTree && (target === "." || held.startsWith(`${target.replace(/\/+$/, "")}/`))) return true;
+  return false;
+}
+
 export interface PreparedWriteTarget {
   created: boolean;
   record: Pick<TaskRecord, "id">;
@@ -19,32 +26,35 @@ export interface PreparedWriteTarget {
 }
 
 /**
- * 主对话与子任务之间的双向文件写入冲突协调器。
- *
- * 维护主循环正在执行的单文件/目录级联写占位（exact / tree 引用计数），并与运行中的子任务独占路径
- * 以及同批 DAG 依赖的传递闭包交叉校验，保证“主检查子”和“子检查主”在目录级联上严格对称。
+ * 主对话与子任务之间的双向文件写入冲突协调器：
+ * - 启动期对显式声明的精确文件做静态冲突校验（允许 DAG 有序接力写同一文件）；
+ * - 运行期支持动态写锁 acquireChildWrite（无需派发前预猜全部文件名），并与主对话 trackParentWrite 对称可见。
  */
 export class WriteLockCoordinator {
   private readonly parentWrites = new Map<string, Map<string, { exact: number; tree: number }>>();
+  private readonly dynamicLocks = new Map<string, { owner: string; taskId: string; name: string; key: string; tree: boolean }>();
+  private lockSeq = 0;
 
   constructor(private readonly pendingReviews: (owner: TaskOwner) =>
     { id: string; name: string; writePaths: string[] }[] = () => []) {}
 
-  /** 查询指定路径（或目录及其子文件）是否正被本会话的活跃子任务独占写入。 */
+  /** 查询指定路径（或目录及其子文件）是否正被本会话的活跃子任务独占或动态写入。 */
   activeWriteOwner(running: ReadonlyMap<string, RunningTask>, owner: TaskOwner, filePath: string, includeDescendants = false) {
     const target = pathKey(filePath);
-    const prefix = target === "." ? "" : `${target.replace(/\/+$/, "")}/`;
+    const scope = ownerKey(owner);
     for (const [id, task] of running) {
-      if (task.sessionId === owner.sessionId && task.userId === owner.userId &&
-          task.writePaths.some((item) => {
-            const owned = pathKey(item);
-            return owned === target || (includeDescendants && (!prefix || owned.startsWith(prefix)));
-          })) {
+      if (task.sessionId !== owner.sessionId || task.userId !== owner.userId) continue;
+      if (task.writePaths.some((item) => pathsOverlap(pathKey(item), target, false, includeDescendants))) {
         return { id, name: task.name };
       }
     }
+    for (const lock of this.dynamicLocks.values()) {
+      if (lock.owner === scope && pathsOverlap(lock.key, target, lock.tree, includeDescendants)) {
+        return { id: lock.taskId, name: lock.name };
+      }
+    }
     for (const { id, name, writePaths } of this.pendingReviews(owner)) {
-      if (writePaths.some((file) => pathKey(file) === target || (includeDescendants && pathKey(file).startsWith(prefix)))) {
+      if (writePaths.some((file) => pathsOverlap(pathKey(file), target, false, includeDescendants))) {
         return { id, name };
       }
     }
@@ -54,7 +64,7 @@ export class WriteLockCoordinator {
   /** 主对话写入/删除/移动/解压文件前登记占位，完成后通过返回函数幂等释放；若子任务已独占则抛 409。 */
   trackParentWrite(running: ReadonlyMap<string, RunningTask>, owner: TaskOwner, filePath: string, includeDescendants = false) {
     const conflict = this.activeWriteOwner(running, owner, filePath, includeDescendants);
-    if (conflict) throw new SubagentRequestError(`文件 ${filePath} 正由运行中的子任务「${conflict.name}」独占，请等待该子任务结束后再修改`, 409);
+    if (conflict) throw new SubagentRequestError(`文件 ${filePath} 正由运行中的子任务「${conflict.name}」独占写入，请等待该子任务结束后再修改`, 409);
     const scope = ownerKey(owner);
     const key = pathKey(filePath);
     let counts = this.parentWrites.get(scope);
@@ -77,24 +87,65 @@ export class WriteLockCoordinator {
     };
   }
 
-  /** 检查子任务目标文件是否命中主对话的精确文件占位或祖先目录级联占位（保证双向锁对称）。 */
-  hasParentWriteConflict(owner: TaskOwner, filePath: string) {
+  /** 运行期动态申请子任务写锁；与主对话写占位或其他子任务动态/静态写锁冲突时抛 409。 */
+  acquireChildWrite(
+    running: ReadonlyMap<string, RunningTask>,
+    owner: TaskOwner,
+    taskId: string,
+    taskName: string,
+    filePath: string,
+    includeDescendants = false,
+  ): () => void {
+    const scope = ownerKey(owner);
+    const target = pathKey(filePath);
+    if (this.hasParentWriteConflict(owner, filePath, includeDescendants)) {
+      throw new SubagentRequestError(`文件 ${filePath} 正由主对话写入，请稍后重试`, 409);
+    }
+    for (const [id, task] of running) {
+      if (id === taskId || task.sessionId !== owner.sessionId || task.userId !== owner.userId) continue;
+      if (task.writePaths.some((item) => pathsOverlap(pathKey(item), target, false, includeDescendants))) {
+        throw new SubagentRequestError(`文件 ${filePath} 已分配给运行中的子任务「${task.name}」`, 409);
+      }
+    }
+    for (const lock of this.dynamicLocks.values()) {
+      if (lock.owner === scope && lock.taskId !== taskId && pathsOverlap(lock.key, target, lock.tree, includeDescendants)) {
+        throw new SubagentRequestError(`文件 ${filePath} 正被子任务「${lock.name}」写入，请勿并发覆盖`, 409);
+      }
+    }
+    for (const { id, name, writePaths } of this.pendingReviews(owner)) {
+      if (id !== taskId && writePaths.some((file) => pathsOverlap(pathKey(file), target, false, includeDescendants))) {
+        throw new SubagentRequestError(`文件 ${filePath} 处于子任务「${name}」的待核验保护中`, 409);
+      }
+    }
+    const lockId = `dyn:${++this.lockSeq}`;
+    this.dynamicLocks.set(lockId, { owner: scope, taskId, name: taskName, key: target, tree: includeDescendants });
+    const run = running.get(taskId);
+    run?.activeWriteLocks?.add(lockId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.dynamicLocks.delete(lockId);
+      run?.activeWriteLocks?.delete(lockId);
+    };
+  }
+
+  /** 检查子任务目标文件/目录是否命中主对话的写占位。 */
+  hasParentWriteConflict(owner: TaskOwner, filePath: string, includeDescendants = false) {
     const activeParent = this.parentWrites.get(ownerKey(owner));
     if (!activeParent?.size) return false;
     const target = pathKey(filePath);
     for (const [held, counts] of activeParent) {
-      if (held === target && (counts.exact > 0 || counts.tree > 0)) return true;
-      if (counts.tree > 0) {
-        if (held === "." || target.startsWith(`${held.replace(/\/+$/, "")}/`)) return true;
-      }
+      if (counts.exact > 0 && pathsOverlap(held, target, false, includeDescendants)) return true;
+      if (counts.tree > 0 && pathsOverlap(held, target, true, includeDescendants)) return true;
     }
     return false;
   }
 
   /**
-   * 预留同会话的写入目标。整批校验通过才启动，等待上游期间也保留目标归属。
-   * - 与正在运行的其他子任务或主对话正在写入的文件/父目录冲突时一律拒绝（409）。
-   * - 同批内部若有明确 DAG 先后依赖（A 完成结算后 B 才启动），允许 B 接力修改 A 的同一文件；无依赖关系的并发分支禁止共享写目标。
+   * 预留显式声明的精确写入目标。
+   * - 同批内部有明确 DAG 依赖（A 完成结算后 B 才启动）时允许接力修改同一文件；
+   * - 无依赖并发分支禁止显式声明同一文件。
    */
   checkBatchWrites<T extends PreparedWriteTarget>(
     running: ReadonlyMap<string, RunningTask>,
@@ -113,7 +164,6 @@ export class WriteLockCoordinator {
         for (const path of task.writePaths) runningOwner.set(pathKey(path), id);
       }
     }
-    // 计算同批依赖的传递闭包，用于判断两个任务是否严格有序（绝不会并发执行）。
     const ancestors = prepared.map(() => new Set<number>());
     if (dependencies?.length === prepared.length) {
       const collect = (index: number, seen = new Set<number>()): Set<number> => {

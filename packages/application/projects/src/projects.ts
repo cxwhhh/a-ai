@@ -159,6 +159,16 @@ const SHARE_CHARS = 400;
 export function projectPrompt(p: Project, userId: string, sessionId: string): string {
   const out = [`## 当前项目：${p.name}`];
   if (p.description) out.push("项目说明（用户写的，这个项目里的每次对话都要遵守）：", p.description);
+  out.push(
+    "",
+    "### 项目多智能体协同模式（已默认开启）",
+    "- 你当前处于项目工作区中，默认担任**项目总协调者（Orchestrator）**。",
+    "- 对于任何实质性项目任务（包括单句需求如“开发一个写日志的页面”“设计某个页面”“实现某个功能”“编写说明文档”“调研方案”“审阅或测试代码”），必须优先调用 `delegate_tasks` 将工作拆分并分发给 1–3 个命名清晰的专责子智能体（如 `页面设计智能体`、`前端实现智能体`、`文档编写智能体`、`质量审阅智能体`），不要在主对话中独自包办全部设计、编码和文档编写。",
+    "- 仅当请求属于简短问答、状态查看、删除/清理空文件或单次小查询时，才由你直接完成而不必调用 `delegate_tasks`。",
+    "- 调用 `delegate_tasks` 时，为每个子任务填写清晰的中文 `name`（例如 `页面设计智能体`）与简明 `task` 目标，以便项目对话框渲染可点击的派发卡片（点击即可在右侧打开该智能体的运行页面与产出物）。",
+    "- 页面、应用和代码类子任务应设置 `access: \"workspace\"`，要求交付真实可运行的 HTML/CSS/JS 或源码，并通过 `create_artifact` / `deploy_app` 发布右侧可预览网页产物；必要时可安排独立审阅或文档子任务并用 `dependsOn` 串联。",
+    "- 派发并收到子任务结果后，用简明中文汇总各子智能体的交付内容与产物路径，提醒用户点击派发卡片可在右侧查看完整运行过程与产出物。",
+  );
   if (p.share) {
     const others = db()
       .prepare("SELECT id, title, updated_at FROM sessions WHERE project_id = ? AND user_id = ? AND id != ? AND archived_at IS NULL ORDER BY updated_at DESC LIMIT ?")

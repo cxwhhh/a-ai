@@ -28,7 +28,6 @@ export function Canvas(props: {
   messages: StoredMessage[];
   refreshKey: unknown; // 会话消息变化时刷新文件内容（文件可能被再次写入）
   splitSource?: boolean;
-  canImport?: boolean;
   initialMode?: CanvasMode;
   onModeChange?(mode: CanvasMode): void;
   initialTreeOpen?: boolean;
@@ -317,7 +316,7 @@ export function Canvas(props: {
               </button>
             </div>
             <FileTree key={props.sessionId} sessionId={props.sessionId} activePath={view.type === "file" ? view.path : artifact?.file}
-              canImport={Boolean(props.canImport)} refreshKey={`${props.refreshKey}:${treeRefresh}`} onOpen={props.onOpenFile} />
+              refreshKey={`${props.refreshKey}:${treeRefresh}`} onOpen={props.onOpenFile} />
           </>}
         </aside>
         <div className={split ? "viewer-body subagent-output-split" : "viewer-body"} key={viewKey}>

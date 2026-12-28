@@ -60,3 +60,12 @@
 ### 2026-12-26 · 右侧工作台接入（7acf541 + dbb6121）
 
 线程列表请求由 useSubagentSession 统一发起。GET 在会话鉴权后按逻辑线程代表任务 ID 合并审批、写锁与工作流。SubagentConsole 展示列表，ApprovalDock 读取审批明细。SubagentConversation 单独拉取当前任务详情，运行时刷新并通过 onSyncTask 同步当前页和历史页命中的记录。单文件核验提示、写锁核对入口可同时出现。点击解除锁定通过 PATCH 交给服务端核对，成功后刷新可见状态，不改磁盘文件。控制流见[工作台线程视图](../diagrams/subagent/README.md#workspace-threads)。
+
+## 2026-12-28 · V2 同步说明（`c286e8f` 工作区）
+
+- 父工具面已收敛为 3 个正交工具：`delegate_tasks`、`manage_agents`、`recover_subagent_tasks`；已移除 `research` 重复入口与子分支 `agent_signal`。
+- `manage_agents` 仅保留 4 个动作：`status`、`wait`（`all` | `any`）、`cancel`、`send`。
+- 全局默认自动开启多智能体协同，`packages/application/chat/src/index.ts` 固定 `multiAgent: true`，`apps/server/src/routes/api/sessions/[id]/agent/subagents/route.ts` 与 `packages/runtime/src/background.ts` 已移除 409 多 Agent 开关门控；`subagents/route.ts` 向子任务上下文透传真实 `emitArtifact` 与 `projectId`。
+- `listSubagentThreads`（`ownership-claim.ts`）新增返回 `parentCallId`、`taskKey`、`writtenPaths`、`artifactIds`，驱动聊天主区域 Claude 风格派发卡片（`DelegationDispatchCards`）与右侧子智能体产出栏（`subagent-deliverables-bar`）。
+- 前端已移除多 Agent 开关按钮（`ChatPane.tsx`、`Workspace.tsx`），设置页无多 Agent 开关；`ComposerBar.tsx` 与 `SubagentConsole.tsx` 共用 `ModelPicker.tsx` 保持 1:1 模型与思考强度选择一致。
+- 项目采用「单进程持续对话」模型：侧栏点击项目直接打开其主会话（无独立 `ProjectHome` 仪表盘与「新建对话」按钮），项目下各并行任务作为子智能体线程运行，通过派发卡片与右侧工作台查看状态与产出物。

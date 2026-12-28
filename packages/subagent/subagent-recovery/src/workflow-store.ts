@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { db, tx } from "../../../storage/src/db";
 import { TaskMachine, type MachineTask, type TaskEvent, type TaskState, type TransitionFacts, type WaitKind } from "../../subagent-contract/src/task-machine";
 import { EXECUTION_TOOLS, WRITE_TOOLS } from "../../subagent-contract/src/role-budget";
-import { canSupplyFacts, type TaskResult } from "../../subagent-contract/src/result-contract";
+import { type TaskResult } from "../../subagent-contract/src/result-contract";
 import { SubagentRequestError } from "../../subagent-contract/src/task-contract";
 import type { TaskOwner, TaskRecord } from "./ownership-claim";
 
@@ -175,14 +175,10 @@ function bindings(owner: TaskOwner, id: string, provisional = false) {
       LEFT JOIN workflow_outputs o ON o.task_id=t.id WHERE t.id=? AND t.session_id=? ORDER BY o.version DESC LIMIT 1`)
       .get(source, owner.sessionId);
     check(result, "上游不属于当前会话");
-    if (provisional && plan.assignment?.stage) return { source, stage: plan.assignment.stage };
-    const keys = plan.assignment?.requiredFactKeys;
-    check(result.result && (keys
-      ? plan.dependencyIds?.length === 1 && canSupplyFacts(String(result.status), String(result.role), JSON.parse(String(result.result)), keys)
-      : result.status === "completed"), "上游尚未验收");
+    check(result.result && result.status === "completed", "上游尚未完成");
     const hash = digest(String(result.result));
     check(!result.digest || result.digest === hash, "上游正式版本发生变化");
-    return { source, version: result.version ?? 0, digest: hash, ...(keys && { requiredFactKeys: keys }) };
+    return { source, version: result.version ?? 0, digest: hash };
   });
 }
 
@@ -336,12 +332,9 @@ export function finishWorkflow(owner: TaskOwner, id: string, result: TaskResult,
         move(c, "cancelled_safe", { safe: true });
       } else move(c, "timed_out_safe", { safe: true });
     } else if (result.status === "completed") {
-      const snapshot = db().prepare("SELECT contract,snapshot FROM subagent_tasks WHERE id=?").get(id);
-      const contract = JSON.parse(String(snapshot?.contract)) as TaskRecord["contract"];
-      const saved = JSON.parse(String(snapshot?.snapshot)) as Pick<TaskRecord, "verificationPending">;
-      check(!saved.verificationPending && !result.unresolved.length &&
-        (contract.acceptance ?? []).every((_, index) => result.acceptance[index]?.met) &&
-        (contract.factKeys ?? []).every((key) => result.facts.some((fact) => fact.key === key)), "验收未完成");
+      const snapshot = db().prepare("SELECT snapshot FROM subagent_tasks WHERE id=?").get(id);
+      const saved = snapshot ? JSON.parse(String(snapshot.snapshot)) as Pick<TaskRecord, "verificationPending"> : {};
+      check(!saved.verificationPending, "最近一次执行验证尚未通过");
       const actual = bindings(owner, id);
       const row = db().prepare("SELECT inputs FROM workflow_attempts WHERE id=?").get(task.activeAttemptId);
       const previous = JSON.parse(String(row?.inputs)) as { stage?: unknown }[];

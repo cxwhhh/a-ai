@@ -3,7 +3,7 @@ import { toolStatus, STATUS_LABEL, type StoredMessage } from "../../protocol/src
 import { db } from "../../storage/src/db";
 import { getSession } from "../../storage/src/store";
 import { parseToolArgs } from "../../agent-loop/src/args";
-import { DELEGATE_SPEC, MANAGE_SPEC, SIGNAL_SPEC, RECOVER_DELEGATION_SPEC, RESEARCH_SPEC } from "../../subagent/subagent-contract/src/task-contract";
+import { DELEGATE_SPEC, MANAGE_SPEC, RECOVER_DELEGATION_SPEC } from "../../subagent/subagent-contract/src/task-contract";
 import { toolSpecs } from "../../tool-runtime/src/index";
 import { foldConsumedWork } from "../../session-projection/src/consumed-work";
 import type { Agent } from "../../agent-core/agent/src/runtime-types";
@@ -26,6 +26,8 @@ const outcomes: Record<string, string> = {
   "output-truncated": "输出截断", interrupted: "已中断", unknown: "结果未知",
 };
 const subagentKindTitles: Record<SubagentTraceKind, string> = {
+  readonly: "子 Agent（只读）请求",
+  workspace: "子 Agent（读写与执行）请求",
   research: "子 Agent（调研）请求",
   review: "子 Agent（审阅）请求",
   analysis: "子 Agent（分析）请求",
@@ -200,7 +202,7 @@ export function readSessionTrace(sessionId: string, userId: string, includeStats
   const used = new Set(rows.map((row) => row.tool));
   // 当前工具定义只从本会话的运行实例取。历史请求里的工具定义仍以请求快照为准。
   const availableSpecs = agent?.runtime.tools.toolSpecs() ?? toolSpecs();
-  const schemas = Object.fromEntries([...availableSpecs, RESEARCH_SPEC, DELEGATE_SPEC, RECOVER_DELEGATION_SPEC, MANAGE_SPEC, SIGNAL_SPEC].filter((spec) => used.has(spec.name)).map((spec) => [spec.name, spec]));
+  const schemas = Object.fromEntries([...availableSpecs, DELEGATE_SPEC, RECOVER_DELEGATION_SPEC, MANAGE_SPEC].filter((spec) => used.has(spec.name)).map((spec) => [spec.name, spec]));
   // 同一毫秒内按输入、请求、响应、工具、事件排列；同类记录保留原有顺序。
   const position = (row: TraceRow) => {
     if (row.kind === "input") return 0;

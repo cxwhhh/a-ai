@@ -106,8 +106,9 @@
   color: var(--fg); font-size: var(--chat-fs); line-height: 1.55;
   min-height: 1.5lh; max-height: 180px;
 }
-.sc-toolbar-end { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; padding-top: 2px; }
-.sc-send-btn { margin-inline-start: auto; flex: none; border-radius: 999px; }
+.sc-toolbar-end { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; padding-top: 2px; min-width: 0; }
+.sc-toolbar-right { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; min-width: 0; }
+.sc-send-btn { flex: none; border-radius: 999px; }
 .sc-role-btn {
   height: 24px; padding: 0 8px; border-radius: 6px;
   font-size: 11.5px; color: var(--fg-2); background: transparent; border: 0;

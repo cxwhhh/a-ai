@@ -31,3 +31,10 @@
 `StreamRepetition` 检查尾部重复（MIN_REPEAT_CHARS=96、MIN_REPEATS=4、TAIL_CHARS=2048、SAMPLE_INTERVAL=32）。`beforeRepeatedTail` 用于保留非重复片段。模型正文、推理、工具参数及输出可各自监控；命中后 watchdog.stopLoop。`ToolRepetition` 以结果键索引证据，`endStep` 检查连续六轮没有新结果；文件修改后结果键包含 changes，避免复用旧版本测试。
 
 循环护栏降低无效消耗，不等于能检测所有死循环或保证模型完成任务；同步 CPU 阻塞时定时器不能抢占 JS 执行。
+
+## 2026-12-28 · V2 同步说明（`c286e8f` 工作区）
+
+- `capability-scope.ts` 改为基于 `resolveToolMeta`（直接自 `packages/tool-runtime/src/types.ts` 导入）的 `ToolMeta.effect` 自动继承父工具，叠加 `isSensitivePath` 与工作区边界校验。
+- 为全部子智能体开放 `todo_write` 工具（从 `PARENT_ONLY_TOOLS` 移出，并在 `effect: "control"` 下显式放行），以支撑主/子对话统一的「任务规划清单」卡片。
+- `writeScope` / `readScope` 支持目录与文件；`run_python` 与 `run_command` 均允许 `seatbelt` 与 `docker` 沙箱。
+- `context-boundary.ts` 支持内联 `context` 文本继承，并简化 `validateChildCompaction`。

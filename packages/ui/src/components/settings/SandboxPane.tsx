@@ -11,7 +11,7 @@ import "./SandboxPane.css";
  *   下半部分：审计日志，审批、执行和拦截记录（最近 200 条）
  * 数据来自 /api/sandbox。类型在这里单独写一份：服务端的 sandbox.ts / audit.ts 是 server-only，前端不能引用。
  */
-type Info = { mode: "docker" | "seatbelt" | "local"; isolated: boolean; network: boolean; dirs: { path: string; mode: "ro" | "rw" }[]; warnings: string[] };
+type Info = { mode: "docker" | "seatbelt" | "bwrap" | "local"; isolated: boolean; network: boolean; dirs: { path: string; mode: "ro" | "rw" }[]; warnings: string[] };
 type Entry = {
   id: number;
   sessionId: string;
@@ -30,6 +30,7 @@ type Entry = {
 const MODE: Record<Info["mode"], string> = {
   docker: "Docker 容器",
   seatbelt: "macOS 系统沙箱",
+  bwrap: "Linux Bubblewrap 沙箱",
   local: "本机，未隔离",
 };
 const DECISION: Record<Entry["decision"], string> = { allowed: "已执行", denied: "未批准", blocked: "已拦截" };
@@ -114,12 +115,12 @@ export function SandboxPane({ policy, tools, skillsEnabled, onViewChange }: { sk
           <SettingsRow label="隔离方式" hint={info.isolated ? "命令只能访问工作区和授权目录" : "命令可访问本机，仍受路径检查与审批约束"}>
             <span className={`sbx-badge ${info.isolated ? "ok" : "warn"}`}>{MODE[info.mode]}</span>
           </SettingsRow>
-          <SettingsRow label="Docker 沙箱联网" hint="切换会停止本服务所有会话的后台终端，前台命令下次执行时生效"
-            footer={info.mode !== "docker" || !data.canManageNetwork || networkMessage ? <div className="set-hint" role="status">
-              {networkMessage || (info.mode !== "docker" ? "当前未使用 Docker 沙箱。" : "请使用部署管理账号修改全局联网设置。")}
+          <SettingsRow label="沙箱联网" hint="切换适用于 Docker、macOS Seatbelt 与 Linux Bubblewrap；会停止后台终端，前台命令下次执行时生效"
+            footer={!info.isolated || !data.canManageNetwork || networkMessage ? <div className="set-hint" role="status">
+              {networkMessage || (!info.isolated ? "当前是未隔离的本机模式，命令不受沙箱联网开关控制。" : "请使用部署管理账号修改全局联网设置。")}
             </div> : undefined}>
-            <SettingsSwitch ariaLabel="允许 Docker 沙箱联网" checked={info.network}
-              disabled={savingNetwork || !data.canManageNetwork || info.mode !== "docker"} onChange={(checked) => void changeNetwork(checked)} />
+            <SettingsSwitch ariaLabel="允许沙箱联网" checked={info.network}
+              disabled={savingNetwork || !data.canManageNetwork || !info.isolated} onChange={(checked) => void changeNetwork(checked)} />
           </SettingsRow>
           <SettingsRow stacked label="授权的本机目录" hint="由部署配置提供，敏感路径仍受保护" footer={
             <div className="sbx-dir-list">

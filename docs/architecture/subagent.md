@@ -9,6 +9,13 @@
 
 2026-12-25 · `7b764b5` 加本地修改。新任务经过 [WorkflowEngine](subagent-11-core.md#runtime)、[TaskMachine](subagent-12-state.md) 和 [PlanCompiler](subagent-13-planning.md)。[图 14](../diagrams/subagent/14-runtime.svg) 展示已接入路径，图 11 至 13 仍为目标设计。
 
+> 2026-12-28（日本） · `feat/subagent-recovery` · `c286e8f` 加工作区修改（V2 模型驱动重构已实施）。以下历史章节保留演进记录，现行实现以本说明及各分章末尾「2026-12-28 · V2 同步说明」为准：
+> - 静态 4 角色分类器、`research` 重复入口、`agent_signal`、`channel`、`feedbackTo`、`startWhen`、`fallbackKey`、`requiredFactKeys`、`background` 守护模式及 `DelegatedLookups` 已移除。
+> - 权限收敛为 `access: "readonly" | "workspace"`，按 `ToolMeta.effect` 自动继承父工具（并显式开放 `todo_write`）。
+> - 父工具面收敛为 3 个正交工具：`delegate_tasks`（`dispatch: "all" | "async"`）、`manage_agents`（`status` / `wait` / `cancel` / `send`）、`recover_subagent_tasks`。
+> - 支持真实非 `.md` 交付（`create_artifact` / `deploy_app` 接入真实 `emitArtifact` 与 `projectId`）与 16,000 字符自由摘要。
+> - 全局默认自动开启多智能体协同，移除前端开关与服务端 409 门控；主/子面板共用 `ModelPicker.tsx` 实现 1:1 模型+思考强度路由；主/子对话 `Trace` 均支持「思考展开按钮 → 任务规划清单卡 → 详细思考过程」三层布局。
+
 ## 1. 模块分层与边界
 
 | 模块 | 核心责任 | 不承担的职责 |

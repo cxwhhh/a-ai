@@ -23,7 +23,7 @@ export function SourcesPage(props: {
   return (
     <section className="mod-page sources-page" aria-label="引用源">
       <div className="sources-bar">
-        <span className="sources-title">引用源 · {total}</span>
+        <span className="sources-title">共 {total} 项</span>
         {props.onAttach && (
           <button type="button" className="sources-add-btn" onClick={props.onAttach}>
             <IPlus width={12} height={12} />

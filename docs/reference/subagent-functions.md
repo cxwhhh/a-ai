@@ -263,3 +263,19 @@
 - `apps/server/src/routes/api/sessions/[id]/agent/subagents/route.ts` 的 GET 异步处理线程查询，校验会话后按页批量装配工作流、锁和审批。分页游标与事件查询仍独立，失败沿用 requestFailure。
 - `packages/ui/src/lib/subagent-store.ts` 的 useSubagentSession 返回 syncTask(record: TaskRecord)，同步安排当前会话两组分页状态更新。省略工作流或写锁的动作回执沿用列表旧值。刷新由 useEffect 的 AbortController 与定时器管理，切换会话清理。
 - `packages/ui/src/components/subagent/SubagentConversation.tsx` 的 acknowledgeWrites() 返回 Promise<void>，用户操作后调用 api.acknowledgeSubagentWrites 并通知 onSyncTask，保留核验详情。错误进组件提示，finally 解除发送忙状态。SubagentConsole 与详情共用 SubagentTasks 的 formatSubagentStatus。
+
+## 2026-12-28 · V2 函数与组件索引增量（`c286e8f` 工作区）
+
+| 文件与入口 | 职责、调用与边界 |
+| --- | --- |
+| `packages/protocol/src/lib/settings.ts` · `normalizeSubagentModels` / `resolveSubagentModel` | 兼容对象与旧字符串格式解析 `SubagentModelSelection`，非默认档位缺失时回退 `default` 并按 `reasoningOptions` 校验 `effort`。 |
+| `packages/llm/src/index.ts` · `makeSubagentResolver` | 解析子智能体模型时同步透传 `reasoningEffort: resolved.effort`，支持主/子异构模型+思考强度调用。 |
+| `packages/subagent/subagent-orchestration/src/write-lock.ts` · `acquireChildWrite` | 运行时动态写锁获取入口，按实际写入路径与同会话/父轮/其他活跃子任务互斥，返回释放函数并登记至 `RunningTask.activeWriteLocks`。 |
+| `packages/subagent/subagent-guardrails/src/capability-scope.ts` · `capabilityScope` | 直接从 `packages/tool-runtime/src/types.ts` 导入 `resolveToolMeta`（避免测试夹具 mock `index.ts` 缺失导出），按 `ToolMeta.effect` 自动继承父工具；从 `PARENT_ONLY_TOOLS` 移出并显式放行 `todo_write`；`run_python`/`run_command` 均开放 `seatbelt` 与 `docker`。 |
+| `packages/subagent/subagent-orchestration/src/tool-adapter.ts` · `manage_agents` | 收敛为 4 动作：`status`、`wait`（`all` \| `any`）、`cancel`、`send`。已移除 `RESEARCH_SPEC`、`SIGNAL_SPEC` 与图修改/信箱历史等旧动作。 |
+| `packages/subagent/subagent-recovery/src/ownership-claim.ts` · `listSubagentThreads` | 聚合线程列表时同步返回 `parentCallId`、`taskKey`、`writtenPaths`、`artifactIds`。 |
+| `packages/ui/src/components/shared/ModelPicker.tsx` · `ModelPicker` | 自 `ComposerBar.tsx` 抽取的共享模型与思考强度选择器（支持可选 `followMain` 动作），1:1 复用于主对话 `ComposerBar.tsx` 与右侧 `SubagentConsole.tsx`。 |
+| `packages/ui/src/components/chat/ChatPane.tsx` · `DelegationDispatchCards` | 在对话流内渲染 Claude 风格子智能体派发卡片（`{brief} 已分发给 {agentName}`、实时状态、文件/产物计数），点击经 `onOpenSubagent` 在右侧 `RightWorkbench` 打开对应子智能体。 |
+| `packages/ui/src/components/subagent/SubagentConversation.tsx` · `subagent-deliverables-bar` | 在子智能体对话面板内渲染可点击的产出物与写入文件栏（HTML/网页/应用产物与磁盘文件）。 |
+| `packages/ui/src/components/trace/Trace.tsx` · 任务规划与思考三层布局 | 固定按「顶行（思考展开按钮 + `{done}/{total} steps` 进度胶囊）→ 中层（圆角任务规划清单卡 `.trace-plan-card`）→ 底层（点击展开的详细思考过程与工具轨迹）」渲染，主对话与子智能体嵌套面板均生效（修复 `namesOnly` 隐藏推理正文）。 |
+| `packages/ui/src/components/project/ProjectModal.tsx` / `ProjectHome.tsx` | 新建项目弹窗集成顶部 `IconPicker`、分组配置（基本信息 / 协作与上下文 / 存储位置）与「多智能体默认开启」说明并持久化 `icon`；项目主页芯片展示记忆模式、共享状态、`rulesFile` 与「多智能体协同已就绪」。 |

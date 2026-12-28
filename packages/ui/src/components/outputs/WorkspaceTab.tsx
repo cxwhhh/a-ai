@@ -11,12 +11,11 @@ import "./WorkspaceTab.css";
 type TabPage = "start" | "files" | "changes";
 
 /** 新标签页只提供现有工作区能力的入口，可以在首轮发送前打开。 */
-export function WorkspaceTab({ fileSessionId, messages, artifacts, refreshKey, canImport, onOpenFile, onOpenView, onOpenTasks, onOpenThreads, onClose }: {
+export function WorkspaceTab({ fileSessionId, messages, artifacts, refreshKey, onOpenFile, onOpenView, onOpenTasks, onOpenThreads, onClose }: {
   fileSessionId: string;
   messages: StoredMessage[];
   artifacts: Artifact[];
   refreshKey: string;
-  canImport: boolean;
   onOpenFile(path: string): void;
   onOpenView(view: View): void;
   onOpenTasks(): void;
@@ -81,7 +80,7 @@ export function WorkspaceTab({ fileSessionId, messages, artifacts, refreshKey, c
             </div>
           </div>
         ) : page === "files" ? (
-          <FileTree key={fileSessionId} sessionId={fileSessionId} refreshKey={refreshKey} canImport={canImport} onOpen={onOpenFile} />
+          <FileTree key={fileSessionId} sessionId={fileSessionId} refreshKey={refreshKey} onOpen={onOpenFile} />
         ) : (
           <TurnFileChanges steps={messages} artifacts={artifacts} onOpenView={onOpenView} emptyMessage="这个对话还没有文件变更。" />
         )}

@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type SessionControls } from "../../lib/client";
+import { useLiveOutput } from "../../lib/live";
 import { cx } from "../../utils/cx";
-import { IRetry, IStop, ITerminal } from "../shared/Icons";
+import { IRetry, IStop } from "../shared/Icons";
 import type { TerminalCommandLog } from "./session-context";
 import "./TerminalPage.css";
 
 /**
- * 浏览器标准模块页：终端（活跃后台 PTY 实时输出 + 本会话 run_command 历史命令日志）。
+ * 浏览器标准模块页：终端（统一整屏等宽输出画布）。
+ * - 默认展示本会话全部 run_command 的连续终端回显（按执行时间正序排列，支持流式增量输出），不再为每条命令套独立卡片框。
+ * - 若存在活跃后台 PTY，可在顶栏切换查看实时 PTY 输出并执行停止操作。
  */
 export function TerminalPage(props: {
   sessionId: string;
@@ -24,6 +27,9 @@ export function TerminalPage(props: {
   const [refreshTick, setRefreshTick] = useState(0);
   const [busyStop, setBusyStop] = useState(false);
 
+  const screenRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
+
   // 从浮层 Background Tasks 点选具体终端时，复用已打开的 Terminal 页签也同步选中目标
   useEffect(() => {
     if (props.initialTerminalId) setSelectedId(props.initialTerminalId);
@@ -37,7 +43,9 @@ export function TerminalPage(props: {
       if (controller.signal.aborted) return;
       setControls(data);
       setError("");
-      if (!selectedId && data.terminals.length) setSelectedId(data.terminals[0].id);
+      if (selectedId && !data.terminals.some((t) => t.id === selectedId) && !props.initialTerminalId) {
+        setSelectedId("");
+      }
     }, () => {
       if (!controller.signal.aborted) setError("无法读取活跃终端列表");
     });
@@ -77,6 +85,17 @@ export function TerminalPage(props: {
     };
   }, [sessionId, selectedId, refreshTick]);
 
+  // history 来自 buildSessionContext（最新在前），终端回显按真实执行顺序正序展示（最旧在上、最新在下）
+  const chronological = useMemo(() => [...history].reverse(), [history]);
+  const activeTerminals = controls?.terminals ?? [];
+  const activeSelected = activeTerminals.find((t) => t.id === selectedId);
+
+  // 输出更新时若用户位于底部附近则自动滚动跟随
+  useEffect(() => {
+    const el = screenRef.current;
+    if (el && nearBottomRef.current) el.scrollTop = el.scrollHeight;
+  }, [output, chronological.length, selectedId]);
+
   async function stopActive(id: string) {
     setBusyStop(true);
     try {
@@ -89,87 +108,139 @@ export function TerminalPage(props: {
     }
   }
 
-  const activeTerminals = controls?.terminals ?? [];
-
   return (
     <section className="mod-page term-page" aria-label="终端">
-      <div className="term-bar">
-        <span className="term-bar-title">
-          <ITerminal width={13} height={13} aria-hidden />
-          <span>{activeTerminals.length > 0 ? `${activeTerminals.length} 个活跃终端` : "命令日志"}</span>
-        </span>
-        <div className="spacer" />
-        <button type="button" className="icon-btn" title="刷新" aria-label="刷新终端"
-          onClick={() => setRefreshTick((n) => n + 1)}>
+      {activeTerminals.length > 0 ? (
+        <div className="term-bar">
+          <div className="term-tabs" role="tablist" aria-label="切换终端视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!selectedId}
+              className={cx("term-tab", !selectedId && "on")}
+              onClick={() => setSelectedId("")}
+            >
+              会话输出
+            </button>
+            {activeTerminals.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={selectedId === t.id}
+                className={cx("term-tab mono", selectedId === t.id && "on")}
+                title={t.cwd}
+                onClick={() => setSelectedId(t.id)}
+              >
+                {t.id.slice(0, 8)}
+              </button>
+            ))}
+          </div>
+          <div className="spacer" />
+          {activeSelected && (
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={busyStop || activeSelected.stopping}
+              title={activeSelected.stopping ? "停止中" : "停止当前终端"}
+              aria-label={`停止终端 ${activeSelected.id.slice(0, 8)}`}
+              onClick={() => void stopActive(activeSelected.id)}
+            >
+              <IStop width={12} height={12} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-btn"
+            title="刷新"
+            aria-label="刷新终端"
+            onClick={() => setRefreshTick((n) => n + 1)}
+          >
+            <IRetry width={13} height={13} />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className="icon-btn term-float-act"
+          title="刷新"
+          aria-label="刷新终端"
+          onClick={() => setRefreshTick((n) => n + 1)}
+        >
           <IRetry width={13} height={13} />
         </button>
-      </div>
+      )}
 
-      <div className="term-scroll">
+      <div
+        ref={screenRef}
+        className="term-screen"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+        }}
+      >
         {error && <div className="term-note err" role="alert">{error}</div>}
 
-        {activeTerminals.length > 0 && (
-          <div className="term-section">
-            <div className="term-sec-title">运行中后台终端</div>
-            <div className="term-active-list">
-              {activeTerminals.map((t) => (
-                <div key={t.id} className={cx("term-active-row", selectedId === t.id && "on")}>
-                  <button type="button" className="term-active-main" onClick={() => setSelectedId(t.id)}>
-                    <span className="mono">{t.id.slice(0, 8)}</span>
-                    <span className="ellipsis term-cwd">{t.cwd}</span>
-                  </button>
-                  <button type="button" className="icon-btn" disabled={busyStop || t.stopping}
-                    title={t.stopping ? "停止中" : "停止终端"} aria-label={`停止终端 ${t.id.slice(0, 8)}`}
-                    onClick={() => void stopActive(t.id)}>
-                    <IStop width={12} height={12} />
-                  </button>
-                </div>
-              ))}
-            </div>
-            {selectedId && (
-              <div className="term-live-box">
-                <div className="term-live-head">
-                  <span className="mono">{selectedId.slice(0, 8)}</span>
-                  <span>{statusNote || "连接中…"}</span>
-                </div>
-                <pre className="term-pre">{output || "（暂无输出）"}</pre>
-              </div>
-            )}
+        {selectedId ? (
+          output ? (
+            <>
+              <pre className="term-stream">{output}</pre>
+              {statusNote && statusNote !== "运行中" && (
+                <div className="term-inline-status">{statusNote}</div>
+              )}
+            </>
+          ) : (
+            <div className="term-empty-center">{statusNote || "连接中…"}</div>
+          )
+        ) : !chronological.length ? (
+          <div className="term-empty-center">暂无终端输出</div>
+        ) : (
+          <div className="term-stream">
+            {chronological.map((item) => (
+              <TerminalHistoryBlock key={item.id} item={item} />
+            ))}
           </div>
         )}
-
-        <div className="term-section">
-          <div className="term-sec-title">本会话命令记录 · {history.length}</div>
-          {!history.length ? (
-            <div className="term-empty">
-              <ITerminal width={18} height={18} aria-hidden />
-              <p>本会话尚未执行终端命令</p>
-            </div>
-          ) : (
-            <div className="term-history">
-              {history.map((item) => (
-                <details key={item.id} className="term-entry" open={history.length <= 3}>
-                  <summary>
-                    <span className={cx("term-code", item.exitCode === 0 ? "ok" : item.exitCode !== undefined || item.timedOut ? "err" : "")}>
-                      {item.timedOut ? "超时" : item.exitCode !== undefined ? `${item.exitCode}` : item.status}
-                    </span>
-                    <code className="ellipsis">$ {item.command}</code>
-                    {item.durationMs !== undefined && <span className="term-ms tnum">{(item.durationMs / 1000).toFixed(1)}s</span>}
-                  </summary>
-                  {(item.stdout || item.stderr) ? (
-                    <pre className="term-pre">
-                      {item.stdout}
-                      {item.stderr && <span className="term-stderr">{item.stderr}</span>}
-                    </pre>
-                  ) : (
-                    <div className="term-note">（无输出）</div>
-                  )}
-                </details>
-              ))}
-            </div>
-          )}
-        </div>
       </div>
     </section>
+  );
+}
+
+/** 单条命令回显块：无边框直接排版于连续终端画布，运行态订阅实时输出流。 */
+function TerminalHistoryBlock({ item }: { item: TerminalCommandLog }) {
+  const liveChunks = useLiveOutput(item.id);
+  const isRunning = item.status === "running";
+  const hasStored = Boolean(item.stdout || item.stderr);
+  const showLive = !hasStored && Boolean(liveChunks?.length);
+  const showMeta = isRunning || item.timedOut || (item.exitCode !== undefined && item.exitCode !== 0);
+
+  return (
+    <div className="term-block">
+      <div className="term-prompt">
+        <span className="term-ps" aria-hidden>$ </span>
+        <span className="term-cmd">{item.command}</span>
+        {showMeta && (
+          <span className={cx("term-meta", item.timedOut || (item.exitCode !== undefined && item.exitCode !== 0) ? "err" : "")}>
+            {isRunning
+              ? "运行中…"
+              : item.timedOut
+                ? `[超时${item.durationMs !== undefined ? ` ${(item.durationMs / 1000).toFixed(1)}s` : ""}]`
+                : `[exit ${item.exitCode}${item.durationMs !== undefined ? ` · ${(item.durationMs / 1000).toFixed(1)}s` : ""}]`}
+          </span>
+        )}
+      </div>
+      {hasStored ? (
+        <div className="term-out">
+          {item.stdout}
+          {item.stderr && <span className="term-stderr">{item.stderr}</span>}
+        </div>
+      ) : showLive ? (
+        <div className="term-out">
+          {liveChunks!.map((chunk, i) => (
+            <span key={i} className={chunk.s === "err" ? "term-stderr" : undefined}>{chunk.t}</span>
+          ))}
+        </div>
+      ) : null}
+    </div>
   );
 }

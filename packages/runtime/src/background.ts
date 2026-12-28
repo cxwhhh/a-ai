@@ -17,7 +17,7 @@ export async function backgroundContext(owner: TaskOwner) {
   const { sessionId, userId } = owner;
   const disabled = await unavailableTools();
   const session = agentSessions.get(sessionId, userId);
-  if (!session || agentSessions.isArchived(sessionId, userId) || (!session.projectId && !session.multiAgent)) return;
+  if (!session || agentSessions.isArchived(sessionId, userId)) return;
   const scope = openSessionWorkspace(userId, sessionId);
   if (!scope) return;
   const defaults = getSettings(userId);

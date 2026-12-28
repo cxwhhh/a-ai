@@ -1,13 +1,14 @@
 import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, openSync, realpathSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DATA_DIR } from "../../storage/src/db";
 import { dockerCacheEnv, dockerRunStorage, dockerScratch, dockerTemporaryMount } from "./docker-storage";
 import { currentRunScope, publishRunFiles, validOutputName } from "../../storage-manager/src/index";
-import { networkPolicy } from "./sandbox-network";
+import { resolveDockerProxyEnv, resolveHostProxyEnv } from "./public-fetch";
+import { networkPolicy, readSandboxNetworkEnabled } from "./sandbox-network";
 
 /**
  * 沙箱：让 run_command / run_python 只能碰到“工作区 + 部署者授权的目录”。
@@ -19,17 +20,21 @@ import { networkPolicy } from "./sandbox-network";
  *   3. 操作系统级隔离：就算命令绕过了第 1 层，也读不到、写不了授权范围之外的文件。
  *        docker   ：按工作区分配容器，只挂载该工作区和授权目录（只读的就只读挂载），默认断网
  *        seatbelt ：macOS 自带的 sandbox-exec，用规则限制读写路径和网络，不需要装 Docker
+ *        bwrap    ：Linux Bubblewrap（namespaces + 可选 seccomp-bpf / cgroups v2），无需守护进程或镜像
  *        local    ：没有隔离，只有第 1、2 层（开发时用，设置页会提示“未隔离”）
  *
- * 隔离方式与目录在服务端环境变量里（.env.local 或 docker-compose.yml）；Docker 联网可由管理账号在设置页保存，聊天里的模型改不了：
- *   A_SANDBOX         auto（默认）| docker | seatbelt | local
+ * 隔离方式与目录在服务端环境变量里（.env.local 或 docker-compose.yml）；docker / seatbelt / bwrap 联网可由管理账号在设置页保存，聊天里的模型改不了：
+ *   A_SANDBOX         auto（默认）| docker | seatbelt | bwrap | local
  *   A_SANDBOX_DIRS    授权目录，分号分隔，每个后面可加 :ro（只读，默认）或 :rw。例：/Users/me/Documents:ro;/Users/me/data:rw
  *   A_SANDBOX_NETWORK 1 = 首次默认允许联网；设置页保存后以数据库为准，默认断网
  *   A_SANDBOX_IMAGE   docker 模式用的镜像，默认 a-ai-sandbox:latest（Dockerfile.sandbox）
  *   A_SANDBOX_DATA_VOLUME  A.ai 自己跑在 Docker 里时填数据卷名（a-ai-data），沙箱容器用它挂载工作区
+ *   A_BWRAP           可选：指定 bwrap 可执行文件路径（默认探测 /usr/bin/bwrap、/bin/bwrap、PATH）
+ *   A_SANDBOX_SECCOMP_BPF  可选：bwrap 模式下加载的 seccomp BPF 程序文件路径
+ *   A_SANDBOX_CGROUP  设为 1 时 bwrap 模式尝试通过 systemd-run --user --scope 启用 cgroups v2 资源限制
  */
 
-export type SandboxMode = "docker" | "seatbelt" | "local";
+export type SandboxMode = "docker" | "seatbelt" | "bwrap" | "local";
 export interface AllowedDir {
   path: string;
   mode: "ro" | "rw";
@@ -56,10 +61,31 @@ export const isSensitivePath = (p: string) => SENSITIVE_RE.test(p.replace(/\\/g,
 /* ---------------- 配置 ---------------- */
 
 let cached: SandboxInfo | null = null;
+let bwrapCache: string | undefined;
+
+export function bwrapBin(): string {
+  if (bwrapCache !== undefined) return bwrapCache;
+  const candidates = [process.env.A_BWRAP, "/usr/bin/bwrap", "/bin/bwrap"];
+  for (const c of candidates) {
+    if (c && existsSync(/*turbopackIgnore: true*/ c)) {
+      bwrapCache = c;
+      return c;
+    }
+  }
+  try {
+    const found = execFileSync("which", ["bwrap"], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    if (found && existsSync(/*turbopackIgnore: true*/ found)) {
+      bwrapCache = found;
+      return found;
+    }
+  } catch { /* 未安装 bwrap */ }
+  bwrapCache = "";
+  return "";
+}
 
 export function sandboxInfo(): SandboxInfo {
-  // 目录与隔离模式仍缓存；联网策略每次读取，设置页保存后不必重启服务。
-  if (cached) return cached.mode === "docker" ? { ...cached, network: networkPolicy().enabled } : cached;
+  // 目录与隔离模式仍缓存；联网策略对所有隔离后端（docker / seatbelt / bwrap）每次动态读取，设置页保存后不必重启服务。
+  if (cached) return cached.mode !== "local" ? { ...cached, network: readSandboxNetworkEnabled() } : cached;
   const warnings: string[] = [];
   const dirs: AllowedDir[] = [];
   for (const raw of (process.env.A_SANDBOX_DIRS ?? "").split(/[;\n]/)) {
@@ -88,16 +114,23 @@ export function sandboxInfo(): SandboxInfo {
 
   const want = (process.env.A_SANDBOX || "auto").toLowerCase();
   let mode: SandboxMode;
-  if (want === "docker" || want === "seatbelt" || want === "local") mode = want;
-  else mode = process.platform === "darwin" && existsSync(/*turbopackIgnore: true*/ "/usr/bin/sandbox-exec") ? "seatbelt" : process.env.A_SANDBOX_IMAGE ? "docker" : "local";
+  if (want === "docker" || want === "seatbelt" || want === "bwrap" || want === "local") mode = want;
+  else if (process.platform === "darwin" && existsSync(/*turbopackIgnore: true*/ "/usr/bin/sandbox-exec")) mode = "seatbelt";
+  else if (process.env.A_SANDBOX_IMAGE) mode = "docker";
+  else if (process.platform === "linux" && bwrapBin()) mode = "bwrap";
+  else mode = "local";
   if (mode === "seatbelt" && process.platform !== "darwin") {
     warnings.push("seatbelt 只能在 macOS 上用，已退回本机模式（未隔离）");
     mode = "local";
   }
-  if (mode === "local") warnings.push("当前是本机模式：命令没有被隔离，只有路径检查和确认在起作用。部署给别人用时请改成 docker");
+  if (mode === "bwrap" && (process.platform !== "linux" || !bwrapBin())) {
+    warnings.push(process.platform !== "linux" ? "bwrap 只能在 Linux 上用，已退回本机模式（未隔离）" : "未找到 bwrap（Bubblewrap），请安装 bubblewrap 或指定 A_BWRAP，已退回本机模式（未隔离）");
+    mode = "local";
+  }
+  if (mode === "local") warnings.push("当前是本机模式：命令没有被隔离，只有路径检查和确认在起作用。Linux 部署可安装 bubblewrap（bwrap）或使用 docker，macOS 使用 seatbelt");
 
   cached = { mode, isolated: mode !== "local", network: process.env.A_SANDBOX_NETWORK === "1", dirs, warnings };
-  return cached.mode === "docker" ? { ...cached, network: networkPolicy().enabled } : cached;
+  return cached.mode !== "local" ? { ...cached, network: readSandboxNetworkEnabled() } : cached;
 }
 
 /* ---------------- 第 1 层：路径检查 ---------------- */
@@ -155,8 +188,13 @@ export function sandboxEnv(root: string, readonly = false): Record<string, strin
     .filter((dir) => path.isAbsolute(dir) && !within(dir, [root, DATA_DIR, ...info.dirs.map((entry) => entry.path)]))
     .join(path.delimiter) : systemPath;
   const localBin = docker ? `${root}/.local/bin` : path.join(root, ".local", "bin");
+  // 开启联网时自动透传代理：Docker 使用 host.docker.internal 映射后的容器可达代理，非 Docker 直接透传宿主机代理；无代理时为空对象（直连公网）
+  const proxyEnv = info.network
+    ? (docker ? resolveDockerProxyEnv().env : resolveHostProxyEnv())
+    : {};
   return {
     ...(docker ? {} : windowsEnv()),
+    ...proxyEnv,
     // PATH 的分隔符：Linux/macOS 是 :，Windows 是 ;（docker 里永远是 Linux）
     PATH: readonly ? allowedPath || (process.platform === "win32" ? (process.env.SystemRoot ?? "C:\\Windows") + "\\System32" : "/usr/bin:/bin")
       : [localBin, systemPath].join(docker ? ":" : path.delimiter),
@@ -260,11 +298,13 @@ export async function sandboxExec(o: ExecOptions): Promise<Exec> {
   }
   if (o.isolatedWorkspace) {
     if (info.mode === "docker") return isolatedWorkspaceExec(o);
-    if (info.mode !== "seatbelt") throw new Error("子任务的命令需要 Docker 或 macOS Seatbelt 隔离环境");
+    if (info.mode !== "seatbelt" && info.mode !== "bwrap") throw new Error("子任务的命令需要 Docker、macOS Seatbelt 或 Linux Bubblewrap 隔离环境");
   }
   if (info.mode === "docker") return dockerExec(o, info);
 
   if (process.platform === "win32") return windowsExec(o);
+
+  if (info.mode === "bwrap") return bwrapExec(o, info);
 
   const args = ["-c", o.script];
   const [bin, argv] = info.mode === "seatbelt" ? ["/usr/bin/sandbox-exec", ["-p", seatbeltProfile(o.workspace, info, o.isolatedWorkspace), "/bin/bash", ...args]] : ["bash", args];
@@ -434,6 +474,113 @@ export function seatbeltProfile(workspace: string, info: SandboxInfo, isolatedWo
     .join("\n");
 }
 
+/* ---------- bwrap（Linux Bubblewrap + 可选 seccomp-bpf / cgroups v2） ---------- */
+
+const BWRAP_RO_SYSTEM_PATHS = [
+  "/usr", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/opt",
+  "/etc/alternatives", "/etc/ssl", "/etc/ca-certificates", "/etc/pki",
+  "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d",
+  "/etc/passwd", "/etc/group", "/etc/nsswitch.conf", "/etc/hosts",
+  "/etc/localtime", "/etc/timezone",
+];
+
+/**
+ * 构造 Linux Bubblewrap 命令行参数：
+ * - 文件系统：默认只读挂载系统运行时，仅读写挂载当前工作区；授权目录按 :ro/:rw 精确挂载并屏蔽敏感子目录；宿主机 $HOME 与 DATA_DIR 根本不进入挂载命名空间。
+ * - 网络与进程：默认 --unshare-net 彻底断网（isolatedWorkspace 强制断网），配合 --unshare-pid / --new-session / --die-with-parent 避免残留逃逸子进程。
+ * - 可选增强：提供 seccompFd 时注入 --seccomp <fd>；部署者启用 A_SANDBOX_CGROUP=1 时由 systemd-run --user --scope 接管 cgroups v2 资源限制。
+ */
+export function bwrapArgs(
+  workspace: string,
+  info: SandboxInfo,
+  opts: {
+    cwd: string;
+    script: string;
+    isolatedWorkspace?: boolean;
+    existingPaths?: (p: string) => boolean;
+    seccompFd?: number;
+  },
+): string[] {
+  const exists = opts.existingPaths ?? ((p: string) => existsSync(/*turbopackIgnore: true*/ p));
+  const real = (p: string) => (exists(p) && !opts.existingPaths ? realpathSync(/*turbopackIgnore: true*/ p) : path.resolve(p));
+  const ws = real(workspace);
+  const netOff = Boolean(opts.isolatedWorkspace) || !info.network;
+  const argv = [
+    "--unshare-user-try",
+    "--unshare-pid",
+    "--unshare-ipc",
+    "--unshare-uts",
+    ...(netOff ? ["--unshare-net"] : []),
+    "--new-session",
+    "--die-with-parent",
+    "--dev", "/dev",
+    "--proc", "/proc",
+    "--tmpfs", "/tmp",
+  ];
+
+  const sysPaths = netOff ? BWRAP_RO_SYSTEM_PATHS : [...BWRAP_RO_SYSTEM_PATHS, "/etc/resolv.conf"];
+  for (const sysPath of sysPaths) {
+    if (exists(sysPath)) argv.push("--ro-bind", sysPath, sysPath);
+  }
+
+  if (!opts.isolatedWorkspace) {
+    for (const dir of info.dirs) {
+      if (!exists(dir.path)) continue;
+      const target = real(dir.path);
+      if (within(target, [DATA_DIR]) || within(DATA_DIR, [target])) continue;
+      argv.push(dir.mode === "rw" ? "--bind" : "--ro-bind", target, target);
+      for (const secret of SENSITIVE_DIRS) {
+        const masked = path.join(target, secret);
+        if (exists(masked)) argv.push("--tmpfs", masked);
+      }
+    }
+  }
+
+  argv.push("--bind", ws, ws);
+  if (opts.seccompFd !== undefined) argv.push("--seccomp", String(opts.seccompFd));
+  argv.push("--chdir", opts.cwd, "--", "/bin/bash", "-c", opts.script);
+  return argv;
+}
+
+function bwrapExec(o: ExecOptions, info: SandboxInfo): Exec {
+  const seccompPath = process.env.A_SANDBOX_SECCOMP_BPF?.trim();
+  let seccompFd: number | undefined;
+  if (seccompPath && existsSync(/*turbopackIgnore: true*/ seccompPath)) {
+    seccompFd = openSync(/*turbopackIgnore: true*/ seccompPath, "r");
+  }
+  const coreArgs = bwrapArgs(o.workspace, info, {
+    cwd: o.cwd,
+    script: o.script,
+    isolatedWorkspace: o.isolatedWorkspace,
+    seccompFd: seccompFd !== undefined ? 3 : undefined,
+  });
+  const useCgroup = process.env.A_SANDBOX_CGROUP === "1";
+  const bin = useCgroup ? "systemd-run" : bwrapBin();
+  const argv = useCgroup
+    ? ["--user", "--scope", "--quiet", "-p", `MemoryMax=${process.env.A_SANDBOX_MEMORY || "1G"}`, "-p", "TasksMax=256", bwrapBin(), ...coreArgs]
+    : coreArgs;
+  const stdio: ("ignore" | "pipe" | number)[] = seccompFd !== undefined ? ["ignore", "pipe", "pipe", seccompFd] : ["ignore", "pipe", "pipe"];
+  let proc: ChildProcess;
+  try {
+    proc = spawn(bin, argv, {
+      cwd: o.cwd,
+      detached: true,
+      stdio,
+      env: o.env as NodeJS.ProcessEnv,
+    });
+  } catch (err) {
+    if (seccompFd !== undefined) closeSync(seccompFd);
+    throw err;
+  }
+  if (seccompFd !== undefined) {
+    proc.once("close", () => { try { closeSync(seccompFd!); } catch { /* 已关闭 */ } });
+  }
+  const kill = () => {
+    try { process.kill(-proc.pid!, "SIGKILL"); } catch { /* 已经结束 */ }
+  };
+  return { proc, kill, ...(o.isolatedWorkspace && { dispose: async () => kill() }) };
+}
+
 /* ---------- docker：同一对话工作区可复用容器 ---------- */
 
 const IMAGE = () => process.env.A_SANDBOX_IMAGE || "a-ai-sandbox:latest";
@@ -498,10 +645,10 @@ export function dockerProblem(): Promise<string | null> {
  */
 const NET_ERROR = /Network is unreachable|Temporary failure in name resolution|Name or service not known|nodename nor servname|Could not resolve host|getaddrinfo|EAI_AGAIN|ENOTFOUND|ENETUNREACH|NewConnectionError|Max retries exceeded|URLError|Failed to establish a new connection|Could not fetch URL|No matching distribution found/i;
 export function networkHint(output: string, info = sandboxInfo()): string | undefined {
-  // 本机模式不实施网络隔离。Seatbelt 由启动配置控制，Docker 设置无法更改其策略。
+  // 本机模式不实施网络隔离；已开启联网时不再提示。
   if (info.mode === "local" || info.network || !NET_ERROR.test(output)) return undefined;
-  if (info.mode === "seatbelt") return "macOS Seatbelt 当前禁止联网。请使用已缓存的依赖，或由部署者核对 A_SANDBOX_NETWORK 启动配置。";
-  return "沙箱联网已关闭，请在设置的沙箱区域开启 Docker 沙箱联网。当前请求中重试无效；也可以用 web_search / web_fetch 查网页、download_file 下载文件。";
+  const label = info.mode === "seatbelt" ? "macOS Seatbelt" : info.mode === "bwrap" ? "Linux Bubblewrap（bwrap）" : "Docker";
+  return `${label} 沙箱当前禁止联网，可在设置 → 运行 → 沙箱环境中开启「沙箱联网」；当前请求中宿主联网工具（web_search / web_fetch / download_file / http_request）仍可正常访问公网。`;
 }
 
 /** 对话开始时用：Docker 沙箱坏了就把两个运行工具关掉（名字 → 原因），模型直接知道“这次不能跑代码”，不会一调就报错 */
@@ -613,7 +760,10 @@ async function createContainer(name: string, workspace: string, info: SandboxInf
     ? `type=volume,src=${vol},dst=/workspace,volume-subpath=${path.relative(process.env.A_SANDBOX_VOLUME_ROOT || DATA_DIR, workspace)}`
     : `type=bind,src=${workspace},dst=/workspace`) + (scopedLimit ? ",readonly" : "");
   const dirMounts = info.dirs.flatMap((d) => ["--mount", `type=bind,src=${d.path},dst=${d.path}${scopedLimit || d.mode === "ro" ? ",readonly" : ""}`]);
-  const base = ["--network", info.network ? "bridge" : "none", "--mount", wsMount, ...dirMounts];
+  const hostGatewayArgs = info.network && resolveDockerProxyEnv().needsHostGateway
+    ? ["--add-host", "host.docker.internal:host-gateway"]
+    : [];
+  const base = ["--network", info.network ? "bridge" : "none", ...hostGatewayArgs, "--mount", wsMount, ...dirMounts];
 
   // 先用一次性容器找出授权目录里的敏感目录（A.ai 自己跑在容器里时看不到宿主机目录，只能这样找）
   let masks: string[] = [];
@@ -701,8 +851,8 @@ function startSweeper() {
 export function sandboxPrompt(): string {
   const info = sandboxInfo();
   const net = info.mode === "local" ? "- 当前是未隔离的本机环境，不能依赖沙箱阻止联网。" : info.network
-    ? "- run_command / run_python 可以联网。"
-    : "- run_command / run_python 在断网的沙箱里运行：pip install、curl、requests、urllib 都连不上网。查网页用 web_search / web_fetch，下载文件用 download_file（下到工作区后再处理）。";
+    ? "- run_command / run_python 可以联网（已自动透传宿主机 HTTP(S) 代理）。宿主联网工具（web_search / web_fetch / download_file / http_request）也可用。"
+    : "- run_command / run_python 当前在断网沙箱里运行（pip install、curl、requests 等无法直连外网），但**宿主联网工具仍完全可用**：查网页请直接使用 web_search / web_fetch，下载文件用 download_file，调接口用 http_request，不要因沙箱断网而放弃联网查询。";
   const parts = ["## 运行环境", net, "- 沙箱：" + info.mode + "。"];
   if (info.mode === "docker" && currentRunScope()) {
     parts.push("- 默认在本轮临时目录 /tmp/aai-scratch 执行，/workspace 只读。相对 cwd 从 /workspace 解析。成品放临时根目录并通过前台 outputs 交付。",

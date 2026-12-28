@@ -2,7 +2,8 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import type { TaskRecord } from "../../../../subagent/subagent-recovery/src/ownership-claim";
-import type { SubagentRole } from "../../../../subagent/subagent-contract/src/role-budget";
+import type { SubagentAccess, SubagentRole } from "../../../../subagent/subagent-contract/src/role-budget";
+import type { SubagentTaskTier } from "../../../../subagent/subagent-contract/src/task-contract";
 import { api } from "../../lib/client";
 import { IChevron, IRetry } from "../shared/Icons";
 import { TraceMarkdown, TraceSection } from "../trace/TraceDetailContent";
@@ -13,7 +14,16 @@ export const subagentStatusLabels: Record<TaskRecord["status"], string> = {
   queued: "等待上游", running: "运行中", completed: "已完成", partial: "部分完成",
   blocked: "受阻", failed: "失败", "timed-out": "已超时", cancelled: "已取消", interrupted: "已中断",
 };
-export const subagentRoleLabels: Record<SubagentRole, string> = { research: "调研", review: "审阅", analysis: "分析", implementation: "执行与验证" };
+export const subagentRoleLabels: Record<SubagentRole, string> = {
+  readonly: "只读",
+  workspace: "读写与执行",
+  research: "调研（旧）",
+  review: "审阅（旧）",
+  analysis: "分析（旧）",
+  implementation: "执行与验证（旧）",
+};
+const ACCESS_LABELS: Record<SubagentAccess, string> = { readonly: "只读", workspace: "读写与执行" };
+const TIER_LABELS: Record<SubagentTaskTier, string> = { default: "默认档位", fast: "轻量快速", strong: "深度推理" };
 const WAIT_KIND_LABELS: Record<NonNullable<NonNullable<TaskRecord["workflow"]>["wait"]>["kind"], string> = {
   capacity: "排队等模型配额",
   approval: "等待审批",
@@ -23,7 +33,6 @@ const WAIT_KIND_LABELS: Record<NonNullable<NonNullable<TaskRecord["workflow"]>["
   user_input: "等待用户输入",
 };
 
-/** 优先透出工作流状态机的细粒度等待/核验状态，无工作流关联时回退原 9 状态标签。 */
 export function formatSubagentStatus(
   status: TaskRecord["status"],
   workflow?: TaskRecord["workflow"],
@@ -43,7 +52,7 @@ export function formatSubagentStatus(
 const active = (task: TaskRecord) => task.status === "queued" || task.status === "running";
 const lines = (text: string) => text.split("\n").map((item) => item.trim()).filter(Boolean);
 
-/** 独立管理任务，不占用对话输入。任务清单沿用轨迹字体、交互状态和细分隔线。 */
+/** 独立管理子任务，复用轨迹字体、交互状态和细分隔线。 */
 export function SubagentTasks({ sessionId, archived, streaming, enabled }: { sessionId: string; archived?: boolean; streaming: boolean; enabled?: boolean }) {
   const [tasks, setTasks] = useState<TaskRecord[]>();
   const [nextBefore, setNextBefore] = useState<string>();
@@ -54,12 +63,10 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
   const [busy, setBusy] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [task, setTask] = useState("");
-  const [role, setRole] = useState<SubagentRole>("research");
-  const [paths, setPaths] = useState("");
-  const [writePaths, setWritePaths] = useState("");
-  const [contextFiles, setContextFiles] = useState("");
-  const [plan, setPlan] = useState("");
-  const [acceptance, setAcceptance] = useState("");
+  const [access, setAccess] = useState<SubagentAccess>("readonly");
+  const [modelTier, setModelTier] = useState<SubagentTaskTier>("default");
+  const [readScope, setReadScope] = useState("");
+  const [writeScope, setWriteScope] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -69,7 +76,7 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
         const data = await api.subagentTasks(sessionId, controller.signal);
         if (controller.signal.aborted) return;
         setTasks(data.tasks);
-        setNextBefore((cursor) => older.length ? cursor : data.nextBefore);
+        setNextBefore((cursor) => (older.length ? cursor : data.nextBefore));
         setLoadError("");
         if (streaming || data.tasks.some(active)) timer = setTimeout(load, 1500);
       } catch (error) {
@@ -96,23 +103,21 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
     if (!task.trim()) return;
     void action(async () => {
       await api.submitSubagentTask(sessionId, {
-        task: task.trim(), role,
-        ...(paths.trim() ? { paths: lines(paths) } : {}),
-        ...(role === "implementation" && writePaths.trim() ? { writePaths: lines(writePaths) } : {}),
-        ...(role === "implementation" && contextFiles.trim() ? { contextFiles: lines(contextFiles) } : {}),
-        ...(plan.trim() ? { plan: lines(plan) } : {}),
-        ...(acceptance.trim() ? { acceptance: lines(acceptance) } : {}),
+        task: task.trim(),
+        access,
+        ...(modelTier !== "default" ? { modelTier } : {}),
+        ...(readScope.trim() ? { readScope: lines(readScope) } : {}),
+        ...(access === "workspace" && writeScope.trim() ? { writeScope: lines(writeScope) } : {}),
       });
       setShowForm(false);
-      setTask(""); setPaths(""); setPlan(""); setAcceptance("");
-      setWritePaths(""); setContextFiles("");
+      setTask(""); setReadScope(""); setWriteScope("");
     });
   }
 
   const visible = [...new Map([...older, ...(tasks ?? [])].map((item) => [item.id, item])).values()]
     .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
-  const pending = visible.flatMap(({ pendingApproval }) => pendingApproval ? [pendingApproval] : []);
-  const attentionCount = visible.filter((item) => item.writeReviewPending || (item.assignment?.dispatch === "background" && item.status === "interrupted")).length;
+  const pending = visible.flatMap(({ pendingApproval }) => (pendingApproval ? [pendingApproval] : []));
+  const attentionCount = visible.filter((item) => item.writeReviewPending || item.status === "interrupted").length;
   return <section className="session-trace" aria-label="子任务管理">
     <div className="trace-scope">
       <span className="trace-count">{tasks ? `${visible.length} 项子任务` : "子任务"}</span>
@@ -131,19 +136,19 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
         <ApprovalCard key={pending[0].approvalId} {...pending[0]} more={pending.length - 1} />
       </div>}
       {enabled && showForm && <form className="subagent-form" onSubmit={submit}>
-        <label>任务目标<textarea className="set-input area" rows={3} maxLength={4000} value={task} onChange={(e) => setTask(e.target.value)} required /></label>
-        <label>角色<select className="set-input select" value={role} onChange={(e) => setRole(e.target.value as SubagentRole)}>
-          {Object.entries(subagentRoleLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        <label>任务目标<textarea className="set-input area" rows={3} maxLength={8000} value={task} onChange={(e) => setTask(e.target.value)} required /></label>
+        <label>权限模式<select className="set-input select" value={access} onChange={(e) => setAccess(e.target.value as SubagentAccess)}>
+          {Object.entries(ACCESS_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select></label>
+        <label>算力档位<select className="set-input select" value={modelTier} onChange={(e) => setModelTier(e.target.value as SubagentTaskTier)}>
+          {Object.entries(TIER_LABELS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
         </select></label>
         <details>
-          <summary>计划、范围和验收</summary>
-          <label>执行步骤（每行一项）<textarea className="set-input area" rows={2} value={plan} onChange={(e) => setPlan(e.target.value)} /></label>
-          <label>允许读取的文件或目录（每行一项）<textarea className="set-input area" rows={2} value={paths} onChange={(e) => setPaths(e.target.value)} /></label>
-          {role === "implementation" && <>
-            <label>允许写入的具体文件（每行一项）<textarea className="set-input area" rows={2} value={writePaths} onChange={(e) => setWritePaths(e.target.value)} /></label>
-            <label>引用的输入文件（每行一项）<textarea className="set-input area" rows={2} value={contextFiles} onChange={(e) => setContextFiles(e.target.value)} /></label>
-          </>}
-          <label>验收条件（每行一项）<textarea className="set-input area" rows={2} value={acceptance} onChange={(e) => setAcceptance(e.target.value)} /></label>
+          <summary>可选范围收紧（省略则按权限访问工作区）</summary>
+          <label>读取范围（目录或文件，每行一项）<textarea className="set-input area" rows={2} value={readScope} onChange={(e) => setReadScope(e.target.value)} /></label>
+          {access === "workspace" && (
+            <label>写入范围（目录或文件，每行一项）<textarea className="set-input area" rows={2} value={writeScope} onChange={(e) => setWriteScope(e.target.value)} /></label>
+          )}
         </details>
         <button className="btn primary" type="submit" disabled={busy || !task.trim()}>提交任务</button>
       </form>}
@@ -154,7 +159,7 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
           <summary>
             <IChevron width={12} height={12} aria-hidden="true" />
             <span>{item.contract.name || item.contract.purpose || item.contract.task}</span>
-            <small>{subagentRoleLabels[item.role]} · {formatSubagentStatus(item.status, item.workflow, Boolean(item.pendingApproval))}</small>
+            <small>{subagentRoleLabels[item.role] ?? item.role} · {formatSubagentStatus(item.status, item.workflow, Boolean(item.pendingApproval))}</small>
           </summary>
           <div className="subagent-result">
             <p className="trace-stats-note">
@@ -163,21 +168,18 @@ export function SubagentTasks({ sessionId, archived, streaming, enabled }: { ses
             </p>
             {item.interruptedFrom && <p className="trace-stats-note">{item.interruptedFrom === "queued" ? "等待上游时中断" : "执行期间中断"}</p>}
             {item.writeReviewPending && <p className="trace-stats-note">中断后文件写入处于保护锁定状态，核对磁盘文件后可解除锁定。</p>}
-            {item.contract.plan?.length ? <TraceSection title="执行计划">
-              <ol>{item.contract.plan.map((step) => <li key={step}>{step}</li>)}</ol>
-            </TraceSection> : null}
             {item.result?.summary && <TraceSection title="结果"><TraceMarkdown text={item.result.summary} /></TraceSection>}
             {!!item.result?.writtenPaths?.length && <TraceSection title="已写入文件">
               <ul>{item.result.writtenPaths.map((file) => <li key={file}><code>{file}</code></li>)}</ul>
+            </TraceSection>}
+            {!!item.result?.artifactIds?.length && <TraceSection title="已交付产物">
+              <ul>{item.result.artifactIds.map((aid) => <li key={aid}><code>{aid}</code></li>)}</ul>
             </TraceSection>}
             {!!item.result?.verification?.length && <TraceSection title="执行与验证">
               <ul>{item.result.verification.map((entry, index) => <li key={`${index}:${entry.command}`}>
                 <code>{entry.command}</code> · {entry.timedOut ? "超时" : `退出码 ${entry.exitCode ?? "未知"}`}
               </li>)}</ul>
             </TraceSection>}
-            {item.result?.acceptance.length ? <TraceSection title="逐项验收">
-              <ul>{item.result.acceptance.map((criterion) => <li key={criterion.criterion}>{criterion.met ? "已确认" : "待核对"} · {criterion.criterion}</li>)}</ul>
-            </TraceSection> : null}
             {item.evidence.length > 0 && <TraceSection title="证据">
               <ul>{item.evidence.map((evidence) => <li key={evidence.id}><code>{evidence.id}</code> · {evidence.source}</li>)}</ul>
             </TraceSection>}
