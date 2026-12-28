@@ -28,6 +28,13 @@
   flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
 }
 .subagent-detail-body > .chat { flex: 1; min-height: 0; }
+/* 子 Agent 对话正文与输入框保持同一宽度基准：
+   工作台内与主对话共用 --chat-thread-target，独立聚焦弹窗（Portal 挂在 body 上）回退为 100%。 */
+.subagent-detail-body > .chat > .chat-scroll { min-height: 0; }
+.subagent-detail-body > .chat > .chat-scroll > .thread,
+.subagent-detail-body > .chat > .composer-wrap {
+  max-width: var(--chat-thread-target, 100%);
+}
 .subagent-detail-body .prompt-toolbar { justify-content: flex-end; }
 
 /* 对话暂停时的轻量提示条（放在底部输入框上方，不占用顶栏） */
