@@ -102,6 +102,44 @@ test("控制台 modelOverride 覆盖与单文件微调（revision）正常工作
     ).finished;
     assert.equal(rev.status, "completed");
     assert.equal(rev.assignment.mode, "revision");
+
+    // 续聊显式传入新的 modelOverride 时应覆盖上一轮模型；传入 null 时清空并跟随默认模型
+    let usedFollowupOverride = false;
+    let usedDefaultAfterClear = false;
+    const switched = await service.continueTask(
+      "用新模型复核 index.html",
+      "index.html",
+      {
+        ...owner, workspace,
+        provider: { id: "default-p", async *stream() { yield reply("should use override"); yield done; } },
+        resolveExplicitModel: (ov) => (ov.model === "gem/gemini-3" && ov.effort === "low" ? {
+          provider: { id: "gem:low", async *stream() { usedFollowupOverride = true; yield reply("新模型已复核"); yield done; } },
+          contextWindow: 128_000,
+        } : undefined),
+        disabled: {},
+      },
+      { runId: "rev2", inputId: "rev2", retryOf: rev.id },
+      { model: "gem/gemini-3", effort: "low" },
+    ).finished;
+    assert.equal(switched.status, "completed");
+    assert.equal(usedFollowupOverride, true);
+    assert.deepEqual(switched.contract.modelOverride, { model: "gem/gemini-3", effort: "low" });
+
+    const cleared = await service.continueTask(
+      "恢复跟随默认模型",
+      "index.html",
+      {
+        ...owner, workspace,
+        provider: { id: "default-p", async *stream() { usedDefaultAfterClear = true; yield reply("默认模型已回复"); yield done; } },
+        resolveExplicitModel: () => { throw new Error("不应再走 modelOverride"); },
+        disabled: {},
+      },
+      { runId: "rev3", inputId: "rev3", retryOf: switched.id },
+      null,
+    ).finished;
+    assert.equal(cleared.status, "completed");
+    assert.equal(usedDefaultAfterClear, true);
+    assert.equal(cleared.contract.modelOverride, undefined);
   } finally {
     Object.assign(builtins, saved);
   }

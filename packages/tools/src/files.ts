@@ -13,7 +13,7 @@ import type { Tool } from "../../tool-runtime/src/types";
  * （代码里的 turbopackIgnore 注释只是告诉打包器：这些路径是运行时才确定的，不要去追踪）
  * 模型给出的路径一律先 resolve，再检查是否还在工作区内，防止 ../../ 逃逸到系统文件或别的用户的目录。
  */
-const MAX_READ = 20000;
+const MAX_READ = 32000;
 
 export function workspaceOf(userId: string) {
   if (!/^[a-z0-9_-]+$/i.test(userId)) throw new Error("非法用户 id");
@@ -70,7 +70,7 @@ export const listFiles: Tool<{ path?: string }> = {
 };
 
 /** read_file 一次最多返回多少行 / 多少字；单行太长（压缩过的 js、csv 大单元格）只留前面一段 */
-const READ_LINES = 400;
+const READ_LINES = 600;
 const MAX_LINE = 2000;
 /** 避免整份超大日志/数据文件一次读入内存导致 OOM；超过此体积引导改用 grep / query_data / run_python。 */
 const MAX_READ_FILE_BYTES = 20 * 1024 * 1024;
@@ -87,7 +87,7 @@ export const readFile: Tool<{
     description:
       "读取一个文本文件（代码、txt、md、csv、json、日志），返回 {path, totalLines, startLine, endLine, content, nextOffset}。" +
       "content 每行前面带行号和制表符（例：\"  12\\tprint(x)\"），行号只是显示用，不属于文件内容，edit_file 时不要带上。" +
-      "默认从第 1 行读 400 行；文件更长时 nextOffset 是下一段的起始行，用 offset 继续读。大文件先用 grep 找到行号，再用 offset/limit 只读那一段。" +
+      "默认从第 1 行读 600 行（中等文件建议一次读完，避免拆成多次小片段重复读取）；文件更长时 nextOffset 是下一段的起始行，用 offset 继续读。大文件先用 grep 找到行号，再用 offset/limit 只读那一段。" +
       "不要用于：PDF、Word、Excel、PPT（用 read_document）；图片等二进制文件（用 run_python）；对 csv 做统计（用 run_python + pandas，不要整份读进来心算）。",
     parameters: {
       type: "object",
@@ -102,7 +102,7 @@ export const readFile: Tool<{
         },
         limit: {
           type: "integer",
-          description: "最多读几行，默认 400，最大 2000"
+          description: "最多读几行，默认 600，最大 2000"
         },
       },
       required: ["path"],

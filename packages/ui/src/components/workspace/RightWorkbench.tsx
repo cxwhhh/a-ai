@@ -1,5 +1,6 @@
 "use client";
 
+import { useRef, useState } from "react";
 import type { Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
 import type { Artifact, StoredMessage } from "../../../../protocol/src/lib/shared";
 import type { OutputItem, UsedItem, View } from "../../../../protocol/src/lib/outputs";
@@ -10,6 +11,7 @@ import { cx } from "../../utils/cx";
 import { FileExtBadge, KindIcon } from "../shared/KindIcon";
 import { IconPicker } from "../sidebar/IconPicker";
 import {
+  IChevron,
   IDocOutline,
   IFile,
   IFileEdit,
@@ -34,7 +36,7 @@ import { TerminalPage } from "./TerminalPage";
 import { SourcesPage } from "./SourcesPage";
 import { BrowserPage } from "./BrowserPage";
 import type { SessionContextSummary } from "./session-context";
-import type { RightWorkbenchState, TabViewCache, WorkbenchTab } from "./workbench-fsm";
+import { tabIdForSubagent, type RightWorkbenchState, type TabViewCache, type WorkbenchTab } from "./workbench-fsm";
 import "./RightWorkbench.css";
 
 /**
@@ -79,7 +81,9 @@ export function RightWorkbench(props: {
   onOpenModule(kind: "agents" | "changes" | "terminal" | "files" | "outputs" | "sources" | "browser"): void;
   onOpenView(view: View, title?: string, turnId?: string): void;
   onOpenSubagent(task: { id: string; name: string }): void;
+  onNewSubagent(): void;
   onOpenBrowser(url: string): void;
+  onSearchWeb(query: string): void;
   onLinkedViewChange(tabId: string, view: View | null): void;
   onUpdateTabCache(tabId: string, patch: Partial<TabViewCache>): void;
   onToggleMaximize(): void;
@@ -91,6 +95,10 @@ export function RightWorkbench(props: {
   const activeTab = state.activeTabId
     ? state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[state.tabs.length - 1] ?? null
     : state.tabs[state.tabs.length - 1] ?? null;
+
+  const browser = useRef<{ back(): void }>(null);
+  const [location, setLocation] = useState<{ id: string; host: string; canGoBack: boolean }>();
+  const current = activeTab?.kind === "browser" && location?.id === activeTab.id ? location : undefined;
 
   const findTurnId = (view: View): string | undefined => {
     const found = props.outputs.find((item) => (
@@ -108,10 +116,10 @@ export function RightWorkbench(props: {
             const prevActive = index > 0 && state.tabs[index - 1].id === activeTab?.id;
             return (
               <div key={tab.id} className={cx("wb-btab", isActive && "on", index > 0 && !isActive && !prevActive && "with-sep")}>
-                <button type="button" role="tab" aria-selected={isActive} className="wb-btab-main" title={tab.title}
+                <button type="button" role="tab" aria-selected={isActive} className="wb-btab-main" title={isActive && current?.host || tab.title}
                   onClick={() => props.onSelectTab(tab.id)}>
                   <TabGlyph tab={tab} />
-                  <span className="ellipsis">{tab.title}</span>
+                  <span className="ellipsis">{isActive && current?.host || tab.title}</span>
                 </button>
                 {isActive && (
                   <button type="button" className="wb-btab-x" aria-label={`关闭 ${tab.title}`}
@@ -128,6 +136,12 @@ export function RightWorkbench(props: {
           </button>
         </div>
         <div className="wb-browser-actions">
+          {current?.canGoBack && (
+            <button type="button" className="icon-btn wb-bact" title="网页后退" aria-label="网页后退"
+              onClick={() => browser.current?.back()}>
+              <IChevron width={14} height={14} style={{ transform: "rotate(180deg)" }} />
+            </button>
+          )}
           <button type="button" className="icon-btn wb-bact"
             title={state.maximized ? "还原宽度" : "加宽展开"}
             aria-label={state.maximized ? "还原宽度" : "加宽展开"}
@@ -155,6 +169,7 @@ export function RightWorkbench(props: {
             onOpenView={props.onOpenView}
             onOpenSubagent={props.onOpenSubagent}
             onOpenBrowser={props.onOpenBrowser}
+            onSearchWeb={props.onSearchWeb}
           />
         ) : activeTab.kind === "changes" ? (
           <ChangesPage
@@ -211,23 +226,26 @@ export function RightWorkbench(props: {
           <BrowserPage
             key={activeTab.id}
             url={activeTab.url}
-            onNavigate={(url, title) => props.onUpdateTab(activeTab.id, { url, title })}
+            searchQuery={activeTab.searchQuery}
+            ref={browser}
+            onLocation={(host, canGoBack) => setLocation({ id: activeTab.id, host, canGoBack })}
           />
         ) : activeTab.kind === "agents" ? (
           <SubagentConsole
             sessionId={props.sessionId}
-            ensureSession={props.ensureSession}
+            fileSessionId={props.fileSessionId}
             threads={subagents.threads}
+            outputs={props.outputs}
+            changes={context.changes}
+            refreshKey={props.refreshKey}
             loading={subagents.loading}
             loadingOlder={subagents.loadingOlder}
             hasMore={subagents.hasMore}
             error={subagents.error}
             enabled={props.multiAgent}
             archived={props.archived}
-            sendKey={props.sendKey}
-            settings={props.settings}
-            onUpdateSubagentModel={props.onUpdateSubagentModel}
-            onManageModels={props.onManageModels}
+            onCreateSubagent={props.onNewSubagent}
+            onOpenView={props.onOpenView}
             onSelect={props.onOpenSubagent}
             onLoadOlder={subagents.loadOlder}
             onRefresh={subagents.refresh}
@@ -244,21 +262,28 @@ export function RightWorkbench(props: {
           />
         ) : activeTab.kind === "subagent" ? (
           <SubagentConversation
-            key={`${props.sessionId}:${activeTab.task.id}`}
+            key={`${props.sessionId}:${activeTab.id}`}
             sessionId={props.sessionId}
+            ensureSession={props.ensureSession}
             selected={activeTab.task}
             sendKey={props.sendKey}
             modKey={props.modKey}
             archived={props.archived}
             canResume={props.multiAgent && !props.archived}
             artifacts={props.artifacts}
+            settings={props.settings}
+            onUpdateSubagentModel={props.onUpdateSubagentModel}
+            onManageModels={props.onManageModels}
             linkedView={activeTab.linkedView}
             onLinkedViewChange={(view) => props.onLinkedViewChange(activeTab.id, view)}
-            initialDetailTab={state.tabCache[activeTab.id]?.detailTab}
-            onDetailTabChange={(detailTab) => props.onUpdateTabCache(activeTab.id, { detailTab })}
             onSyncTask={subagents.syncTask}
+            onRefreshSubagents={subagents.refresh}
+            onPromoteDraft={(next) => props.onUpdateTab(activeTab.id, {
+              id: tabIdForSubagent(next.id),
+              task: next,
+              title: next.name,
+            })}
             onBack={() => props.onOpenModule("agents")}
-            onNew={() => props.onOpenModule("agents")}
             embeddedInTab
             onClose={() => props.onCloseTab(activeTab.id)}
           />

@@ -515,3 +515,13 @@ test("SSE 断开后按原运行和游标继续，停止另一会话不影响本�
   assert.equal(result.messages.filter((message) => message.role === "user" && !message.feedback).length, 1);
   assert.ok(result.messages.some((message) => message.role === "assistant" && message.content));
 });
+
+test("互联网搜索接口要求登录并校验关键词参数", async () => {
+  assert.equal((await fetch(`${origin}/api/web-search?q=test`)).status, 401);
+  const empty = await request("/api/web-search");
+  assert.equal(empty.status, 400);
+  const emptyBody = await empty.json();
+  assert.equal(emptyBody.error, "请输入搜索关键词");
+  const tooLong = await request(`/api/web-search?q=${"a".repeat(501)}`);
+  assert.equal(tooLong.status, 400);
+});

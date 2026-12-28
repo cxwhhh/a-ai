@@ -243,8 +243,8 @@ export function ContextPopover(props: {
           <button
             type="button"
             className="icon-btn wb-ctx-head-act"
-            title="新建或管理子 Agent"
-            aria-label="新建或管理子 Agent"
+            title="管理子 Agent"
+            aria-label="管理子 Agent"
             onClick={closeAnd(props.onOpenAgents)}
           >
             <IPlus width={13} height={13} />
@@ -253,7 +253,7 @@ export function ContextPopover(props: {
 
         {threads.length === 0 ? (
           <button type="button" className="wb-ctx-empty-row" onClick={closeAnd(props.onOpenAgents)}>
-            暂无子 Agent · 点击发起
+            暂无子 Agent
           </button>
         ) : (
           <>

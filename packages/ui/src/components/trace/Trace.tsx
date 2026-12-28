@@ -15,6 +15,7 @@ import { useApprovals, useLiveOutput, type OutputChunk } from "../../lib/live";
 import {
   cmdStatus,
   codeLang,
+  extractPlanTodos,
   failedCmd,
   fieldLang,
   firstLine,
@@ -26,7 +27,9 @@ import {
   planMd,
   rowState,
   sec,
+  stepsProgress,
   str,
+  stripEvidencePrefix,
   summarize,
   thoughtLine,
   waitingModel,
@@ -234,6 +237,18 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
     done: "已加载工具", run: "正在加载工具", label: "加载工具",
     target: ({ a }) => <code>{(Array.isArray(a.names) ? a.names : [a.names]).map(str).join("、")}</code>,
   },
+  load_skill: {
+    done: "已加载技能", run: "正在加载技能", label: "加载技能",
+    target: ({ a }) => <code>{str(a.name)}</code>,
+  },
+  read_evidence: {
+    done: "已回读证据", run: "正在回读证据", label: "回读证据",
+    target: ({ a }) => <code>{str(a.id)}</code>,
+  },
+  deploy_app: {
+    done: "已部署应用", run: "正在部署应用", label: "部署应用",
+    target: ({ a, r }) => <code>{str(r?.title) || str(a.title) || str(a.id)}</code>,
+  },
   remember: {
     done: "已记住", run: "正在记住", label: "记住",
     target: ({ a }) => <span>{str(a.text)}</span>,
@@ -288,7 +303,6 @@ export function Trace(props: {
   startedAt?: number; // 用户发送本轮消息的时间戳：首片到达前 steps 仍为空，用作运行计时兜底
   running: Record<string, number>; // 正在执行的工具 callId → 开始时间
   artifacts: Artifact[];
-  namesOnly?: boolean;
   onOpenArtifact(id: string): void;
   onOpenFile(path: string): void;
 }) {
@@ -315,28 +329,10 @@ export function Trace(props: {
   const assistants = steps.filter((s) => s.role === "assistant");
   const calls = assistants.flatMap((a) => a.toolCalls ?? []);
 
-  // 提取本轮最新一次 todo_write 的步骤清单（兼容流式 drafts 与已完成的 toolCalls）
-  const planTodos = useMemo(() => {
-    let latest: { content: string; status: "pending" | "in_progress" | "completed" }[] = [];
-    for (const a of assistants) {
-      const entries = a.toolCalls ?? a.drafts ?? [];
-      for (const entry of entries) {
-        if (entry.name !== "todo_write") continue;
-        const parsed = parsePartial(entry.arguments);
-        if (!Array.isArray(parsed.todos)) continue;
-        const items = parsed.todos
-          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-          .map((item) => ({
-            content: str(item.content).trim(),
-            status: (item.status === "completed" || item.status === "in_progress" ? item.status : "pending") as "pending" | "in_progress" | "completed",
-          }))
-          .filter((item) => item.content);
-        if (items.length) latest = items;
-      }
-    }
-    return latest;
-  }, [assistants]);
+  // 提取本轮最新一次 todo_write 的步骤清单并计算圆环进度/动态旋转/完成态
+  const planTodos = useMemo(() => extractPlanTodos(assistants, results), [assistants, results]);
   const planDone = planTodos.filter((t) => t.status === "completed").length;
+  const stepsProg = stepsProgress(planDone, planTodos.length, live);
 
   const started = steps[0]?.createdAt || props.startedAt || liveStartRef.current || undefined;
   const lastStep = steps[steps.length - 1];
@@ -371,13 +367,47 @@ export function Trace(props: {
         {planTodos.length > 0 && (
           <button
             type="button"
-            className={`trace-steps-pill${planOpen ? " open" : ""}`}
+            className={`trace-steps-pill${planOpen ? " open" : ""}${stepsProg.complete ? " done" : ""}${stepsProg.spinning ? " running" : ""}`}
             aria-expanded={planOpen}
             onClick={() => setPlanOpen((v) => !v)}
             title={planOpen ? "收起任务规划" : "展开任务规划"}
           >
-            <span className="trace-steps-ring" aria-hidden />
-            <span className="tnum">{planDone}/{planTodos.length} steps</span>
+            <span
+              className={`trace-steps-ring${stepsProg.complete ? " complete" : ""}${stepsProg.spinning ? " spinning" : ""}`}
+              aria-hidden
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                <circle cx="8" cy="8" r="5.5" className="trace-steps-track" />
+                <circle
+                  cx="8"
+                  cy="8"
+                  r="5.5"
+                  pathLength={100}
+                  className={`trace-steps-arc${stepsProg.percent <= 0 ? " empty" : ""}`}
+                  strokeDasharray="100 100"
+                  strokeDashoffset={100 - stepsProg.percent}
+                  transform="rotate(-90 8 8)"
+                />
+                {stepsProg.spinning && (
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="5.5"
+                    pathLength={100}
+                    className={`trace-steps-spin${stepsProg.percent === 0 ? " solo" : ""}`}
+                    strokeDasharray="28 72"
+                  />
+                )}
+                {stepsProg.complete && (
+                  <path
+                    d="M5.4 8.2 7.1 9.9 10.7 6.1"
+                    pathLength={100}
+                    className="trace-steps-check"
+                  />
+                )}
+              </svg>
+            </span>
+            <span className="tnum">{stepsProg.label}</span>
           </button>
         )}
       </div>
@@ -415,46 +445,6 @@ export function Trace(props: {
           <div className="trace-box">
 
             {steps.filter((x) => x.role === "assistant" || x.feedback).map((a) => {
-              if (props.namesOnly) {
-                const i = assistants.indexOf(a);
-                const aLive = live && i === assistants.length - 1 && a.durationMs === undefined;
-                const reasoning = a.reasoning ?? "";
-                const hasReasoning = !!reasoning.trim();
-                const actions = a.toolCalls ?? a.drafts ?? [];
-                return (
-                  <Fragment key={a.id}>
-                    {(hasReasoning || (aLive && !a.content && !actions.length)) && (
-                      <Row
-                        state={aLive && !hasReasoning ? "run" : "done"}
-                        verb={aLive && !hasReasoning ? "正在思考" : undefined}
-                        target={<span className="tr-thought">{thoughtLine(reasoning, aLive) || "…"}</span>}
-                        meta={a.reasoningMs !== undefined ? sec(a.reasoningMs) : undefined}
-                      >
-                        {hasReasoning && <div className="tr-think"><Markdown text={reasoning} /></div>}
-                      </Row>
-                    )}
-                    {!actions.length && (a.feedback || isPlan(a.content)) && (
-                      <Row state="done" target={a.feedback ? "自动检查" : "规划"} />
-                    )}
-                    {actions.map((action, index) => {
-                      const result = "id" in action && typeof action.id === "string" ? results.get(action.id) : undefined;
-                      const state = result ? rowState(toolStatus(result)) : live ? "run" : "skip";
-                      const tool = TOOLS[action.name];
-                      const args = parsePartial(action.arguments);
-                      const resultData = result && state === "done" ? parse(result.content.replace(/^\[E\d+\.\d+\]\n/, "")) : null;
-                      const filePath = str(resultData?.path) || str(args.path);
-                      const isFile = ["read_file", "read_document", "edit_file", "write_file", "make_chart"].includes(action.name);
-                      const artifact = props.artifacts.find(({ id }) => id === result?.artifactId);
-                      const labelName = filePath.split(/[/\\]/).pop() || "工作区";
-                      return <Row key={`${a.id}:${index}`} iconName={action.name} state={state}
-                        verb={state === "run" ? tool?.run ?? action.name : tool?.label ?? action.name}
-                        target={isFile && filePath ? state === "done"
-                          ? <FileLink path={filePath} openFile={props.onOpenFile} label={labelName} /> : labelName
-                          : artifact ? <button className="tr-link" onClick={() => props.onOpenArtifact(artifact.id)}>{artifact.title}</button> : undefined} />;
-                    })}
-                  </Fragment>
-                );
-              }
               if (a.feedback)
                 return (
                   <Row
@@ -680,11 +670,21 @@ function toolBody({ call, a, r, result, onOpenFile }: { call: ToolCall; a: R; r:
           ))}
         </ul>
       ) : null;
+    case "load_skill": {
+      const skillDoc = str(r?.content) || str(r?.instructions) || str(r?.body);
+      if (skillDoc) return <div className="tr-think"><Markdown text={skillDoc} /></div>;
+      return (
+        <div className="io">
+          <IOView json={call.arguments} />
+          {result && <IOView json={stripEvidencePrefix(result.content)} />}
+        </div>
+      );
+    }
     case "research":
     case "delegate_tasks":
     case "recover_subagent_tasks":
       // 结果是子 agent 写的 Markdown（结论、要点、来源），末尾附着它调用过的工具
-      return result?.content ? <Markdown text={result.content} /> : null;
+      return result?.content ? <Markdown text={stripEvidencePrefix(result.content)} /> : null;
     case "calculator":
     case "current_time":
     case "ask_user":
@@ -696,7 +696,7 @@ function toolBody({ call, a, r, result, onOpenFile }: { call: ToolCall; a: R; r:
       return (
         <div className="io">
           <IOView json={call.arguments} />
-          {result && <IOView json={result.content} />}
+          {result && <IOView json={stripEvidencePrefix(result.content)} />}
         </div>
       );
   }

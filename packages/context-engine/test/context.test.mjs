@@ -519,3 +519,16 @@ test("软硬预算水位、上轮真实 usage 校准、maxOutputTokens 收紧与
   assert.ok(estimateRequest(shrunk) <= 600);
   assert.equal(shrunk.find((m) => m.role === "tool").toolCallId, "1");
 });
+
+test("read_file 约 20KB 结果保持内联不退化为指针，read_tool_result 支持大页回读", () => {
+  const mediumCode = "const line = 'hello world';\n".repeat(750); // ~21KB ≈ 5.2k tokens
+  assert.equal(describeToolResult("read_file", mediumCode), undefined);
+
+  const session = store.createSession("u");
+  const huge = "x".repeat(25_000);
+  const msgId = "huge-tool-msg";
+  store.addMessage(session, { id: msgId, role: "tool", toolCallId: "hc", content: huge, status: "ok", createdAt: Date.now() });
+  const page = readToolResult("u", session.id, msgId, 0, 12_000);
+  assert.equal(page.content.length, 12_000);
+  assert.equal(page.nextOffset, 12_000);
+});

@@ -171,3 +171,7 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
   - **S2（番茄钟真实网页交付）**：`classifier403s: 0`、`parentToolErrors: 0`，子任务 `written: 2, artifacts: 1`，实际产出 `output/pomodoro.html`（22,920 B）与右侧 HTML 产物 `番茄钟_·_专注计时.html`（26,249 B）；150s 时已完成文件与产物落盘，收尾阶段触及脚本超时。
   - **S3（`dispatch="async"` + `manage_agents`）**：**`done: true`（38.97s）**，`classifier403s: 0`、`parentToolErrors: 0`，2/2 `readonly` 子任务 `completed`。
 - **浏览器视觉验收**：未执行。
+
+## 2026-12-28 · 管理页浏览器检查（c805ad3 工作区）
+
+临时 Chromium 夹具挂载实际 RightWorkbench，检查 920px 深色、345px 浅色、图标次序、创建与选中回调、文件懒加载与刷新、切换统计、两种返回方式和工作区标签数。通过，夹具未纳入常驻单测。工作台状态回归见 `packages/ui/test/ui-logic.test.mjs`。

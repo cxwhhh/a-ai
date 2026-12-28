@@ -13,13 +13,13 @@ export const readSavedToolResult: Tool<{ resultId: string; offset?: number; limi
         resultId: { type: "string", description: "工具结果消息的 ID。" },
         sessionId: { type: "string", description: "可选：当结果来自同项目其他共享对话时传入对应 sessionId。" },
         offset: { type: "integer", description: "从第几个字符开始，默认 0。" },
-        limit: { type: "integer", description: `这次最多读取多少字符，默认 1000，最大 ${TOOL_RESULT_PAGE_CHARS}。` },
+        limit: { type: "integer", description: `这次最多读取多少字符，默认 6000，最大 ${TOOL_RESULT_PAGE_CHARS}。` },
         query: { type: "string", description: "可选：按关键词过滤匹配行（不区分大小写），适合在长日志、大表格或委派结果中直接定位字段或报错。" },
       },
       required: ["resultId"],
     },
   },
-  async run({ resultId, offset = 0, limit = 1000, query, sessionId: targetSessionId }, { userId, sessionId }) {
+  async run({ resultId, offset = 0, limit = 6000, query, sessionId: targetSessionId }, { userId, sessionId }) {
     if (!userId) throw new Error("缺少回读工具结果所需的会话身份");
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > TOOL_RESULT_PAGE_CHARS) {
       throw new Error(`offset 必须是非负整数，limit 必须在 1 到 ${TOOL_RESULT_PAGE_CHARS} 之间`);

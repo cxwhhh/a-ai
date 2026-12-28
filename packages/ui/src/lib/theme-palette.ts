@@ -2,6 +2,7 @@ import type { Settings, ThemePalette } from "../../../protocol/src/lib/settings"
 
 const MANAGED_CSS_VARS = [
   "--surface",
+  "--sidebar-bg",
   "--base",
   "--surface-2",
   "--soft",
@@ -54,10 +55,12 @@ export function computeThemeVariables(palette: ThemePalette, isDark: boolean): R
     out["--user-bg"] = bg;
     out["--surface"] = bg;
     if (isDark) {
+      out["--sidebar-bg"] = `color-mix(in srgb, ${bg} 76%, #000000)`;
       out["--base"] = `color-mix(in srgb, ${bg} 82%, #000000)`;
       out["--surface-2"] = `color-mix(in srgb, ${bg} 92%, #ffffff)`;
       out["--soft"] = `color-mix(in srgb, ${bg} 86%, #ffffff)`;
     } else {
+      out["--sidebar-bg"] = `color-mix(in srgb, ${bg} 96%, #000000)`;
       out["--base"] = `color-mix(in srgb, ${bg} 95%, #000000)`;
       out["--surface-2"] = `color-mix(in srgb, ${bg} 98%, #000000)`;
       out["--soft"] = `color-mix(in srgb, ${bg} 93%, #000000)`;

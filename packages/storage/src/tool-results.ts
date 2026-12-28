@@ -3,9 +3,19 @@ import { estimateTokens } from "../../protocol/src/lib/tokens";
 import { db } from "./db";
 import { resolveReadableSession } from "./history";
 
-const INLINE_TOKENS = 1_200;
+const INLINE_TOKENS = 3_500;
+/** 委派结果仍维持紧凑阈值，避免多分支大 JSON 灌爆父模型上下文（由结构化分支预览承接）。 */
+const INLINE_TOKENS_DELEGATION = 1_200;
+/** 文件/检索类工具采用更高内联阈值，避免单次 read_file 结果立刻退化为指针 ID 引发多轮分页回读。 */
+const INLINE_TOKENS_BY_TOOL: Record<string, number> = {
+  read_file: 10_000,
+  read_document: 6_000,
+  grep: 6_000,
+  glob: 6_000,
+  list_files: 6_000,
+};
 const DELEGATION_PREVIEW_TOKENS = 780;
-export const TOOL_RESULT_PAGE_CHARS = 2_000;
+export const TOOL_RESULT_PAGE_CHARS = 12_000;
 export const delegationResultTools = new Set(["research", "delegate_tasks", "recover_subagent_tasks", "manage_agents"]);
 const fieldsByTool: Record<string, readonly string[]> = {
   calculator: ["expression", "result", "value", "unit"],
@@ -77,7 +87,10 @@ function extractDelegationFields(name: string, content: string, fields: ResultFi
 
 /** 长结果只做一次结构化提取，并和正文通过同一条消息提交。 */
 export function describeToolResult(name: string, content: string): StoredMessage["toolResult"] {
-  if (estimateTokens(content) <= INLINE_TOKENS) return;
+  const inlineLimit = delegationResultTools.has(name)
+    ? INLINE_TOKENS_DELEGATION
+    : (INLINE_TOKENS_BY_TOOL[name] ?? INLINE_TOKENS);
+  if (estimateTokens(content) <= inlineLimit) return;
   const fields: ResultFields = { chars: content.length };
   if (delegationResultTools.has(name)) {
     extractDelegationFields(name, content, fields);

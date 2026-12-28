@@ -32,6 +32,7 @@ import { RETRYABLE_TASK_STATUSES } from "../../subagent-contract/src/progress-bl
 import { EXECUTION_TOOLS, MAX_TASK_TIMEOUT_MS, MIN_TASK_TIMEOUT_MS } from "../../subagent-contract/src/role-budget";
 import { mayHaveWritten, recoverable, type ResearchContext, type RunningTask } from "../../subagent-recovery/src/runtime-types";
 import { referencedRevisionFile } from "../../subagent-child/src/scoped-tool-executor";
+import { splitAttachments } from "../../../protocol/src/lib/attachments";
 import { parseTaskContract, SubagentRequestError, taskReadScope, taskWriteScope, type SubagentModelOverride, type SubagentTaskTier } from "../../subagent-contract/src/task-contract";
 import { WriteLockCoordinator } from "./write-lock";
 import { canSafelyRecoverWrites, verifyTaskWrites } from "../../subagent-recovery/src/write-verification";
@@ -127,9 +128,15 @@ export class WorkflowEngine {
     return this.writeLocks.trackParentWrite(this.running, owner, filePath, includeDescendants);
   }
 
-  continueTask(message: string, file: string | undefined, ctx: ResearchContext, origin: TaskOrigin & { retryOf: string }) {
+  continueTask(
+    message: string,
+    file: string | undefined,
+    ctx: ResearchContext,
+    origin: TaskOrigin & { retryOf: string },
+    modelOverride?: SubagentModelOverride | null,
+  ) {
     settleInterrupted(ctx);
-    return this.single(ctx, () => this.prepare({}, ctx, origin, { message, file }));
+    return this.single(ctx, () => this.prepare({}, ctx, origin, { message, file, modelOverride }));
   }
 
   startPlan(input: Record<string, unknown>, ctx: ResearchContext, origin: TaskOrigin, parent: ParentDelegation) {
@@ -251,7 +258,7 @@ export class WorkflowEngine {
     input: unknown,
     ctx: ResearchContext,
     origin: TaskOrigin,
-    followup?: { message: string; file?: string },
+    followup?: { message: string; file?: string; modelOverride?: SubagentModelOverride | null },
     queuedDependencyIds?: string[],
     assignment?: TaskRecord["assignment"],
     verifiedWrites?: readonly FileWriteVerification[],
@@ -289,9 +296,14 @@ export class WorkflowEngine {
     const savedReadScope = revisionFile && wasWriter
       ? (prior?.assignment?.readScope ?? { paths: taskReadScope(retryContract!), contextFiles: retryContract!.contextFiles })
       : undefined;
-    const followupPaths = readOnlyFollowup && prior?.assignment?.readScope
+    const baseFollowupPaths = readOnlyFollowup && prior?.assignment?.readScope
       ? prior.assignment.readScope.paths
       : revisionFile && wasWriter ? [revisionFile.shown] : taskReadScope(retryContract ?? { task: "" });
+    // 用户在续聊里新上传的图片/附件必须放通读取权限，否则限定范围的子 Agent 无法读取新附件。
+    const attachedFiles = followup ? splitAttachments(followup.message).files : [];
+    const followupPaths = baseFollowupPaths?.length && attachedFiles.length
+      ? [...new Set([...baseFollowupPaths, ...attachedFiles])]
+      : baseFollowupPaths;
     const followupContextFiles = !revisionFile && wasWriter
       ? (prior?.assignment?.readScope ? prior.assignment.readScope.contextFiles : retryContract!.contextFiles)
       : undefined;
@@ -301,7 +313,7 @@ export class WorkflowEngine {
       name: subagentName(retryContract),
       access: "readonly",
       modelTier: retryContract.modelTier,
-      modelOverride: retryContract.modelOverride,
+      modelOverride: followup.modelOverride === undefined ? retryContract.modelOverride : (followup.modelOverride ?? undefined),
       budget: retryContract.budget,
       readScope: followupPaths,
       tools: wasWriter

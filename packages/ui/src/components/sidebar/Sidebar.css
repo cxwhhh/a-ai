@@ -1,9 +1,9 @@
-/* ============ 左栏：与中栏同色，右侧一条细线分隔（Sidebar.tsx） ============ */
+/* ============ 左栏：沉降导航层（--sidebar-bg），右侧细线分隔主对话区（Sidebar.tsx） ============ */
 .side {
   width: var(--side-w); flex: none;
   display: flex; flex-direction: column;
   position: relative; z-index: 3;
-  background: var(--surface);
+  background: var(--sidebar-bg);
   box-shadow: 1px 0 0 var(--edge);
   padding: 10px 8px;
   gap: 2px;

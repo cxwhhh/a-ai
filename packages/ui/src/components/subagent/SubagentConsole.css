@@ -1,28 +1,66 @@
 .subagent-console {
   display: flex; flex-direction: column; flex: 1; min-height: 0;
 }
+
+/* 顶部管理标题栏与新建子 Agent 入口 */
+.sc-head {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 14px; border-bottom: 1px solid var(--edge);
+  background: var(--surface-2);
+}
+.sc-head-title {
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--fg);
+}
+.sc-head-title h2 { margin: 0; font-size: 13.5px; font-weight: 560; }
+.sc-head-actions { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.sc-count-pill {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 18px; height: 18px; padding: 0 6px; border-radius: 999px;
+  background: var(--soft); color: var(--fg-2);
+  font-size: 11px; font-weight: 550; line-height: 1;
+}
+.sc-back { margin-left: -6px; }
+.sc-back svg { transform: rotate(180deg); }
+
 .sc-scroll {
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
-  display: flex; flex-direction: column; padding: 8px 10px 12px;
+  padding: 12px;
 }
-.sc-error { color: var(--danger); margin: 4px 6px 8px; }
+.sc-error { color: var(--danger); margin: 0; }
 
-/* 居中极简空状态引导（对齐主对话欢迎页心智） */
+/* 统计总览卡片网格 */
+.sc-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+}
+.sc-stat-card {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 11px 12px; border-radius: 10px;
+  background: var(--surface); border: 1px solid var(--edge);
+}
+.sc-stat-label { font-size: 11.5px; color: var(--fg-3); }
+.sc-stat-value { font-size: 18px; font-weight: 600; color: var(--fg); line-height: 1.2; }
+.sc-stat-sub { font-size: 11px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sc-add { font-weight: 550; color: var(--ok); }
+.sc-del { font-weight: 550; color: var(--danger); }
+
+/* 居中极简空状态引导 */
 .sc-welcome {
-  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
-  padding: 24px 20px; text-align: center;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 26px 20px; text-align: center;
 }
 .sc-welcome-ico {
-  display: grid; place-items: center; width: 42px; height: 42px; margin-bottom: 12px;
-  border-radius: 12px; background: var(--soft); color: var(--fg-2);
+  display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: 10px;
+  border-radius: 11px; background: var(--soft); color: var(--fg-2);
 }
-.sc-welcome-title { margin: 0 0 6px; font-size: 14px; font-weight: 560; color: var(--fg); }
-.sc-welcome-sub { margin: 0; font-size: 12.5px; color: var(--fg-3); line-height: 1.55; max-width: 240px; }
+.sc-welcome-title { margin: 0 0 5px; font-size: 13.5px; font-weight: 560; color: var(--fg); }
+.sc-welcome-sub { margin: 0; font-size: 12px; color: var(--fg-3); line-height: 1.55; max-width: 280px; }
 
 /* 待审批置顶条 */
 .sc-approval-banner {
-  display: flex; align-items: center; gap: 8px; width: 100%;
-  margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; text-align: left;
+  display: flex; align-items: center; gap: 8px; width: 100%; margin-bottom: 10px;
+  padding: 8px 10px; border-radius: 8px; text-align: left;
   font-size: 12.5px; color: var(--danger);
   background: color-mix(in srgb, var(--danger) 8%, transparent);
   border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
@@ -31,27 +69,16 @@
 .sc-approval-banner span { flex: 1; min-width: 0; }
 .sc-approval-banner b { flex: none; font-size: 12px; font-weight: 560; }
 
-/* 扁平极简会话列表 */
-.sc-list { display: flex; flex-direction: column; gap: 1px; }
-.sc-item {
-  position: relative; display: flex; align-items: center;
-  border-radius: 8px; background: transparent;
-  transition: background 0.1s;
-}
-.sc-item:hover { background: var(--hover); }
+/* 沿用线程汇总的 list 行高、分隔线和悬停色，行内操作与打开线程的按钮平级。 */
+.sc-list { margin: 0; padding: 0; list-style: none; }
+.sc-list .sc-item { display: flex; align-items: center; gap: 6px; }
 .sc-item.tone-approval { background: color-mix(in srgb, var(--danger) 5%, transparent); }
-.sc-item-main {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;
-  padding: 9px 10px; text-align: left;
-}
-.sc-item-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.sc-glyph { flex: none; display: grid; place-items: center; color: var(--fg-2); }
-.sc-glyph svg { display: block; }
-.sc-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; color: var(--fg); }
+.sc-item-main { flex: 1; min-width: 0; text-align: left; }
+.sc-item-main .out-name { flex: 1; min-width: 0; }
 
 .sc-status {
   flex: none; display: inline-flex; align-items: center; gap: 5px;
-  font-size: 11px; font-weight: 500; white-space: nowrap; color: var(--fg-2);
+  font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--fg-2);
 }
 .sc-status i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .sc-status.tone-approval, .sc-status.tone-err { color: var(--danger); }
@@ -63,58 +90,43 @@
 @keyframes sc-pulse { 50% { opacity: 0.35; } }
 
 .sc-item-meta {
-  display: flex; align-items: center; gap: 5px; padding-left: 23px;
+  display: flex; align-items: center; gap: 5px; white-space: nowrap;
   font-size: 11px; color: var(--fg-3);
 }
 .sc-meta-sep { opacity: 0.5; }
 
+@container (max-width: 500px) {
+  .sc-item-meta { display: none; }
+}
 .sc-item-actions {
-  flex: none; display: flex; align-items: center; gap: 2px; padding-right: 6px;
+  flex: none; min-width: 26px; display: inline-flex; align-items: center; gap: 2px;
   opacity: 0; transition: opacity 0.1s;
 }
+.sc-item-actions .icon-btn { width: 26px; height: 26px; border-radius: 6px; }
 .sc-item:hover .sc-item-actions, .sc-item:focus-within .sc-item-actions, .sc-item.tone-approval .sc-item-actions {
   opacity: 1;
 }
+@media (hover: none) { .sc-item-actions { opacity: 1; } }
 .sc-link-action {
   padding: 2px 6px; border-radius: 5px; font-size: 11.5px; font-weight: 550;
   color: var(--fg-2); background: transparent;
 }
 .sc-link-action.danger { color: var(--danger); }
 .sc-link-action:hover { background: var(--active); }
-.sc-more { width: 100%; justify-content: center; margin-top: 8px; }
+.sc-more { width: calc(100% - 12px); justify-content: center; margin: 8px 6px; }
 
-/* 底部固定输入框（对齐主对话 ComposerBar 风格） */
-.sc-composer-wrap {
-  flex: none; padding: 8px 12px 12px; background: var(--surface-2);
+/* 总体文件管理 */
+.sc-file-seg { width: fit-content; margin-bottom: 8px; }
+.sc-file-list { display: flex; flex-direction: column; gap: 2px; }
+.sc-file-row {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  padding: 7px 9px; border-radius: 7px; text-align: left;
+  transition: background 0.1s;
 }
-/* 子 Agent 输入框位于主聊天容器之外，需显式覆盖 .composer 的 flex 布局，与主对话圆角输入卡保持一致 */
-.composer.prompt-composer.sc-composer {
-  display: block; max-width: none; margin: 0; padding: 11px;
-  border: 1px solid var(--edge); border-radius: 22px;
-  background: var(--surface);
-  box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-card);
-}
-.composer.prompt-composer.sc-composer:focus-within {
-  border-color: color-mix(in srgb, var(--fg) 7%, var(--edge));
-}
-.sc-composer [data-slot="input-group"] {
-  display: grid; width: 100%; min-width: 0; gap: 4px;
-}
-.sc-composer textarea {
-  display: block; width: 100%; min-width: 0; resize: none; border: 0; outline: 0;
-  background: transparent; padding: 4px 3px; field-sizing: content;
-  color: var(--fg); font-size: var(--chat-fs); line-height: 1.55;
-  min-height: 1.5lh; max-height: 180px;
-}
-.sc-toolbar-end { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; padding-top: 2px; min-width: 0; }
-.sc-toolbar-right { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; min-width: 0; }
-.sc-send-btn { flex: none; border-radius: 999px; }
-.sc-role-btn {
-  height: 24px; padding: 0 8px; border-radius: 6px;
-  font-size: 11.5px; color: var(--fg-2); background: transparent; border: 0;
-  transition: background 0.12s, color 0.12s;
-}
-.sc-role-btn:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
-.sc-role-btn:disabled { opacity: 0.45; }
+.sc-file-row:hover { background: var(--hover); }
+.sc-file-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.sc-file-name { font-size: 12.5px; font-weight: 500; color: var(--fg); }
+.sc-file-sub { font-size: 11px; color: var(--fg-3); }
+.sc-file-stat { flex: none; display: inline-flex; gap: 5px; font: 11px var(--mono); }
 
 @media (prefers-reduced-motion: reduce) { .sc-status.tone-active i { animation: none; } }

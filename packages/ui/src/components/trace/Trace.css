@@ -170,10 +170,67 @@
   border-color: color-mix(in srgb, var(--fg) 22%, var(--edge));
   color: var(--fg); background: var(--soft);
 }
+.trace-steps-pill.done {
+  color: var(--fg);
+}
 .trace-steps-ring {
-  width: 10px; height: 10px; border-radius: 50%; flex: none;
-  border: 1.5px solid color-mix(in srgb, var(--fg-3) 45%, transparent);
-  border-top-color: var(--fg);
+  width: 14px; height: 14px; flex: none;
+  display: inline-grid; place-items: center;
+}
+.trace-steps-ring svg {
+  width: 14px; height: 14px; display: block; overflow: visible;
+}
+.trace-steps-track {
+  fill: none;
+  stroke: color-mix(in srgb, var(--fg-3) 35%, transparent);
+  stroke-width: 1.75;
+}
+.trace-steps-arc {
+  fill: transparent;
+  stroke: var(--fg);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.38s cubic-bezier(0.22, 1, 0.36, 1), fill 0.24s ease, opacity 0.2s ease;
+}
+/* 0% 时隐藏进度弧，避免 round linecap 在 12 点位置留下孤立圆点 */
+.trace-steps-arc.empty { opacity: 0; }
+.trace-steps-spin {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  opacity: 0.45;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+  animation: ring-spin 1.1s linear infinite;
+}
+.trace-steps-spin.solo { opacity: 0.92; }
+.trace-steps-ring.complete .trace-steps-track { opacity: 0; }
+.trace-steps-ring.complete .trace-steps-arc {
+  fill: var(--fg);
+  stroke-dashoffset: 0;
+}
+.trace-steps-check {
+  fill: none;
+  stroke: var(--surface-2);
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 0;
+  animation: steps-check-draw 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.trace-steps-pill:hover .trace-steps-check,
+.trace-steps-pill.open .trace-steps-check {
+  stroke: var(--soft);
+}
+@keyframes steps-check-draw {
+  from { stroke-dashoffset: 100; opacity: 0; }
+  to { stroke-dashoffset: 0; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .trace-steps-spin, .trace-steps-check { animation: none; }
+  .trace-steps-arc { transition: none; }
 }
 .trace-plan-card {
   margin-top: 6px; padding: 9px 13px;

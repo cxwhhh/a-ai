@@ -187,12 +187,17 @@ flowchart LR
 
 <a id="workspace-threads"></a>
 
-### 2026-12-26 · 已接入的工作台线程视图（7acf541 + dbb6121）
+### 2026-12-28 · 已接入的工作台线程视图（c805ad3 工作区）
 
 ```mermaid
 flowchart LR
   subgraph A["Stage I · 工作台"]
     List[SubagentConsole] --> Store[useSubagentSession]
+    List --> Mode{view}
+    Mode --> Threads[线程列表]
+    Mode --> Files[文件树或产出]
+    Mode --> Stats[已载入线程统计]
+    Threads -->|打开线程| Detail
     Detail[SubagentConversation]
   end
   subgraph B["Stage II · 会话授权"]
@@ -216,6 +221,8 @@ flowchart LR
   classDef gate fill:#FFFBEB,stroke:#D97706,color:#78350F
   classDef data fill:#F5F3FF,stroke:#7C3AED,color:#4C1D95
   class List,Detail,Store ui
+  class Mode gate
+  class Threads,Files,Stats data
   class Get,Patch gate
   class Runtime,DB data
   style A stroke-dasharray:5 3

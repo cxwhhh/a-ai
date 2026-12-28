@@ -26,7 +26,9 @@ import { ContextPopover } from "./ContextPopover";
 import { buildSessionContext } from "./session-context";
 import { QuickOpenModal } from "./QuickOpenModal";
 import {
+  createBrowserSearchTab,
   createBrowserTab,
+  createDraftSubagentTab,
   initialWorkbenchState,
   singletonTab,
   tabFromView,
@@ -124,6 +126,9 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   }, []);
   const openBrowserUrl = useCallback((url: string) => {
     dispatchWorkbench({ type: "OPEN_TAB", tab: createBrowserTab(url) });
+  }, []);
+  const openBrowserSearch = useCallback((query: string) => {
+    dispatchWorkbench({ type: "OPEN_TAB", tab: createBrowserSearchTab(query) });
   }, []);
   const openTerminal = useCallback((terminalId?: string) => {
     dispatchWorkbench({
@@ -1222,7 +1227,9 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
             onOpenModule={openModule}
             onOpenView={openView}
             onOpenSubagent={openSubagent}
+            onNewSubagent={() => dispatchWorkbench({ type: "OPEN_TAB", tab: createDraftSubagentTab() })}
             onOpenBrowser={openBrowserUrl}
+            onSearchWeb={openBrowserSearch}
             onLinkedViewChange={(tabId, view) => dispatchWorkbench({ type: "SET_LINKED_VIEW", tabId, view })}
             onUpdateTabCache={(tabId, patch) => dispatchWorkbench({ type: "UPDATE_TAB_CACHE", tabId, patch })}
             onToggleMaximize={() => dispatchWorkbench({ type: "TOGGLE_MAXIMIZE" })}

@@ -57,9 +57,14 @@ export function fieldLang(key: string, lang?: string) {
   return "plaintext";
 }
 
+/** 剥离子 Agent 成功工具回执开头的证据编号前缀（如 "[E1.2]\n"），使 JSON 解析与结果展示兼容子/父双端。 */
+export function stripEvidencePrefix(s: string): string {
+  return s.replace(/^\[E\d+\.\d+\]\r?\n/, "");
+}
+
 export function parse(s: string): TraceRecord {
   try {
-    const v = JSON.parse(s);
+    const v = JSON.parse(stripEvidencePrefix(s));
     return v && typeof v === "object" ? v : { value: v };
   } catch {
     return {};
@@ -143,4 +148,67 @@ export function waitingModel(assistants: StoredMessage[], calls: ToolCall[], res
   if (a.durationMs === undefined) return false;
   if (!a.toolCalls?.length) return false;
   return a.toolCalls.every((c) => results.has(c.id)) && !calls.some((c) => running[c.id] && !results.has(c.id));
+}
+
+export interface PlanTodoItem {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+export interface StepsProgressState {
+  done: number;
+  total: number;
+  percent: number;
+  complete: boolean;
+  spinning: boolean;
+  label: string;
+}
+
+function normalizeTodoItems(raw: unknown): PlanTodoItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+    .map((item) => ({
+      content: str(item.content).trim(),
+      status: (item.status === "completed" || item.status === "in_progress" ? item.status : "pending") as PlanTodoItem["status"],
+    }))
+    .filter((item) => item.content);
+}
+
+/**
+ * 提取本轮最新一次 todo_write 的步骤清单。
+ * 优先读取 toolCalls（若为空数组则回退 drafts，避免流式草稿被空数组遮蔽）；
+ * 当服务端已完成并返回规范化回执时，优先使用 tool result 里的 todos。
+ */
+export function extractPlanTodos(
+  assistants: StoredMessage[],
+  results: Map<string, StoredMessage>,
+): PlanTodoItem[] {
+  let latest: PlanTodoItem[] = [];
+  for (const a of assistants) {
+    const entries = a.toolCalls?.length ? a.toolCalls : (a.drafts ?? []);
+    for (const entry of entries) {
+      if (entry.name !== "todo_write") continue;
+      const callId = "id" in entry && typeof entry.id === "string" ? entry.id : undefined;
+      const toolRes = callId ? results.get(callId) : undefined;
+      const fromResult = toolRes ? normalizeTodoItems(parse(toolRes.content).todos) : [];
+      const items = fromResult.length ? fromResult : normalizeTodoItems(parsePartial(entry.arguments).todos);
+      if (items.length) latest = items;
+    }
+  }
+  return latest;
+}
+
+/**
+ * 计算步骤进度胶囊的圆环填充比例、动态旋转态与完成态文案。
+ * 仅在运行中且未全部完成时开启旋转弧，避免历史或提前终止轮次永久旋转。
+ */
+export function stepsProgress(done: number, total: number, live: boolean): StepsProgressState {
+  const safeTotal = Math.max(0, Math.floor(total));
+  const safeDone = Math.max(0, Math.min(safeTotal, Math.floor(done)));
+  const complete = safeTotal > 0 && safeDone === safeTotal;
+  const percent = safeTotal === 0 ? 0 : complete ? 100 : Math.round((safeDone / safeTotal) * 100);
+  const spinning = Boolean(live) && safeTotal > 0 && !complete;
+  const label = `${safeDone}/${safeTotal} ${safeTotal === 1 ? "step" : "steps"}`;
+  return { done: safeDone, total: safeTotal, percent, complete, spinning, label };
 }

@@ -690,3 +690,13 @@ manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 repl
 | `packages/subagent/subagent-recovery/src/ownership-claim.ts` · `listSubagentThreads` 返回项 | 新增 `parentCallId`、`taskKey`、`writtenPaths`、`artifactIds` | 供前端 `DelegationDispatchCards` 与 `SubagentConversation` 产出栏渲染任务归属、写入文件与 HTML/应用产物列表；缺省值向后兼容旧记录。 |
 | `packages/subagent/subagent-contract/src/task-contract.ts` · `DELEGATE_SPEC` | 保留 `dispatch: "all" \| "async"`、`dependsOn`、`writeScope` / `readScope`（文件或目录）、内联 `context`、`modelTier`；移除 `background`、`channel`、`feedbackTo`、`startWhen`、`fallbackKey`、`requiredFactKeys` | 模型可见工具协议；同步移除 `RESEARCH_SPEC` 与 `SIGNAL_SPEC`。 |
 | `packages/subagent/subagent-contract/src/result-contract.ts` · `TaskResult` | 支持最高 16,000 字符自由自然文本摘要与 `artifactIds` | 不再强制结构化取证 JSON、`factKeys`、`quote` 或 `reviewCandidate` 校验；支持真实网页/代码交付。 |
+
+## 2026-12-28 · 管理页局部状态（c805ad3 工作区）
+
+`packages/ui/src/components/subagent/SubagentConsole.tsx` 持有以下 React 状态，均为必有值，仅在当前组件实例内修改。卸载后重建，不进工作台持久化快照、服务端或模型。
+
+| 名称 | 类型和初值 | 写入与消费 |
+| --- | --- | --- |
+| view | `"threads" \| "files" \| "stats"`，初值 threads | 文件夹和统计按钮切换，再点当前按钮或左侧返回键回到列表。正文互斥，切换时重置滚动容器。 |
+| fileTab | `"tree" \| "outputs"`，初值 tree | 文件分段按钮决定展示 FileTree 或产出与变更。离开文件视图保留分段值，卸载文件树会清空展开状态。 |
+| treeRev | `number`，初值 0 | 刷新时加一，和父组件 refreshKey 拼接后交给 FileTree。目录组件卸载会取消 useFile 请求。 |

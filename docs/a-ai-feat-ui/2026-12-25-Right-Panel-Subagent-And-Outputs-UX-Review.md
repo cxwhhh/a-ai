@@ -135,3 +135,7 @@ flowchart LR
 | **P0** | 架构止血 | 收敛右侧状态为 `RightWorkbenchFSM`；规范化三栏 Header 布局（去除 `.over-panel` 漂移与 `Esc`/`×` 语义冲突）；将子 Agent 审批接入全局告警 |
 | **P1** | 体验核心 | 合并 `SubagentThreads` 与 `SubagentTasks` 为 Master-Detail 视图；取消全屏 `<dialog>` 改为非模态联动分屏并显式化 `revisionPath`；解耦 Canvas 三态（Preview / Source / Diff） |
 | **P2** | 能力跃升 | 引入多文档 Tab Strip（Keep-Alive）；子 Agent SSE 事件推送替代短轮询；产出物 ↔ 对话轮次的双向锚定与版本历史对比 |
+
+## 2026-12-28 · 工作区进度（c805ad3）
+
+已验收管理页默认 list、文件与统计原位切换、加号创建入口和既有页签数量稳定。浏览器改为右栏接收隔离 Chromium 的真实画面，已用受控网页验证新窗链接回到当前视口、后退和中文输入。公网“你好”触发引擎验证，真实搜索结果点击仍待用户确认。此记录不代表 SSE、常驻浏览历史或版本对比已完成。

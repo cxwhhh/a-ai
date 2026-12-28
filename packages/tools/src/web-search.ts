@@ -19,7 +19,78 @@ export interface Hit {
   snippet: string;
 }
 
+export interface InternetSearchOptions {
+  maxResults?: number;
+  signal?: AbortSignal;
+  googleTimeoutMs?: number;
+  baiduTimeoutMs?: number;
+}
+
+export interface InternetSearchResult {
+  query: string;
+  results: Hit[];
+}
+
 type EngineName = "google-api" | "tavily" | "brave" | "google" | "baidu";
+
+function sanitizeSearchHits(raw: Hit[], max: number): Hit[] {
+  const out: Hit[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    const title = String(item.title ?? "").trim();
+    const url = String(item.url ?? "").trim();
+    if (!title || !url || seen.has(url)) continue;
+    if (!URL.canParse(url)) continue;
+    const protocol = new URL(url).protocol;
+    if (protocol !== "http:" && protocol !== "https:") continue;
+    seen.add(url);
+    out.push({ title, url, snippet: String(item.snippet ?? "").trim() });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
+ * 供前端浏览器工作台使用的静默互联网搜索：
+ * 固定优先 Google（配置 GOOGLE_SEARCH_API_KEY + GOOGLE_SEARCH_CX 时走官方 JSON API，否则走网页 HTML）；
+ * Google 超时、网络异常、触发人机验证或返回空结果时，在后端静默切换百度。
+ * 返回值与失败文案均不暴露当前引擎或切换过程，避免前端感知底层切换逻辑。
+ */
+export async function searchInternetGoogleFirst(
+  query: string,
+  options?: InternetSearchOptions,
+): Promise<InternetSearchResult> {
+  const q = String(query ?? "").trim();
+  if (!q) throw new Error("请输入搜索关键词");
+  if (q.length > 500) throw new Error("搜索关键词过长");
+  const n = Math.min(Math.max(1, Math.floor(Number(options?.maxResults) || 10)), 10);
+  const googleTimeoutMs = options?.googleTimeoutMs ?? 6_000;
+  const baiduTimeoutMs = options?.baiduTimeoutMs ?? 10_000;
+
+  const googleProvider: (q: string, n: number, signal: AbortSignal) => Promise<Hit[]> =
+    process.env.GOOGLE_SEARCH_API_KEY && process.env.GOOGLE_SEARCH_CX ? googleApi : googleHtml;
+  const chain: { run: (q: string, n: number, signal: AbortSignal) => Promise<Hit[]>; timeoutMs: number }[] = [
+    { run: googleProvider, timeoutMs: googleTimeoutMs },
+    { run: baidu, timeoutMs: baiduTimeoutMs },
+  ];
+
+  for (const provider of chain) {
+    if (options?.signal?.aborted) throw options.signal.reason ?? new Error("搜索已取消");
+    const timeout = AbortSignal.timeout(provider.timeoutMs);
+    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+    try {
+      const results = sanitizeSearchHits(await provider.run(q, n, signal), n);
+      if (results.length > 0) {
+        return { query: q, results };
+      }
+    } catch (err) {
+      if (options?.signal?.aborted) throw err;
+      // 静默回退到下一个引擎，不向调用方透出底层切换细节。
+    }
+  }
+
+  throw new Error("暂时无法获取搜索结果，请检查网络连接后重试");
+}
 
 function searchSettings() {
   return process.env.A_DESKTOP === "1" ? "桌面应用的「打开设置文件 a-ai.env」" : "服务端的搜索环境变量（源码启动读取 .env.local）";

@@ -17,6 +17,7 @@ import {
   IThreads,
 } from "../shared/Icons";
 import { subagentStatusLabels } from "../subagent/SubagentTasks";
+import { parseBrowserInput } from "./browser-search";
 import type { SessionContextSummary } from "./session-context";
 import "./NewTabPage.css";
 
@@ -24,13 +25,13 @@ interface SearchHit {
   id: string;
   label: string;
   sub: string;
-  icon: "file" | "output" | "subagent" | "url";
+  icon: "file" | "output" | "subagent" | "url" | "search";
   run(): void;
 }
 
 /**
  * 图三：浏览器式新建标签页启动器（New Tab Launcher Page）。
- * - 上方 Omnibox：统一检索文件/产出/子 Agent，或输入路径与 HTTP(S) URL 直接打开。
+ * - 关键词在右栏加载真实搜索页，也支持打开网址与检索文件、产出和子 Agent。
  * - 下方 Open 模块卡片：平铺全部可用模块，点击原地替换当前空白 New Tab。
  */
 export function NewTabPage(props: {
@@ -42,41 +43,51 @@ export function NewTabPage(props: {
   onOpenView(view: View, title?: string, turnId?: string): void;
   onOpenSubagent(task: { id: string; name: string }): void;
   onOpenBrowser(url: string): void;
+  onSearchWeb(query: string): void;
 }) {
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const [error, setError] = useState("");
 
   const trimmed = query.trim();
-  const isUrl = /^[a-z][a-z\d+.-]*:/i.test(trimmed) || trimmed.startsWith("//");
 
   const hits = useMemo<SearchHit[]>(() => {
     if (!trimmed) return [];
     const kw = trimmed.toLowerCase();
+    const parsed = parseBrowserInput(trimmed, { allowBareDomain: true });
     const list: SearchHit[] = [];
 
-    if (isUrl) {
+    if (parsed.kind === "url") {
       list.push({
         id: "direct:url",
-        label: `在 Browser 页签打开 ${trimmed}`,
+        label: `打开网址：${parsed.url}`,
         sub: "网页",
         icon: "url",
-        run() {
-          const parsed = URL.canParse(trimmed) ? new URL(trimmed) : null;
-          if (!parsed || !["http:", "https:"].includes(parsed.protocol) || !/^https?:\/\//i.test(trimmed)) {
-            setError("请输入以 http:// 或 https:// 开头的网址");
-            return;
-          }
-          props.onOpenBrowser(parsed.href);
-        },
+        run: () => props.onOpenBrowser(parsed.url),
       });
-    } else if (props.fileSessionId) {
       list.push({
-        id: "direct:path",
-        label: `打开路径：${trimmed}`,
-        sub: "工作区",
-        icon: "file",
-        run: () => props.onOpenView({ type: "file", path: trimmed }, trimmed.split("/").pop() || trimmed),
+        id: "direct:web-search",
+        label: `搜索「${trimmed}」`,
+        sub: "互联网搜索",
+        icon: "search",
+        run: () => props.onSearchWeb(trimmed),
+      });
+    } else if (parsed.kind === "invalid-url") {
+      list.push({
+        id: "direct:url",
+        label: `打开网址：${trimmed}`,
+        sub: "网页",
+        icon: "url",
+        run: () => setError(parsed.error),
+      });
+    } else if (parsed.kind === "search") {
+      // 默认首项保持为互联网搜索，确保直接回车或点击箭头按钮即发起搜索。
+      list.push({
+        id: "direct:web-search",
+        label: `搜索「${trimmed}」`,
+        sub: "互联网搜索",
+        icon: "search",
+        run: () => props.onSearchWeb(trimmed),
       });
     }
 
@@ -117,8 +128,18 @@ export function NewTabPage(props: {
       });
     }
 
+    if (parsed.kind === "search" && props.fileSessionId) {
+      list.push({
+        id: "direct:path",
+        label: `打开路径：${trimmed}`,
+        sub: "工作区",
+        icon: "file",
+        run: () => props.onOpenView({ type: "file", path: trimmed }, trimmed.split("/").pop() || trimmed),
+      });
+    }
+
     return list.slice(0, 12);
-  }, [trimmed, isUrl, props]);
+  }, [trimmed, props]);
 
   const { context, threads } = props;
 
@@ -179,11 +200,12 @@ export function NewTabPage(props: {
             <input
               type="text"
               autoFocus
-              aria-label="搜索文件或输入网址"
-              placeholder="搜索文件、产出、子 Agent，或输入网址…"
+              aria-label="搜索网页、文件或输入网址"
+              placeholder="搜索网页，或输入网址、查找文件与产出…"
               value={query}
               onChange={(e) => { setQuery(e.target.value); setCursor(0); setError(""); }}
               onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return;
                 if (e.key === "ArrowDown" && hits.length) {
                   e.preventDefault();
                   setCursor((c) => (c + 1) % hits.length);
@@ -212,6 +234,7 @@ export function NewTabPage(props: {
                     onMouseEnter={() => setCursor(idx)} onClick={hit.run}>
                     <span className="nt-hit-ico">
                       {hit.icon === "subagent" ? <IThreads width={14} height={14} />
+                        : hit.icon === "search" ? <ISearch width={14} height={14} />
                         : hit.icon === "url" ? <IGlobe width={14} height={14} />
                         : hit.icon === "output" ? <IDocOutline width={14} height={14} />
                         : <KindIcon kind="file" />}

@@ -23,6 +23,8 @@
   flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
   font-size: 13.5px; color: var(--fg);
 }
+.nt-omni input:focus,
+.nt-omni input:focus-visible { outline: none; box-shadow: none; }
 .nt-omni input::placeholder { color: var(--fg-3); }
 .nt-go { width: 28px; height: 28px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); }
 .nt-go svg { transform: rotate(90deg); }

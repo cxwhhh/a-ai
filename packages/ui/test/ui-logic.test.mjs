@@ -75,6 +75,8 @@ const {
   summarize,
   currentPhase,
   waitingModel,
+  extractPlanTodos,
+  stepsProgress,
 } = loadTs("../src/components/trace/trace-helpers.ts");
 
 test("clampSidebarWidth 在最小与动态上限之间取整", () => {
@@ -614,9 +616,14 @@ test("computeThemeVariables 与 contrastTextFor 派生独立色板并保障对�
 
   const darkVars = computeThemeVariables({ preset: "slate-dark", background: "#24282E", foreground: "#D6D9DE", accent: "#89B4D4" }, true);
   assert.equal(darkVars["--surface"], "#24282E");
+  assert.equal(darkVars["--sidebar-bg"], "color-mix(in srgb, #24282E 76%, #000000)");
   assert.equal(darkVars["--fg"], "#D6D9DE");
   assert.equal(darkVars["--accent"], "#89B4D4");
   assert.equal(darkVars["--accent-fg"], "#0b0b0d");
+
+  const lightVars = computeThemeVariables({ preset: "custom", background: "#FAFAF9", foreground: "#1C1917", accent: "#2563EB" }, false);
+  assert.equal(lightVars["--surface"], "#FAFAF9");
+  assert.equal(lightVars["--sidebar-bg"], "color-mix(in srgb, #FAFAF9 96%, #000000)");
 });
 
 const { buildTurnRailNodes, expandTurnBar, TURN_RAIL_WINDOW } = loadTs("../src/components/chat/turn-rail-model.ts");
@@ -652,4 +659,235 @@ test("TurnRail 超出窗口时默认顶部折条底部为点，点击顶部条�
 
   const backToBottom = expandTurnBar(total, bottomBars[bottomBars.length - 1]);
   assert.equal(backToBottom, total - TURN_RAIL_WINDOW);
+});
+
+const { stripEvidencePrefix, parse: parseTraceJson } = loadTs("../src/components/trace/trace-helpers.ts");
+
+test("trace-helpers stripEvidencePrefix 与 parse 正确解析带证据编号前缀的子 Agent 工具回执", () => {
+  assert.equal(stripEvidencePrefix("[E1.2]\n{\"path\":\"a.ts\"}"), "{\"path\":\"a.ts\"}");
+  assert.equal(stripEvidencePrefix("[E12.3]\r\nhello"), "hello");
+  assert.equal(stripEvidencePrefix("{\"ok\":true}"), "{\"ok\":true}");
+  assert.deepEqual(parseTraceJson("[E2.1]\n{\"path\":\"demo/todo.html\",\"bytes\":128}"), {
+    path: "demo/todo.html",
+    bytes: 128,
+  });
+});
+
+const { parseBrowserInput, searchTabTitle } = loadTs("../src/components/workspace/browser-search.ts");
+const { createBrowserSearchTab } = loadTs("../src/components/workspace/workbench-fsm.ts");
+
+test("parseBrowserInput 区分搜索关键词、网址与非法协议", () => {
+  assert.deepEqual(parseBrowserInput("   "), { kind: "empty" });
+  assert.deepEqual(parseBrowserInput("东京天气"), { kind: "search", query: "东京天气" });
+  assert.deepEqual(parseBrowserInput("OpenAI"), { kind: "search", query: "OpenAI" });
+  assert.deepEqual(parseBrowserInput("docker: command not found"), { kind: "search", query: "docker: command not found" });
+  assert.deepEqual(parseBrowserInput("README.md"), { kind: "search", query: "README.md" });
+
+  assert.deepEqual(parseBrowserInput("https://example.com/a"), {
+    kind: "url",
+    url: "https://example.com/a",
+    title: "example.com",
+  });
+  assert.deepEqual(parseBrowserInput("http://localhost:3000"), {
+    kind: "url",
+    url: "http://localhost:3000/",
+    title: "localhost:3000",
+  });
+  assert.deepEqual(parseBrowserInput("www.github.com"), {
+    kind: "url",
+    url: "https://www.github.com/",
+    title: "www.github.com",
+  });
+  assert.deepEqual(parseBrowserInput("localhost:5173/test"), {
+    kind: "url",
+    url: "http://localhost:5173/test",
+    title: "localhost:5173",
+  });
+
+  // 裸域名：新建页默认按搜索处理，浏览器地址栏按网址打开
+  assert.deepEqual(parseBrowserInput("github.com/openai", { allowBareDomain: false }), {
+    kind: "search",
+    query: "github.com/openai",
+  });
+  assert.deepEqual(parseBrowserInput("github.com/openai", { allowBareDomain: true }), {
+    kind: "url",
+    url: "https://github.com/openai",
+    title: "github.com",
+  });
+
+  assert.equal(parseBrowserInput("javascript:alert(1)").kind, "invalid-url");
+  assert.equal(parseBrowserInput("ftp://example.com").kind, "invalid-url");
+
+  assert.equal(searchTabTitle("简短查询"), "简短查询");
+  assert.equal(searchTabTitle("一个非常非常非常非常非常非常非常非常长的互联网搜索关键词"), "一个非常非常非常非常非常非常非常非常长的互联网搜…");
+  const { searchPageUrl } = loadTs("../../protocol/src/browser.ts");
+  for (const [engine, host, key] of [["google", "www.google.com", "q"], ["baidu", "www.baidu.com", "wd"]]) {
+    const url = new URL(searchPageUrl(" 你好 & C++# ", engine));
+    assert.equal(url.host, host);
+    assert.deepEqual([...url.searchParams], [[key, "你好 & C++#"]]);
+  }
+});
+
+test("workbenchReducer 支持新标签页原地替换为互联网搜索页签并兼容旧预览地址", () => {
+  const nt = createNewTab("nt-1");
+  let state = workbenchReducer(initialWorkbenchState(), { type: "OPEN_NEW_TAB", tabId: nt.id });
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.activeTabId, "nt-1");
+
+  const searchTab = createBrowserSearchTab("TypeScript 5", "browser-s1");
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: searchTab });
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.activeTabId, "browser-s1");
+  assert.deepEqual(state.tabs[0], {
+    id: "browser-s1",
+    kind: "browser",
+    url: "",
+    searchQuery: "TypeScript 5",
+    title: "TypeScript 5",
+  });
+
+  // 旧页签可同时包含具体地址和原始搜索词，新版在隔离浏览器内部导航。
+  state = workbenchReducer(state, {
+    type: "UPDATE_TAB",
+    tabId: "browser-s1",
+    patch: { url: "https://www.typescriptlang.org/", title: "TypeScript" },
+  });
+  assert.equal(state.tabs[0].url, "https://www.typescriptlang.org/");
+  assert.equal(state.tabs[0].searchQuery, "TypeScript 5");
+
+  // 返回结果列表
+  state = workbenchReducer(state, {
+    type: "UPDATE_TAB",
+    tabId: "browser-s1",
+    patch: { url: "", title: searchTabTitle("TypeScript 5") },
+  });
+  assert.equal(state.tabs[0].url, "");
+  assert.equal(state.tabs[0].searchQuery, "TypeScript 5");
+});
+
+test("stepsProgress 计算步骤圆环进度、动态旋转态与单复数文案", () => {
+  assert.deepEqual(stepsProgress(0, 5, true), {
+    done: 0, total: 5, percent: 0, complete: false, spinning: true, label: "0/5 steps",
+  });
+  assert.deepEqual(stepsProgress(2, 5, true), {
+    done: 2, total: 5, percent: 40, complete: false, spinning: true, label: "2/5 steps",
+  });
+  assert.deepEqual(stepsProgress(5, 5, true), {
+    done: 5, total: 5, percent: 100, complete: true, spinning: false, label: "5/5 steps",
+  });
+  assert.deepEqual(stepsProgress(5, 5, false), {
+    done: 5, total: 5, percent: 100, complete: true, spinning: false, label: "5/5 steps",
+  });
+  assert.deepEqual(stepsProgress(3, 5, false), {
+    done: 3, total: 5, percent: 60, complete: false, spinning: false, label: "3/5 steps",
+  });
+  assert.deepEqual(stepsProgress(1, 1, false), {
+    done: 1, total: 1, percent: 100, complete: true, spinning: false, label: "1/1 step",
+  });
+  assert.deepEqual(stepsProgress(8, 5, true), {
+    done: 5, total: 5, percent: 100, complete: true, spinning: false, label: "5/5 steps",
+  });
+  assert.deepEqual(stepsProgress(0, 0, true), {
+    done: 0, total: 0, percent: 0, complete: false, spinning: false, label: "0/0 steps",
+  });
+});
+
+test("extractPlanTodos 优先使用 tool result，且空 toolCalls 不遮蔽流式 drafts", () => {
+  const results = new Map();
+  const draftAssistants = [
+    {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      toolCalls: [],
+      drafts: [{ name: "todo_write", arguments: '{"todos":[{"content":"读取文件","status":"in_progress"}]}' }],
+    },
+  ];
+  assert.deepEqual(extractPlanTodos(draftAssistants, results), [
+    { content: "读取文件", status: "in_progress" },
+  ]);
+
+  results.set("c1", {
+    id: "t1",
+    role: "tool",
+    toolCallId: "c1",
+    content: JSON.stringify({
+      todos: [
+        { content: "读取文件", status: "completed" },
+        { content: "修复样式", status: "completed" },
+      ],
+    }),
+  });
+  const doneAssistants = [
+    ...draftAssistants,
+    {
+      id: "a2",
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "c1", name: "todo_write", arguments: '{"todos":[{"content":"读取文件","status":"pending"}]}' }],
+    },
+  ];
+  assert.deepEqual(extractPlanTodos(doneAssistants, results), [
+    { content: "读取文件", status: "completed" },
+    { content: "修复样式", status: "completed" },
+  ]);
+});
+
+const { createDraftSubagentTab } = loadTs("../src/components/workspace/workbench-fsm.ts");
+
+test("workbenchReducer 支持草稿子 Agent 页签就地晋升为真实线程并去重", () => {
+  const draft = createDraftSubagentTab("subagent:draft:1");
+  let state = workbenchReducer(initialWorkbenchState(), { type: "OPEN_TAB", tab: draft });
+  assert.equal(state.activeTabId, "subagent:draft:1");
+  assert.equal(state.tabs.length, 1);
+
+  const realId = tabIdForSubagent("task-abc");
+  state = workbenchReducer(state, {
+    type: "UPDATE_TAB",
+    tabId: "subagent:draft:1",
+    patch: { id: realId, task: { id: "task-abc", name: "页面实现" }, title: "页面实现" },
+  });
+  assert.equal(state.activeTabId, realId);
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.tabs[0].title, "页面实现");
+
+  // 晋升目标已存在时自动去重，不保留重复标签页。
+  const draft2 = createDraftSubagentTab("subagent:draft:2");
+  state = workbenchReducer(state, { type: "OPEN_TAB", tab: draft2 });
+  assert.equal(state.tabs.length, 2);
+  state = workbenchReducer(state, {
+    type: "UPDATE_TAB",
+    tabId: "subagent:draft:2",
+    patch: { id: realId, task: { id: "task-abc", name: "页面实现" }, title: "页面实现" },
+  });
+  assert.equal(state.tabs.length, 1);
+  assert.equal(state.activeTabId, realId);
+});
+
+const { matchDelegationThreads } = loadTs("../src/components/chat/dispatch-match.ts");
+
+test("matchDelegationThreads 在线程倒序与缺少 taskKey 时仍严格一对一匹配，不重复绑定", () => {
+  const tasks = [
+    { keyId: "t1", rawName: "日志网页实现智能体", displayName: "日志网页实现智能体", rawTask: "实现中文写日志网页" },
+    { keyId: "t2", rawName: "质量审阅智能体", displayName: "质量审阅智能体", rawTask: "独立审阅日志网页" },
+  ];
+  // 模拟服务端倒序返回（后创建的审阅智能体排在数组第 0 位），且不含 taskKey
+  const threads = [
+    { id: "sub-review", name: "质量审阅智能体", createdAt: 200, status: "cancelled" },
+    { id: "sub-impl", name: "日志网页实现智能体", createdAt: 100, status: "running" },
+  ];
+  const matched = matchDelegationThreads(tasks, threads);
+  assert.equal(matched[0].matched?.id, "sub-impl");
+  assert.equal(matched[0].name, "日志网页实现智能体");
+  assert.equal(matched[1].matched?.id, "sub-review");
+  assert.equal(matched[1].name, "质量审阅智能体");
+
+  // 即使名称和 taskKey 都不匹配，也按 createdAt 升序一对一分配，绝不重复映射同一线程
+  const unnamedTasks = [
+    { keyId: "a", rawName: "", displayName: "任务 A", rawTask: "A" },
+    { keyId: "b", rawName: "", displayName: "任务 B", rawTask: "B" },
+  ];
+  const unnamedMatched = matchDelegationThreads(unnamedTasks, threads);
+  assert.equal(unnamedMatched[0].matched?.id, "sub-impl");
+  assert.equal(unnamedMatched[1].matched?.id, "sub-review");
 });

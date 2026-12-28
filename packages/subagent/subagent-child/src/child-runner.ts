@@ -165,6 +165,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     verification: verification.length ? verification.slice(-8) : undefined,
   });
 
+  let lastStreamCheckpointAt = 0;
   const checkpoint = () => {
     const unansweredMessages = chat.messages.slice(historyLength).filter(({ role }) => role === "user").slice(answeredGuidance);
     if (!checkpointTask(ctx, id, {
@@ -173,16 +174,20 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     }, activeLease)) {
       throw new Error("子任务所属会话已关闭");
     }
+    lastStreamCheckpointAt = Date.now();
   };
   chat.save = checkpoint;
 
-  // 流式片段只喂内存看门狗，不再每 2.5s 同步落盘 SQLite，显著降低长并发场景延迟。
+  // 思考与正文流式输出按 1200ms 节流落盘，使前端 900ms 轮询可实时展开查看思考过程且保持极低 SQLite 写频。
   const advance = (kind: ProgressKind) => {
     if (signal.aborted) return;
     watchdog.progress();
     const now = Date.now();
     progress.lastProgressAt = now;
     progress.lastProgressKind = kind;
+    if ((kind === "reasoning" || kind === "text") && now - lastStreamCheckpointAt >= 1200) {
+      checkpoint();
+    }
     if (kind === "text") progress.lastOutputAt = now;
   };
 

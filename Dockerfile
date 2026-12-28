@@ -19,7 +19,10 @@ COPY --from=docker:27-cli /usr/local/bin/docker /usr/local/bin/docker
 ARG PY_PACKAGES=""
 ARG PIP_INDEX_URL=""
 RUN if [ -n "$PY_PACKAGES" ]; then pip install --no-cache-dir ${PIP_INDEX_URL:+-i $PIP_INDEX_URL} $PY_PACKAGES; fi
-RUN useradd --uid 1000 --create-home app
+# 右栏用独立的无界面 Chromium 显示网页，运行时保持普通用户和浏览器沙箱。
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-wqy-microhei ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --uid 1000 --create-home app
 
 ENV NODE_ENV=production \
     PORT=3000 \

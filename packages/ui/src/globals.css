@@ -6,7 +6,8 @@
 
 :root {
   --base: #f5f5f6;        /* 底座：中栏工作区 */
-  --surface: #ffffff;     /* 上浮层：左栏、卡片、输入框 */
+  --surface: #ffffff;     /* 主工作面：中栏对话、卡片、输入框 */
+  --sidebar-bg: #f5f5f6;  /* 沉降导航层：左侧栏 */
   --surface-2: #ffffff;   /* 上浮层：右栏、链路卡片 */
   --soft: #f4f4f5;        /* 气泡、代码块 */
   --hover: rgba(0, 0, 0, 0.045);
@@ -85,6 +86,7 @@
   :root:not([data-theme="light"]) {
     --base: #0e0e10;
     --surface: #18181b;
+    --sidebar-bg: #121215;
     --surface-2: #1a1a1d;
     --soft: #1d1d21;
     --hover: rgba(255, 255, 255, 0.055);
@@ -110,6 +112,7 @@
 :root[data-theme="dark"] {
   --base: #0e0e10;
   --surface: #18181b;
+  --sidebar-bg: #121215;
   --surface-2: #1a1a1d;
   --soft: #1d1d21;
   --hover: rgba(255, 255, 255, 0.055);

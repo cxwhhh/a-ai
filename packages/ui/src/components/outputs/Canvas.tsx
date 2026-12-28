@@ -28,6 +28,7 @@ export function Canvas(props: {
   messages: StoredMessage[];
   refreshKey: unknown; // 会话消息变化时刷新文件内容（文件可能被再次写入）
   splitSource?: boolean;
+  hideClose?: boolean;
   initialMode?: CanvasMode;
   onModeChange?(mode: CanvasMode): void;
   initialTreeOpen?: boolean;
@@ -299,7 +300,7 @@ export function Canvas(props: {
           </button>
         )}
         {!props.embeddedInTab && props.outputSwitch}
-        {!props.embeddedInTab && (
+        {!props.embeddedInTab && !props.hideClose && (
           <button type="button" className="icon-btn" onClick={props.onClose} title="关闭 Esc">
             <IX />
           </button>

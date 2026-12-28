@@ -2,6 +2,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { bootstrap } from "../../../packages/runtime/src/bootstrap";
 import { httpServer } from "./http";
+import { closeBrowsers } from "./browser";
 import { servePage } from "./pages";
 import { routes } from "./routes";
 import { login, register } from "../../../packages/application/users/src/auth";
@@ -29,6 +30,7 @@ server.listen(Number(process.env.PORT ?? 3000), process.env.HOSTNAME ?? "127.0.0
 
 async function shutdown() {
   server.close();
+  await closeBrowsers();
   await runtime.close();
 }
 process.once("SIGINT", () => void shutdown().catch(console.error));

@@ -43,5 +43,6 @@
 ## 04　2026-12-28 · 宿主联网与沙箱网络双层解耦
 
 - **宿主联网工具层**（`web_search` / `web_fetch` / `download_file` / `http_request`）在 Node 服务端直接通过 `public-fetch.ts` 发起出站请求，自动复用系统/环境变量 HTTP(S) 代理并兼容 TUN Fake-IP（字面量私有 IP 仍严格拦截），不受沙箱断网策略限制。
-- **`web_search` 搜索链**：默认无 Key 时先试 Google（`parseGoogleHtml`），遇超时、网络错误、反爬验证或空结果自动切换百度（`parseBaiduHtml`），不再绕过验证码。
+- **`web_search` 搜索链**：Agent 工具默认无 Key 时先试 Google（`parseGoogleHtml`），遇超时、网络错误、反爬验证或空结果自动切换百度（`parseBaiduHtml`），不再绕过验证码。
+- **工作台网页浏览**（2026-12-28，c805ad3 工作区）改由 [右栏浏览器](browser.md) 调用 POST /api/browser。原 GET /api/web-search 仍提供结构化搜索接口，右栏不再调用它。
 - **沙箱执行层**（`run_command` / `run_python`）支持 `docker`、`seatbelt`、`bwrap` 三种隔离后端统一读取设置页「沙箱联网」策略；断网时通过 `sandboxPrompt`、`networkHint` 与 `get_environment.networkNote` 显式提醒模型宿主联网工具仍可用。

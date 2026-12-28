@@ -21,7 +21,9 @@ import { getProvider, makeSubagentResolver } from "../../../../../../../../../pa
 import { inspectWorkflowTasks, readWorkflowEvents } from "../../../../../../../../../packages/subagent/subagent-recovery/src/workflow-store";
 import { canAccessTasks, getInterruptedWrite, getInterruptedWrites, getSubagentTask, isFileRevision, listRunningDelegations, listSubagentTasks,
   listSubagentThreads, pendingWriteReviews, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
-import { SubagentRequestError } from "../../../../../../../../../packages/subagent/subagent-contract/src/task-contract";
+import { REASONING_EFFORTS } from "../../../../../../../../../packages/protocol/src/lib/reasoning-effort";
+import type { ReasoningEffort } from "../../../../../../../../../packages/protocol/src/agent-events";
+import { SubagentRequestError, type SubagentModelOverride } from "../../../../../../../../../packages/subagent/subagent-contract/src/task-contract";
 import { RETRYABLE_TASK_STATUSES } from "../../../../../../../../../packages/subagent/subagent-contract/src/progress-blockers";
 import { verifyTaskWrites } from "../../../../../../../../../packages/subagent/subagent-recovery/src/write-verification";
 
@@ -147,9 +149,25 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
   const continuation = "continueTaskId" in body ? body.continueTaskId : undefined;
   const message = "message" in body && typeof body.message === "string" ? body.message.trim() : "";
   const file = "path" in body ? body.path : undefined;
+  const rawModelOverride = "modelOverride" in body ? body.modelOverride : undefined;
+  let continueModelOverride: SubagentModelOverride | null | undefined;
+  if (rawModelOverride === null) {
+    continueModelOverride = null;
+  } else if (rawModelOverride !== undefined) {
+    if (!rawModelOverride || typeof rawModelOverride !== "object" || Array.isArray(rawModelOverride)) {
+      return json({ error: "modelOverride 参数无效" }, 400);
+    }
+    const ov = rawModelOverride as Record<string, unknown>;
+    const model = typeof ov.model === "string" ? ov.model.trim() : "";
+    const effort = ov.effort === undefined ? undefined : (typeof ov.effort === "string" ? ov.effort : "");
+    if (!model || (effort !== undefined && !(REASONING_EFFORTS as readonly string[]).includes(effort))) {
+      return json({ error: "modelOverride 模型或思考强度无效" }, 400);
+    }
+    continueModelOverride = effort ? { model, effort: effort as ReasoningEffort } : { model };
+  }
   if (continuation !== undefined && (typeof continuation !== "string" || !continuation.trim() || !message || message.length > 4_000 ||
     (file !== undefined && (typeof file !== "string" || !file.trim() || file.length > 500)) ||
-    Object.keys(body).some((key) => !["continueTaskId", "message", "path"].includes(key)))) {
+    Object.keys(body).some((key) => !["continueTaskId", "message", "path", "modelOverride"].includes(key)))) {
     return json({ error: "请输入 1 至 4000 字的子线程消息，并选择有效文件" }, 400);
   }
   const disabled = await unavailableTools();
@@ -211,7 +229,7 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
       })()
       : undefined;
     const { record, finished } = typeof continuation === "string"
-      ? runtime.subagents.continueTask(message, typeof file === "string" ? file : undefined, context, { runId, inputId, retryOf: continuation })
+      ? runtime.subagents.continueTask(message, typeof file === "string" ? file : undefined, context, { runId, inputId, retryOf: continuation }, continueModelOverride)
       : runtime.subagents.start(body, context, { runId, inputId, retryOf }, undefined, verifiedWrites);
     void finished.catch(() => console.warn("[subagent] 无法保存独立任务终态"));
     return json({ task: record }, 202);

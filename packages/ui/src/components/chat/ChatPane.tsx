@@ -19,6 +19,7 @@ import type { SubagentThread } from "../../../../subagent/subagent-recovery/src/
 import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
 import { IArrowUp, IChevron, IClip, IClock, IFile, IFiles, IFolder, IImage, IMemory, IPanelLeft, IPlus, ISpark, IStop, ITerminal, IX } from "../shared/Icons";
 import { TurnRail } from "./TurnRail";
+import { matchDelegationThreads } from "./dispatch-match";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "../shadcn/input-group";
 import { Button } from "../shadcn/button";
 import { ACCEPT, isImage, joinAttachments, splitAttachments } from "../../../../protocol/src/lib/attachments";
@@ -54,6 +55,7 @@ function toTurns(messages: StoredMessage[]): Turn[] {
 export function ChatPane(props: {
   title?: string;
   embedded?: { icon: string; hideHeader?: boolean; ended?: boolean; placeholder?: string; action?: ReactNode; notice?: ReactNode; composerTop?: ReactNode;
+    welcomeTitle?: string; welcomeSub?: string; allowAttach?: boolean;
     approval?: import("../../lib/live").PendingApproval; close(): void };
   dockControl?: ReactNode;
   extraApprovals?: ExtraApprovalItem[];
@@ -367,8 +369,9 @@ export function ChatPane(props: {
   const Surface = props.embedded ? "section" : "main";
 
   const showTurnRail = !empty && !props.embedded && !viewingTrace;
+  const embeddedEmptyWelcome = empty && !!props.embedded?.welcomeTitle;
   return (
-    <Surface className={cx("chat", empty && !props.embedded && "is-empty", props.loading && "loading", viewingTrace && "trace-open", overlayComposer && "composer-overlay", showTurnRail && "has-turn-rail")}>
+    <Surface className={cx("chat", empty && (!props.embedded || embeddedEmptyWelcome) && "is-empty", props.loading && "loading", viewingTrace && "trace-open", overlayComposer && "composer-overlay", showTurnRail && "has-turn-rail")}>
       {props.loading && <div className="chat-loading" aria-hidden />}
       {props.embedded ? (props.embedded.hideHeader ? null : <header className="viewer-head">
         <IconPicker value={props.embedded.icon} size={16} />
@@ -477,7 +480,15 @@ export function ChatPane(props: {
           }
         }}
       >
-        {empty && props.embedded ? null : empty ? (
+        {empty && props.embedded ? (
+          embeddedEmptyWelcome ? (
+            <div className="welcome">
+              <CoreLogo size={56} morph={false} />
+              <h1>{props.embedded.welcomeTitle}</h1>
+              {props.embedded.welcomeSub && <p className="welcome-sub">{props.embedded.welcomeSub}</p>}
+            </div>
+          ) : null
+        ) : empty ? (
           // 新对话：logo + 问候语，输入框紧跟在下面，整体在页面中间（布局见 CSS .chat.is-empty）
           <div className="welcome">
             <CoreLogo size={72} morph={false} />
@@ -529,7 +540,6 @@ export function ChatPane(props: {
                       {hasTrace && (
                         <Trace
                           sessionId={props.sessionId}
-                          namesOnly={!!props.embedded}
                           steps={t.steps}
                           live={live}
                           startedAt={t.user?.createdAt}
@@ -642,7 +652,7 @@ export function ChatPane(props: {
           }}
           // 文件直接拖进输入框也能上传
           onDragOver={(e) => {
-            if (props.archived || props.embedded || !e.dataTransfer.types.includes("Files")) return;
+            if (props.archived || (props.embedded && !props.embedded.allowAttach) || !e.dataTransfer.types.includes("Files")) return;
             e.preventDefault();
             setDragging(true);
           }}
@@ -653,7 +663,7 @@ export function ChatPane(props: {
             if (!e.dataTransfer.files.length) return;
             e.preventDefault();
             setDragging(false);
-            if (props.archived || props.embedded) return;
+            if (props.archived || (props.embedded && !props.embedded.allowAttach)) return;
             props.onAttach([...e.dataTransfer.files]);
           }}
         >
@@ -683,7 +693,7 @@ export function ChatPane(props: {
               // 截图直接粘贴：剪贴板里有文件时当附件上传，文字照常粘贴
               onPaste={(e) => {
                 const files = [...e.clipboardData.files];
-                if (props.archived || props.embedded || !files.length) return;
+                if (props.archived || (props.embedded && !props.embedded.allowAttach) || !files.length) return;
                 e.preventDefault();
                 props.onAttach(files);
               }}
@@ -698,6 +708,21 @@ export function ChatPane(props: {
               }}
             />
               <InputGroupAddon className="prompt-toolbar">
+                {props.embedded?.allowAttach && <>
+                  <InputGroupButton
+                    className="prompt-circle prompt-attach"
+                    disabled={props.archived}
+                    aria-label="上传图片或文件"
+                    title="上传图片或文件"
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    <IClip width={15} height={15} aria-hidden />
+                  </InputGroupButton>
+                  <input ref={fileRef} type="file" multiple accept={ACCEPT} hidden onChange={(e) => {
+                    if (e.target.files?.length) props.onAttach([...e.target.files]);
+                    e.target.value = "";
+                  }} />
+                </>}
                 {!props.embedded && <>
                   <InputGroupButton
                     ref={attachBtnRef}
@@ -945,25 +970,25 @@ function DelegationDispatchCards(props: {
           continue;
         }
 
-        // 运行中或尚无 JSON 回执时：从调用参数解析，并按 parentCallId + taskKey/name 关联实时线程（再按同批次顺序兜底）
+        // 运行中或尚无 JSON 回执时：通过 matchDelegationThreads 严格一对一匹配，防止倒序/缺 key 错配到同一智能体
         try {
           const args = JSON.parse(call.arguments || "{}") as Record<string, unknown>;
           const list = Array.isArray(args.tasks) ? args.tasks : Array.isArray(args.assignments) ? args.assignments : [];
           const sameCallThreads = threads.filter((t) => t.parentCallId === parentCallId);
-          for (const [idx, entry] of list.entries()) {
+          const taskArgs = list.map((entry, idx) => {
             const rec = (entry && typeof entry === "object" ? entry : {}) as Record<string, unknown>;
             const keyId = typeof rec.id === "string" ? rec.id : typeof rec.taskKey === "string" ? rec.taskKey : `t${idx + 1}`;
             const rawName = typeof rec.name === "string" && rec.name.trim() ? rec.name.trim() : "";
             const rawTask = typeof rec.task === "string" ? rec.task.replace(/\s+/g, " ").trim() : "";
             const displayName = rawName || rawTask.split(/[。！？\n]/, 1)[0].trim().slice(0, 24) || `子智能体 ${idx + 1}`;
-            const matched =
-              sameCallThreads.find((t) => t.taskKey === keyId || t.name === displayName) ??
-              sameCallThreads[idx];
+            return { keyId, rawName, displayName, rawTask };
+          });
+          for (const { task, matched, name } of matchDelegationThreads(taskArgs, sameCallThreads)) {
             out.push({
-              key: matched?.id || `${call.id}:${keyId}`,
+              key: matched?.id || `${call.id}:${task.keyId}`,
               taskId: matched?.id,
-              name: matched?.name || displayName,
-              brief: rawTask.length > 48 ? rawTask.slice(0, 48) + "…" : (rawTask || displayName),
+              name,
+              brief: task.rawTask.length > 48 ? task.rawTask.slice(0, 48) + "…" : (task.rawTask || task.displayName),
               status: matched?.awaitingApproval ? "approval" : (matched?.status ?? (live ? "running" : "queued")),
               outputCount: matched?.writtenPaths?.length ?? 0,
               artifactCount: matched?.artifactIds?.length ?? 0,

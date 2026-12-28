@@ -14,7 +14,7 @@ const { fileOp } = load("packages/tools/src/file-ops.ts");
 const { queryData } = load("packages/tools/src/query-data.ts");
 const { evaluate, calculator } = load("packages/tools/src/calculator.ts");
 const { decode } = load("packages/tools/src/web-fetch.ts");
-const { webSearch, parseGoogleHtml, parseBaiduHtml } = load("packages/tools/src/web-search.ts");
+const { webSearch, searchInternetGoogleFirst, parseGoogleHtml, parseBaiduHtml } = load("packages/tools/src/web-search.ts");
 const { isFakeIpAddress, isPrivateHost, resolveProxyUrl, rewriteProxyForDocker, resolveDockerProxyEnv, fetchPublic, resetProxyCache } = load("packages/sandbox/src/public-fetch.ts");
 const { globToRegExp } = load("packages/tools/src/search.ts");
 const { readFile: readFileTool } = load("packages/tools/src/files.ts");
@@ -332,4 +332,83 @@ test("web_search 解析 Google / 百度 HTML，默认 Google 失败后自动切�
   assert.equal(fallback.fallbackFrom, "google");
   assert.equal(fallback.results[0].url, "https://example.org/b");
   assert.equal(calls.length, 2);
+});
+
+test("searchInternetGoogleFirst 固定优先 Google 并在失败时静默切换百度，不暴露引擎字段", async (t) => {
+  const googleSample = `<div class="g"><a href="/url?q=https%3A%2F%2Fexample.com%2Fg&amp;sa=U"><h3>G Title</h3></a><div class="BNeawe s3v9rd">G snippet</div></div>`;
+  const baiduSample = `<div class="result c-container" mu="https://example.org/bd"><h3 class="t"><a href="http://www.baidu.com/link?url=xyz">B Title</a></h3><div class="content-right_8Zs40">B snippet</div></div>`;
+
+  const savedKeys = {
+    TAVILY_API_KEY: process.env.TAVILY_API_KEY,
+    BRAVE_SEARCH_API_KEY: process.env.BRAVE_SEARCH_API_KEY,
+    GOOGLE_SEARCH_API_KEY: process.env.GOOGLE_SEARCH_API_KEY,
+    GOOGLE_SEARCH_CX: process.env.GOOGLE_SEARCH_CX,
+    A_HTTP_PROXY: process.env.A_HTTP_PROXY,
+    A_NO_SYSTEM_PROXY: process.env.A_NO_SYSTEM_PROXY,
+  };
+  // 即使配置了 Tavily / Brave，浏览器搜索也必须固定先走 Google。
+  process.env.TAVILY_API_KEY = "tvly-should-not-be-used";
+  process.env.BRAVE_SEARCH_API_KEY = "brave-should-not-be-used";
+  delete process.env.GOOGLE_SEARCH_API_KEY;
+  delete process.env.GOOGLE_SEARCH_CX;
+  process.env.A_HTTP_PROXY = "http://127.0.0.1:7897";
+  process.env.A_NO_SYSTEM_PROXY = "1";
+  t.after(() => {
+    resetProxyCache();
+    for (const [k, v] of Object.entries(savedKeys)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  // 1) Google 成功：返回结构仅含 query 与 results
+  let calls = [];
+  const fetchMock = t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("google.com")) return new Response(googleSample, { status: 200 });
+    return new Response(baiduSample, { status: 200 });
+  });
+  const ok = await searchInternetGoogleFirst("openai", { maxResults: 5 });
+  assert.deepEqual(Object.keys(ok).sort(), ["query", "results"]);
+  assert.equal(ok.query, "openai");
+  assert.equal(ok.results.length, 1);
+  assert.equal(ok.results[0].url, "https://example.com/g");
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /google\.com/);
+
+  // 2) Google 触发验证码 / 503 / 空结果 → 静默切百度，仍不暴露引擎字段
+  calls = [];
+  fetchMock.mock.mockImplementation(async (url) => {
+    calls.push(String(url));
+    if (String(url).includes("google.com")) return new Response("<html>unusual traffic recaptcha</html>", { status: 200 });
+    return new Response(baiduSample, { status: 200 });
+  });
+  const fallback = await searchInternetGoogleFirst("东京天气", { maxResults: 5 });
+  assert.deepEqual(Object.keys(fallback).sort(), ["query", "results"]);
+  assert.equal(fallback.results.length, 1);
+  assert.equal(fallback.results[0].url, "https://example.org/bd");
+  assert.equal(calls.length, 2);
+  assert.match(calls[0], /google\.com/);
+  assert.match(calls[1], /baidu\.com/);
+
+  // 3) 全部引擎失败 → 抛出中性错误，不含 google / baidu / 百度
+  fetchMock.mock.mockImplementation(async () => new Response("error", { status: 503 }));
+  await assert.rejects(
+    searchInternetGoogleFirst("fail both"),
+    (err) => {
+      assert.doesNotMatch(err.message, /google|baidu|百度/i);
+      return true;
+    },
+  );
+
+  // 4) 调用方已取消信号 → 立即中断，不触发回退请求
+  calls = [];
+  fetchMock.mock.mockImplementation(async (url) => {
+    calls.push(String(url));
+    throw new Error("should not be called");
+  });
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(searchInternetGoogleFirst("cancelled", { signal: ac.signal }));
+  assert.equal(calls.length, 0);
 });

@@ -69,3 +69,7 @@
 - `listSubagentThreads`（`ownership-claim.ts`）新增返回 `parentCallId`、`taskKey`、`writtenPaths`、`artifactIds`，驱动聊天主区域 Claude 风格派发卡片（`DelegationDispatchCards`）与右侧子智能体产出栏（`subagent-deliverables-bar`）。
 - 前端已移除多 Agent 开关按钮（`ChatPane.tsx`、`Workspace.tsx`），设置页无多 Agent 开关；`ComposerBar.tsx` 与 `SubagentConsole.tsx` 共用 `ModelPicker.tsx` 保持 1:1 模型与思考强度选择一致。
 - 项目采用「单进程持续对话」模型：侧栏点击项目直接打开其主会话（无独立 `ProjectHome` 仪表盘与「新建对话」按钮），项目下各并行任务作为子智能体线程运行，通过派发卡片与右侧工作台查看状态与产出物。
+
+## 2026-12-28 · 子 Agent 管理页（c805ad3 工作区）
+
+RightWorkbench 在 agents 页签挂载 SubagentConsole，线程来源仍为 useSubagentSession。管理页只切换组件正文，文件夹与统计不会派发 OPEN_TAB。默认线程列表共用 ThreadName，审批和异常提示跨视图保留。统计计算当前已加载的线程和会话产出，未加载的分页不计入。文件树按需挂载，useFile 在目录关闭或切换视图时取消读取。新建按钮只调用 onCreateSubagent，模型选择位于对话草稿。见[工作台线程视图](../diagrams/subagent/README.md#workspace-threads)。

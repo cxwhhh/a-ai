@@ -1,8 +1,9 @@
 "use client";
 import type { AgentEvent, AgentQueueSnapshot, ArtifactMeta, Groups, Project, ProjectChat, Session, SessionMeta, Skill, StoredMessage, ToolInfo, UserMemory } from "../../../protocol/src/lib/shared";
 import type { WorkspaceAppSummary } from "../../../protocol/src/workspace-app";
+import type { BrowserFrame, BrowserRequest } from "../../../protocol/src/browser";
 import type { Settings, UsageStats } from "../../../protocol/src/lib/settings";
-import type { AgentLogEntry, AgentModelSelection } from "../../../protocol/src/agent-events";
+import type { AgentLogEntry, AgentModelSelection, ReasoningEffort } from "../../../protocol/src/agent-events";
 import type { SessionTrace, TraceRecordDetail } from "../../../conversation-trace/src/types";
 import type { RunningDelegation, SubagentThread, TaskRecord } from "../../../subagent/subagent-recovery/src/ownership-claim";
 import type { TaskContract } from "../../../subagent/subagent-contract/src/task-contract";
@@ -34,7 +35,35 @@ export type SessionControls = {
   terminals: { id: string; cwd: string; started: number; stopping: boolean; tty: boolean }[];
 };
 
+export type WebSearchHit = {
+  title: string;
+  url: string;
+  snippet: string;
+};
+
+export type WebSearchResponse = {
+  query: string;
+  results: WebSearchHit[];
+};
+
 export const api = {
+  /** 关闭请求允许在页面离开时发送，普通帧随组件卸载取消。 */
+  async browser(request: BrowserRequest, signal?: AbortSignal): Promise<BrowserFrame | null> {
+    const res = await call("/api/browser", {
+      method: "POST", headers: json, body: JSON.stringify(request), signal, keepalive: request.action === "close",
+    });
+    if (res.status === 204) return null;
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.image) throw new Error(data.error || "无法加载网页");
+    return data;
+  },
+  async webSearch(query: string, signal?: AbortSignal, limit = 10): Promise<WebSearchResponse> {
+    const params = new URLSearchParams({ q: query, limit: String(limit) });
+    const r = await call(`/api/web-search?${params}`, { signal });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "暂时无法获取搜索结果，请稍后重试");
+    return data;
+  },
   /** 每次展开重新查询，撤销后使用服务端返回的授权列表。 */
   async sessionControls(session: string, revoke?: string, signal?: AbortSignal): Promise<SessionControls> {
     const query = revoke ? "?" + new URLSearchParams({ tool: revoke }) : "";
@@ -119,7 +148,10 @@ export const api = {
     if (!r.ok) throw new Error(data.error || "无法发送消息");
     return data;
   },
-  async submitSubagentTask(id: string, input: TaskContract | { retryTaskId: string } | { continueTaskId: string; message: string; path?: string }) {
+  async submitSubagentTask(
+    id: string,
+    input: TaskContract | { retryTaskId: string } | { continueTaskId: string; message: string; path?: string; modelOverride?: { model: string; effort?: ReasoningEffort } | null },
+  ) {
     const r = await call(subagentUrl(id), { method: "POST", headers: json, body: JSON.stringify(input) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || "无法提交子任务");

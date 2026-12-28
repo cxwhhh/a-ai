@@ -1,5 +1,6 @@
 import type { View } from "../../../../protocol/src/lib/outputs";
 import type { WorkspaceAppSummary } from "../../../../protocol/src/workspace-app";
+import { searchTabTitle } from "./browser-search";
 
 export type WorkbenchSection = "outputs" | "agents" | "activity";
 export type CanvasMode = "preview" | "source" | "diff";
@@ -19,7 +20,7 @@ export type WorkbenchTab =
   | { id: string; kind: "sources"; title: string }
   | { id: string; kind: "outputs"; title: string }
   | { id: string; kind: "terminal"; title: string; terminalId?: string }
-  | { id: string; kind: "browser"; title: string; url: string }
+  | { id: string; kind: "browser"; title: string; url: string; searchQuery?: string }
   | { id: string; kind: "agents"; title: string }
   | { id: string; kind: "artifact"; artifactId: string; title: string; source?: boolean; turnId?: string }
   | { id: string; kind: "file"; path: string; title: string; source?: boolean; turnId?: string }
@@ -74,6 +75,14 @@ export const createNewTab = (id = `newtab:${Date.now()}:${++seqCounter}`): Workb
   title: "新标签页",
 });
 
+/** 创建尚未落库的草稿子 Agent 页签，发送首条消息后通过 UPDATE_TAB 晋升为真实线程页签。 */
+export const createDraftSubagentTab = (id = `subagent:draft:${Date.now()}:${++seqCounter}`): WorkbenchTab => ({
+  id,
+  kind: "subagent",
+  task: { id: "", name: "新子 Agent" },
+  title: "新子 Agent",
+});
+
 export function createBrowserTab(url: string, id = `browser:${Date.now()}:${++seqCounter}`): WorkbenchTab {
   let title = "浏览器";
   try {
@@ -85,6 +94,12 @@ export function createBrowserTab(url: string, id = `browser:${Date.now()}:${++se
     if (url.trim()) title = url.slice(0, 32);
   }
   return { id, kind: "browser", url, title };
+}
+
+/** 新建页原位进入搜索，真实网页和后退历史由当前右栏的临时浏览器维护。 */
+export function createBrowserSearchTab(query: string, id = `browser:${Date.now()}:${++seqCounter}`): WorkbenchTab {
+  const trimmed = String(query ?? "").trim();
+  return { id, kind: "browser", url: "", searchQuery: trimmed, title: searchTabTitle(trimmed) };
 }
 
 export function singletonTab(kind: "changes" | "files" | "sources" | "outputs" | "terminal" | "agents"): WorkbenchTab {
@@ -248,8 +263,30 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
     case "UPDATE_TAB": {
       const index = state.tabs.findIndex((item) => item.id === action.tabId);
       if (index < 0) return state;
+      const updated = { ...state.tabs[index], ...action.patch } as WorkbenchTab;
+      // 草稿子 Agent 发送首条消息后晋升为真实 ID 时，同步迁移 activeTabId/tabCache/navStack 并去重。
+      if (updated.id !== action.tabId) {
+        const tabs = state.tabs
+          .filter((item, i) => i === index || item.id !== updated.id)
+          .map((item) => (item.id === action.tabId ? updated : item));
+        const tabCache = { ...state.tabCache };
+        if (tabCache[action.tabId]) {
+          tabCache[updated.id] = tabCache[action.tabId];
+          delete tabCache[action.tabId];
+        }
+        const navStack = state.navStack.map((entry) => (
+          entry.activeTabId === action.tabId ? { ...entry, activeTabId: updated.id } : entry
+        ));
+        return {
+          ...state,
+          tabs,
+          tabCache,
+          navStack,
+          activeTabId: state.activeTabId === action.tabId ? updated.id : state.activeTabId,
+        };
+      }
       const tabs = state.tabs.slice();
-      tabs[index] = { ...tabs[index], ...action.patch } as WorkbenchTab;
+      tabs[index] = updated;
       return { ...state, tabs };
     }
     case "SELECT_TAB": {

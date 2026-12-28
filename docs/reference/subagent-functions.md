@@ -279,3 +279,8 @@
 | `packages/ui/src/components/subagent/SubagentConversation.tsx` · `subagent-deliverables-bar` | 在子智能体对话面板内渲染可点击的产出物与写入文件栏（HTML/网页/应用产物与磁盘文件）。 |
 | `packages/ui/src/components/trace/Trace.tsx` · 任务规划与思考三层布局 | 固定按「顶行（思考展开按钮 + `{done}/{total} steps` 进度胶囊）→ 中层（圆角任务规划清单卡 `.trace-plan-card`）→ 底层（点击展开的详细思考过程与工具轨迹）」渲染，主对话与子智能体嵌套面板均生效（修复 `namesOnly` 隐藏推理正文）。 |
 | `packages/ui/src/components/project/ProjectModal.tsx` / `ProjectHome.tsx` | 新建项目弹窗集成顶部 `IconPicker`、分组配置（基本信息 / 协作与上下文 / 存储位置）与「多智能体默认开启」说明并持久化 `icon`；项目主页芯片展示记忆模式、共享状态、`rulesFile` 与「多智能体协同已就绪」。 |
+
+## 2026-12-28 · 管理页入口（c805ad3 工作区）
+
+- `packages/ui/src/components/subagent/SubagentThreads.tsx` 的 `ThreadName({task: SubagentThread})` 同步返回图标及省略名称的 JSX，供预览、汇总、管理页共用，无请求或定时器。
+- `packages/ui/src/components/subagent/SubagentConsole.tsx` 的 `SubagentConsole(props)` 在 agents 页签内同步渲染列表、文件或统计。顶部刷新触发 onRefresh 及 treeRev 递增。加号仅在 enabled 且未归档时调用 onCreateSubagent，模型选择随草稿对话显示。打开具体线程和文件走 onSelect、onOpenView。停止和重试仍由异步 stopTask、retryTask 管理，失败显示 actionError，finally 清 busyId。

@@ -160,7 +160,8 @@ export function SubagentThreadOverview({ sessionId, layout, onLayout, onSelect, 
   </section>;
 }
 
-function ThreadName({ task }: { task: SubagentThread }) {
+/** 预览、汇总和管理列表共用线程图标及名称的截断规则。 */
+export function ThreadName({ task }: { task: SubagentThread }) {
   return <>
     <span className="out-ico subagent-thread-glyph"><IconPicker value={subagentIcon(task.id)} size={16} /></span>
     <span className="out-name ellipsis">{task.name}</span>
