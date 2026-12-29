@@ -61,6 +61,16 @@ export function iconForExt(ext: string): OutputItem["icon"] {
 
 const FILE_WRITE_TOOLS = new Set(["write_file", "edit_file", "write_document", "download_file", "make_chart"]);
 
+/** 统一规范化工作区输出路径（反斜杠转正斜杠、去除 /workspace/ 与 ./，拒绝绝对路径与 .. 逃逸）。 */
+export function normalizeOutputPath(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/\\/g, "/").replace(/^\/workspace\//, "");
+  if (cleaned.startsWith("/") || /^[a-z]:/i.test(cleaned)) return undefined;
+  const parts = cleaned.split("/").filter((part) => part && part !== ".");
+  if (!parts.length || parts.includes("..")) return undefined;
+  return parts.join("/");
+}
+
 /** 聊天下方汇总有实际写入记录的文件，独立于看板的产出去重和展示规则。 */
 export function collectChangedPaths(messages: StoredMessage[], artifacts: Artifact[]): string[] {
   const files = new Set<string>();
@@ -68,12 +78,8 @@ export function collectChangedPaths(messages: StoredMessage[], artifacts: Artifa
   let calls = new Map<string, NonNullable<StoredMessage["toolCalls"]>[number]>();
 
   const add = (value: unknown) => {
-    if (typeof value !== "string") return;
-    const path = value.replace(/\\/g, "/").replace(/^\/workspace\//, "");
-    if (path.startsWith("/") || /^[a-z]:/i.test(path)) return;
-    const parts = path.split("/").filter((part) => part && part !== ".");
-    if (!parts.length || parts.includes("..")) return;
-    const normalized = parts.join("/");
+    const normalized = normalizeOutputPath(value);
+    if (!normalized) return;
     files.delete(normalized);
     files.add(normalized);
   };

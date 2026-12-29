@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { extOf, iconForExt } from "../../../../protocol/src/lib/outputs";
 import { cx } from "../../utils/cx";
 import { api } from "../../lib/client";
@@ -20,6 +20,19 @@ export function FileTree({ sessionId, activePath, refreshKey, canImport, onOpen 
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState("");
   const [importCount, setImportCount] = useState(0);
+
+  // 从变更卡或路径栏进入时只展开当前路径的祖先，手动收起后刷新不要强行展开。
+  useEffect(() => {
+    if (!activePath?.includes("/")) return;
+    setExpanded((previous) => {
+      const next = new Set(previous);
+      for (let i = activePath.indexOf("/"); i >= 0; i = activePath.indexOf("/", i + 1)) {
+        next.add(activePath.slice(0, i));
+      }
+      return next;
+    });
+  }, [activePath]);
+
   async function importFile(path: string) {
     if (importing) return;
     setImporting(true);
@@ -96,7 +109,8 @@ function FileTreeBranch({ path, ...props }: {
                 else next.delete(childPath);
                 return next;
               })}>
-                <CollapsibleTrigger render={<Button className="workspace-tree-row" />} title={childPath}>
+                <CollapsibleTrigger render={<Button className={cx("workspace-tree-row", active && "active")} />} title={childPath}
+                  aria-current={active || undefined}>
                   <IChevron className="workspace-tree-chevron" width={13} height={13} aria-hidden />
                   <KindIcon kind="folder" />
                   <span className="ellipsis">{entry.name}</span>

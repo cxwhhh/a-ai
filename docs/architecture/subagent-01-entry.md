@@ -60,3 +60,11 @@
 ### 2026-12-26 · 右侧工作台接入（7acf541 + dbb6121）
 
 线程列表请求由 useSubagentSession 统一发起。GET 在会话鉴权后按逻辑线程代表任务 ID 合并审批、写锁与工作流。SubagentConsole 展示列表，ApprovalDock 读取审批明细。SubagentConversation 单独拉取当前任务详情，运行时刷新并通过 onSyncTask 同步当前页和历史页命中的记录。单文件核验提示、写锁核对入口可同时出现。点击解除锁定通过 PATCH 交给服务端核对，成功后刷新可见状态，不改磁盘文件。控制流见[工作台线程视图](../diagrams/subagent/README.md#workspace-threads)。
+
+### 2026-12-29 · 流式输入和文件定位（47628cc 主线修复）
+
+主对话和 SubagentConversation 的 ChatPane 在同一操作位互斥渲染停止或提交。运行中没有有效草稿也没有附件时保留停止，输入文字或附加文件后切换为提交。队列、上传和权限条件只决定提交能否执行。清空后若仍在运行，操作位自动切回停止。渲染不发请求，提交继续经过原有表单和线程回调。
+
+点击回答中的短文件名时，resolveFileName 先查产出和明确路径，再根据工具回执及子任务 outputFiles 定位。Workspace.openView 更新打开次数并分发 OPEN_TAB。RightWorkbench 使用文件所属会话隔离内容，Canvas 目录按钮通过 onOpenFile 打开逐级累积路径。FileTree 只在当前路径变化时展开其祖先。手动刷新、重新打开文件、线程状态或工具次数变化都会更新读取依赖，目录和正文共享 Canvas 的刷新键。FileDrawer.useFile 在 effect 清理时用 AbortController 取消旧请求，并在 Promise 回调写状态前检查信号。读取仍受原会话工作区授权限制。
+
+若接口明确返回文件不存在，保留已有同路径产出快照逻辑。没有快照时，改动视图可展示本会话最后一次成功编辑的片段或写入记录。此分支不写盘、不恢复文件，也不处理其他读取错误。

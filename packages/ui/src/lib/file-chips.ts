@@ -1,4 +1,5 @@
 import type { Artifact, StoredMessage } from "../../../protocol/src/lib/shared";
+import { collectChangedPaths, normalizeOutputPath } from "../../../protocol/src/lib/outputs";
 
 /**
  * 回答里提到的文件名（a-ai-代码块样式-20261024.zip、src/main.py、复利表.md……）显示成浅蓝底。
@@ -64,25 +65,26 @@ function split(text: string): HNode[] {
 }
 
 /**
- * 点击文件名时打开什么：
- *   1. 名字和某个产出物的标题一样 → 打开这个产出物
- *   2. 本次对话里工具读写过的路径，和名字一样或以 “/名字” 结尾 → 打开这个文件（回答里常只写 fib.py，实际路径是 demo/fib.py）
- *   3. 都不是 → 按名字当作工作区里的路径打开（找不到时右侧会提示）
+ * 优先尊重显式路径。只写文件名时，子任务的 outputFiles 和成功写入回执比模型参数更可靠。
+ * 同名文件不猜目录，避免把 src 和 baseline 中的同名代码互相替换。
  */
 export function resolveFileName(name: string, messages: StoredMessage[], artifacts: Artifact[]): { type: "artifact"; id: string } | { type: "file"; path: string } {
-  const n = name.replace(/^\.\//, "");
+  const n = normalizeOutputPath(name) ?? name;
   const a = artifacts.find((x) => x.file === n) ?? artifacts.find((x) => x.title === name);
   if (a) return { type: "artifact", id: a.id };
-  let hit = "";
+  if (/[\\/]/.test(name)) return { type: "file", path: n };
+  const written = collectChangedPaths(messages, artifacts).filter((p) => p === n || p.endsWith("/" + n));
+  if (written.length) return { type: "file", path: written.length === 1 ? written[0] : n };
+  const candidates = new Set<string>();
   for (const m of messages)
     for (const c of m.toolCalls ?? []) {
-      let p = "";
+      let p: string | undefined;
       try {
-        p = String(JSON.parse(c.arguments || "{}").path ?? "").replace(/^\.\//, "");
+        p = normalizeOutputPath(JSON.parse(c.arguments || "{}").path);
       } catch {
         continue;
       }
-      if (p && (p === n || p.endsWith("/" + n))) hit = p; // 取最后一次出现的
+      if (p && (p === n || p.endsWith("/" + n))) candidates.add(p);
     }
-  return { type: "file", path: hit || n };
+  return { type: "file", path: candidates.size === 1 ? [...candidates][0] : n };
 }

@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +40,8 @@ function loadTs(relPath) {
       },
     }).outputText;
     const localRequire = (spec) => {
+      // 静态渲染只检查组件输出，样式由浏览器构建加载。
+      if (spec.endsWith(".css")) return {};
       if (spec.startsWith(".")) {
         const target = resolveLocal(file, spec);
         if (target) return compile(target);
@@ -49,6 +53,28 @@ function loadTs(relPath) {
   };
   return compile(entry);
 }
+
+test("ChatPane 在运行中补充消息时只渲染一个操作按钮，主对话与子线程共用规则", () => {
+  const { ChatPane } = loadTs("../src/components/chat/ChatPane.tsx");
+  const base = {
+    messages: [], queue: [], attachments: [], artifacts: [], outputs: [], conversationView: "chat",
+    streaming: true, queueReady: true, draft: "", userName: "test",
+  };
+  const check = (props, label, disabled = false) => {
+    const html = renderToStaticMarkup(createElement(ChatPane, { ...base, ...props }));
+    const buttons = html.match(/<button\b[^>]*\bprompt-send\b[^>]*>/g) ?? [];
+    assert.equal(buttons.length, 1, label);
+    assert.ok(buttons[0].includes('aria-label="' + label + '"'));
+    assert.equal(buttons[0].includes("disabled="), disabled);
+  };
+  check({ streaming: false, draft: "你好" }, "发送");
+  check({ draft: "  " }, "停止生成");
+  check({ draft: "补充" }, "排队发送");
+  check({ draft: "补充", queueReady: false }, "排队发送", true);
+  check({ attachments: [{ key: "a", name: "a.txt", path: "uploads/a.txt" }] }, "排队发送");
+  check({ embedded: {} }, "停止子 Agent");
+  check({ embedded: {}, draft: "补充" }, "发送给子 Agent");
+});
 
 const {
   SIDEBAR_MIN,
@@ -318,6 +344,22 @@ const {
 } = loadTs("../src/components/workspace/workbench-fsm.ts");
 
 const { collectOutputs } = loadTs("../../../packages/protocol/src/lib/outputs.ts");
+
+test("从文件预览打开父目录时延续文件树，重访时尊重已手动收起的目录页", () => {
+  const file = tabFromView({ type: "file", path: "src/js/a.js" }, "a.js");
+  const dir = tabFromView({ type: "file", path: "src/js" }, "js");
+  let state = initialWorkbenchState();
+  const open = (tab) => { state = workbenchReducer(state, { type: "OPEN_TAB", tab }); };
+  open(file);
+  state = workbenchReducer(state, { type: "UPDATE_TAB_CACHE", tabId: file.id, patch: { treeOpen: true, canvasMode: "diff" } });
+  open(dir);
+  assert.deepEqual(state.tabCache[dir.id], { treeOpen: true });
+  state = workbenchReducer(state, { type: "UPDATE_TAB_CACHE", tabId: dir.id, patch: { treeOpen: false } });
+  open(file);
+  open(dir);
+  assert.equal(state.tabCache[dir.id].treeOpen, false);
+  assert.equal(state.tabs.length, 2);
+});
 
 test("workbenchReducer 正确处理三段切换、多页签驻留、导航栈与联动分屏回退", () => {
   let state = initialWorkbenchState();

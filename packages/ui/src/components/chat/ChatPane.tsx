@@ -311,8 +311,8 @@ export function ChatPane(props: {
   const canSend = !failedUpload && !props.archived && !props.embedded?.ended && !uploading && !props.queueBusy && (!streaming || props.queueReady) && (!!draft.trim() || ready);
   const queuedHead = props.queue.find((item) => item.target === "next-turn");
   const awaitingAnswer = !streaming && !!findAsk(turns.at(-1)?.steps ?? []);
-  // 运行中保留停止入口，即使有草稿、正在上传或暂时不能排队。
-  const showSend = !streaming || !!draft.trim() || ready || uploading || failedUpload;
+  // 主对话和线程共用一个操作位。有草稿时即便暂时不能发送，也不把点击变成停止。
+  const showStop = streaming && !draft.trim() && !props.attachments.length;
   const sendLabel = props.embedded ? "发送给子 Agent" : streaming ? "排队发送" : "发送";
   // 草稿还没创建会话时也要有标题。项目首页由项目名称标识。
   const title = props.title || (home ? "" : "新对话");
@@ -775,12 +775,11 @@ export function ChatPane(props: {
                 <div className="prompt-toolbar-right">
                   {!props.embedded && props.contextStatus}
                   {props.modelSelector}
-                  {streaming && (
+                  {showStop ? (
                     <InputGroupButton className="prompt-circle prompt-send composer-stop" onClick={props.onStop} aria-label={props.embedded ? "停止子 Agent" : "停止生成"} title={props.embedded ? "停止子 Agent" : "停止 Esc"}>
                       <IStop width={18} height={18} aria-hidden />
                     </InputGroupButton>
-                  )}
-                  {showSend && (
+                  ) : (
                     <InputGroupButton type="submit" className="prompt-circle prompt-send" disabled={!canSend} aria-label={sendLabel}
                       title={failedUpload ? "请移除失败的附件后重新上传或发送" : uploading ? "附件上传中…" : sendLabel}>
                       <IArrowUp width={18} height={18} aria-hidden />

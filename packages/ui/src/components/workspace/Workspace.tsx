@@ -937,7 +937,10 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     prevStreaming.current = streaming;
   }, [streaming, cur.id, subagentSession.refresh]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const threadFileRevision = subagentSession.threads.map((t) => `${t.id}:${t.status}:${t.metrics?.toolCalls ?? 0}`).join(",");
+  const [fileOpenRevision, bumpFileOpenRevision] = useReducer((revision: number) => revision + 1, 0);
   const openView = useCallback((v: View, title?: string, turnId?: string) => {
+    if (v.type === "file") bumpFileOpenRevision();
     const resolvedTitle = title ?? (v.type === "file"
       ? v.path.split("/").pop() || v.path
       : curRef.current.artifacts.find((a) => a.id === v.id)?.title ?? "产出物");
@@ -1239,7 +1242,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
             archived={isArchived}
             canImport={Boolean(cur.id) && !isArchived && !loadingId}
             multiAgent={multiAgent}
-            refreshKey={`${cur.messages.length}:${attachments.filter((item) => item.path).length}`}
+            refreshKey={`${fileOpenRevision}:${cur.messages.length}:${attachments.filter((item) => item.path).length}:${threadFileRevision}`}
             sendKey={settings.sendKey}
             modKey={modKey}
             subagents={{

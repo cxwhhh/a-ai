@@ -44,7 +44,10 @@ export function Canvas(props: {
   const { view } = props;
   const [copied, setCopied] = useState(false);
   const [treeOpen, setTreeOpen] = useState(Boolean(props.initialTreeOpen));
-  const [treeRefresh, setTreeRefresh] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  // 文件树和正文必须一起失效，否则目录已经出现新文件，预览仍会保留先前的 404。
+  const refreshKey = `${props.refreshKey}:${refresh}`;
+  const refreshFiles = () => setRefresh((count) => count + 1);
   const treeId = useId();
 
   // 文件在本次对话里的改动（edit_file / write_file）
@@ -54,7 +57,7 @@ export function Canvas(props: {
   const selectedArtifact = view.type === "artifact" ? props.artifacts.find((a) => a.id === view.id) : undefined;
   // Markdown 产出的聊天快照还能用于回看，右侧可编辑视图以工作区文件为准。
   const sourcePath = view.type === "file" ? view.path : selectedArtifact?.file ?? "";
-  const { res: fileRes, setRes: setFileRes, reload } = useFile(props.sessionId, sourcePath, props.refreshKey, props.splitSource);
+  const { res: fileRes, setRes: setFileRes, reload } = useFile(props.sessionId, sourcePath, refreshKey, props.splitSource);
   const file = fileRes && "type" in fileRes ? fileRes : null;
   const missingFile = !!fileRes && "error" in fileRes && fileRes.error === "文件不存在";
   // 历史变更卡和旧的预览状态可能依旧保存文件路径。仅用本对话中完全匹配的快照恢复预览。
@@ -80,6 +83,8 @@ export function Canvas(props: {
     ? props.artifacts.find((item) => item.file === view.path && item.fileCreated && !item.workspaceApp)
     : undefined;
   const comparableFile = changes.length > 0 && file?.type === "file" && !file.binary && !file.truncated ? file : null;
+  // 被移动、删除的文件仍能回看最后一次成功编辑。edit_file 只记录片段，不能冒充当前全文。
+  const historicalChange = missingFile && !artifact ? changes.at(-1) : undefined;
   const original = useMemo(() => comparableFile ? originalOf(comparableFile.content, changes) : "", [changes, comparableFile]);
   const createdAfter = createdArtifact
     ? (file?.type === "file" && !file.binary && !file.truncated ? file.content : createdArtifact.content)
@@ -93,8 +98,8 @@ export function Canvas(props: {
     [comparableFile, original, createdAfter],
   );
   const artifactHasVersion = Boolean(artifact && !artifact.workspaceApp && (content !== artifact.content || artifact.sourceToolCallId));
-  const hasDiff = Boolean(total || artifactHasVersion);
-  const canPreview = !isDir && (isPreviewable(ext) || isImageFile || isBinaryFile);
+  const hasDiff = Boolean(total || artifactHasVersion || historicalChange);
+  const canPreview = !historicalChange && !isDir && (isPreviewable(ext) || isImageFile || isBinaryFile);
   const hasSource = !isDir && !isBinaryFile && !isImageFile;
   const split = Boolean(props.splitSource && isPreviewable(ext) && (file?.type === "file" && !file.binary || !!artifact && !loadingMarkdown));
 
@@ -108,7 +113,7 @@ export function Canvas(props: {
     else setRequestedMode(props.initialMode);
   }, [viewKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const defaultPreferred: CanvasMode | undefined = view.source
+  const defaultPreferred: CanvasMode | undefined = historicalChange ? "diff" : view.source
     ? "source"
     : (!canPreview && changes.some((c) => !c.isNew) ? "diff" : undefined);
   const { modes, active: mode } = resolveCanvasModes({
@@ -187,7 +192,14 @@ export function Canvas(props: {
   }
 
   const sourceContent = file?.type === "file" && !file.binary && !file.truncated ? file.content : artifact?.content ?? "";
-  const diffView = artifact
+  const diffView = historicalChange
+    ? <>
+        <div role="status" className="canvas-source-note">
+          当前路径已不存在，以下是最后一次{historicalChange.tool === "edit_file" ? "编辑片段" : "写入记录"}。
+        </div>
+        <FileDiff before={historicalChange.before} after={historicalChange.after} lang={filePath} />
+      </>
+    : artifact
     ? sourcePath && !fileRes
       ? <div className="view-empty" role="status">读取改动…</div>
       : <ArtifactDiffView sessionId={props.sessionId} artifact={artifact} content={sourceContent} lang={artifact.language || ext} />
@@ -201,20 +213,28 @@ export function Canvas(props: {
   const crumbParts = breadcrumbPath && breadcrumbPath !== "." ? breadcrumbPath.split("/").filter(Boolean) : [];
   const crumbName = crumbParts.length ? crumbParts[crumbParts.length - 1] : title;
   const crumbDirs = crumbParts.length > 1 ? crumbParts.slice(0, -1) : [];
+  const openTreeFile = (path: string) => {
+    if (view.type === "file" && path === view.path) refreshFiles();
+    else props.onOpenFile(path);
+  };
 
   return (
     <section className="viewer">
       <div className={props.embeddedInTab ? "viewer-subbar" : "viewer-head"}>
         {props.embeddedInTab && (
           <div className="viewer-breadcrumb" title={breadcrumbPath || title}>
-            {crumbDirs.map((seg, idx) => (
-              <span key={`${idx}:${seg}`} className="viewer-crumb-seg">
-                <span className="ellipsis">{seg}</span>
-                <span className="viewer-crumb-sep" aria-hidden>›</span>
-              </span>
-            ))}
+            {crumbDirs.map((seg, idx) => {
+              const dir = crumbDirs.slice(0, idx + 1).join("/");
+              return (
+                <span key={dir} className="viewer-crumb-seg">
+                  <button type="button" className="viewer-crumb-link ellipsis" title={dir} aria-label={`打开目录 ${dir}`}
+                    onClick={() => props.onOpenFile(dir)}>{seg}</button>
+                  <span className="viewer-crumb-sep" aria-hidden>›</span>
+                </span>
+              );
+            })}
             <span className="viewer-crumb-file">
-              {breadcrumbPath && breadcrumbPath !== "." && <FileExtBadge path={breadcrumbPath} />}
+              {isDir ? <IFolder width={14} height={14} aria-hidden /> : breadcrumbPath && breadcrumbPath !== "." && <FileExtBadge path={breadcrumbPath} />}
               <span className="viewer-crumb-name ellipsis">{crumbName}</span>
             </span>
           </div>
@@ -266,7 +286,7 @@ export function Canvas(props: {
           </div>
         )}
         {props.embeddedInTab && sourcePath && (
-          <button type="button" className="icon-btn" onClick={reload} title="刷新文件" aria-label="刷新文件">
+          <button type="button" className="icon-btn" onClick={refreshFiles} title="刷新文件" aria-label="刷新文件">
             <IRetry width={14} height={14} />
           </button>
         )}
@@ -312,12 +332,12 @@ export function Canvas(props: {
           {treeOpen && <>
             <div className="canvas-file-tree-head">
               <span>当前对话文件</span>
-              <button type="button" className="icon-btn" title="刷新文件树" aria-label="刷新文件树" onClick={() => setTreeRefresh((count) => count + 1)}>
+              <button type="button" className="icon-btn" title="刷新文件树" aria-label="刷新文件树" onClick={refreshFiles}>
                 <IRetry width={14} height={14} aria-hidden />
               </button>
             </div>
-            <FileTree key={props.sessionId} sessionId={props.sessionId} activePath={view.type === "file" ? view.path : artifact?.file}
-              canImport={Boolean(props.canImport)} refreshKey={`${props.refreshKey}:${treeRefresh}`} onOpen={props.onOpenFile} />
+            <FileTree key={props.sessionId} sessionId={props.sessionId} activePath={sourcePath}
+              canImport={Boolean(props.canImport)} refreshKey={refreshKey} onOpen={openTreeFile} />
           </>}
         </aside>
         <div className={split ? "viewer-body subagent-output-split" : "viewer-body"} key={viewKey}>

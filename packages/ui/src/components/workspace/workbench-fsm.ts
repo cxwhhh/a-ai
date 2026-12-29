@@ -230,6 +230,9 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         ? currentTab.id
         : undefined;
       const { tabs, tabCache } = upsertTab(state.tabs, action.tab, state.tabCache, replaceId);
+      // 在预览中切换文件或点击上级目录时，让新页签继续显示文件树。
+      const carryTree = action.tab.kind === "file" && currentTab && state.tabCache[currentTab.id]?.treeOpen
+        && tabCache[action.tab.id]?.treeOpen === undefined;
       const shouldPush = action.pushNav !== false && !replaceId && state.open && state.activeTabId !== action.tab.id;
       const navStack = shouldPush
         ? pushNavEntry(state.navStack, { section: state.activeSection, activeTabId: state.activeTabId })
@@ -242,7 +245,7 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         activeTabId: action.tab.id,
         navStack: replaceId ? state.navStack.filter((e) => e.activeTabId !== replaceId) : navStack,
         quickOpen: false,
-        tabCache,
+        tabCache: carryTree ? { ...tabCache, [action.tab.id]: { ...tabCache[action.tab.id], treeOpen: true } } : tabCache,
       };
     }
     case "UPDATE_TAB": {

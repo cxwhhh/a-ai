@@ -155,6 +155,7 @@ export function RightWorkbench(props: {
           />
         ) : activeTab.kind === "changes" ? (
           <ChangesPage
+            key={props.fileSessionId}
             sessionId={props.fileSessionId}
             messages={props.messages}
             artifacts={props.artifacts}
@@ -260,7 +261,7 @@ export function RightWorkbench(props: {
           />
         ) : (
           <Canvas
-            key={activeTab.id}
+            key={`${props.fileSessionId}:${activeTab.id}`}
             sessionId={props.fileSessionId}
             view={activeTab.kind === "artifact"
               ? { type: "artifact", id: activeTab.artifactId, source: activeTab.source }

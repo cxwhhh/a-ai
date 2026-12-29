@@ -160,3 +160,9 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 
 - `packages/subagent/test/subagents.test.mjs` 的 HTTP 子任务用例以合成审批通知检查 threads=1，确保审批标记、明细、写锁和 blocked 工作流同时返回。继续验证人工核对解锁以及重复操作冲突。
 - `packages/ui/test/ui-logic.test.mjs` 模拟主题修改前后的两次 normalizeSettings，断言角色路由、并发额度、步数和颜色同时保留。
+
+## 2026-12-29 · 运行期间补充消息与工作区导航（47628cc 主线修复）
+
+- `packages/ui/test/ui-logic.test.mjs` 通过 React 静态渲染检查 ChatPane 的按钮数量、无障碍名称及禁用状态，覆盖空白、补充文字、仅附件、队列未就绪、空闲和嵌入线程。workbenchReducer 用例覆盖新目录继承文件树、重访时保留收起选择。
+- `packages/ui/test/ui-lib.test.mjs` 覆盖子任务 outputFiles、同名候选、显式根路径、反斜线和工具正文卸载后按回执定位路径及行号。执行 `node --experimental-strip-types --test packages/ui/test/*.test.mjs packages/protocol/test/*.test.mjs apps/server/test/host.test.mjs`，47/47 通过。
+- 主线隔离目录用 Chrome、临时账号和 Mock 实际执行 write_file、edit_file，点击文件短名并确认当前文件高亮，鼠标和键盘逐级打开父目录。检查主输入框从停止切换为排队、清空恢复、排队 POST 200 后恢复停止。子线程按钮为静态渲染测试，未执行真实模型对话。
