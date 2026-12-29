@@ -98,7 +98,9 @@ export async function executeScopedTool(
     }
     const result = await tool.run(args, {
       contextWindow: ctx.contextWindow,
+      disabledTools: scope.workerDisabled ?? ctx.disabled,
       sessionId: ctx.sessionId,
+      inputId: ctx.inputId,
       userId: ctx.userId,
       projectId: ctx.projectId,
       workspace: ctx.workspace,

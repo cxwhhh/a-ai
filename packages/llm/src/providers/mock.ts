@@ -25,7 +25,7 @@ export class MockProvider implements LLMProvider {
   readonly id = "mock";
 
   requestOptions() {
-    return { protocol: "mock" as const, model: this.id };
+    return { protocol: "mock" as const, model: this.id, reasoningFormat: "summary" as const };
   }
 
   async *stream(req: ChatRequest): AsyncIterable<StreamChunk> {
@@ -494,7 +494,7 @@ async function* stream(type: "text" | "reasoning", s: string, signal?: AbortSign
   for (const p of parts) {
     if (signal?.aborted) return;
     await sleep(delay, signal);
-    yield { type, delta: p };
+    yield type === "reasoning" ? { type, delta: p, format: "summary" } : { type, delta: p };
   }
 }
 

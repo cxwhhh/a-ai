@@ -16,7 +16,7 @@ const base = (p: SVGProps<SVGSVGElement>) => ({
 });
 
 /**
- * 图标库（docs/icons/agent-icons，用户提供的 50 个）里的图标：24 网格，颜色跟随 currentColor。
+ * 图标库（docs/assets/icons/agent-icons，用户提供的 50 个）里的图标：24 网格，颜色跟随 currentColor。
  * 默认 16px；线宽 1.9（显示成约 1.27px），和下面 16 网格的 1.5 线宽看起来差不多粗。
  */
 export const AgentIcon = ({ name, ...p }: SVGProps<SVGSVGElement> & { name: string }) => (
@@ -202,6 +202,25 @@ export const IRetry = (p: SVGProps<SVGSVGElement>) => (
 export const IFileEdit = lib("edit");
 export const ITerminal = lib("terminal");
 export const IWrench = lib("tool");
+
+/** 权限模式图标：锁（每次询问）/ 盾牌（自动）/ 感叹号盾牌（Turbo）/ 圆圈提示（i）。 */
+export const ILock = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <rect x="3.5" y="7" width="9" height="6.5" rx="1.6" />
+    <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+  </svg>
+);
+export const IShield = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M8 2.2 13 4.2v3.7c0 3-2.1 5.1-5 6.1-2.9-1-5-3.1-5-6.1V4.2L8 2.2Z" />
+  </svg>
+);
+export const IShieldAlert = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M8 2.2 13 4.2v3.7c0 3-2.1 5.1-5 6.1-2.9-1-5-3.1-5-6.1V4.2L8 2.2Z" />
+    <path d="M8 5.6v3.2M8 11h.01" />
+  </svg>
+);
 
 /* ---------- 用户菜单 / 设置用的图标 ---------- */
 export const IGear = lib("settings");

@@ -1,7 +1,9 @@
 import type { Artifact, ArtifactMeta, Session, SessionMeta, StoredMessage } from "../../protocol/src/lib/shared";
+import type { ReasoningFormat, ReasoningSummarySource } from "../../protocol/src/lib/reasoning";
 import { db, newId, tx } from "./db";
 import { indexHistoryMessage } from "./history-index";
 import { recordAgentLog } from "../../session/src/log";
+import { isCommandApprovalMode, type CommandApprovalMode } from "../../protocol/src/lib/settings";
 import type { ReasoningEffort } from "../../protocol/src/agent-events";
 import { NOTE_TAG } from "../../protocol/src/lib/message-tags";
 import { MAX_TASK_REQUIREMENTS_CHARS, taskRequirementsUpdate } from "../../protocol/src/lib/task-requirements";
@@ -25,13 +27,14 @@ const toMeta = (r: Row): SessionMeta => ({
   ...(r.archived_at != null ? { archivedAt: Number(r.archived_at) } : {}),
   ...(r.model ? { modelSelection: { model: String(r.model), effort: r.effort as ReasoningEffort } } : {}),
   ...(r.project_id ? { projectId: r.project_id as string } : {}),
-  ...(r.multi_agent === 1 ? { multiAgent: true } : {}),
+  ...(r.multi_agent != null ? { multiAgent: r.multi_agent === 1 } : {}),
+  ...(isCommandApprovalMode(r.command_approval) ? { commandApproval: r.command_approval } : {}),
 });
 
 export function listSessions(userId: string): SessionMeta[] {
   // 子任务回执带有执行层确认的文件路径。旧会话仍能识别此前的写入调用和产出物。
   return db().prepare(
-    `SELECT s.id, s.title, s.created_at, s.updated_at, s.project_id, s.archived_at, s.history_revision, s.multi_agent,
+    `SELECT s.id, s.title, s.created_at, s.updated_at, s.project_id, s.archived_at, s.history_revision, s.multi_agent, s.command_approval,
        EXISTS(SELECT 1 FROM artifacts a WHERE a.session_id = s.id AND a.superseded_by IS NULL)
        OR EXISTS(SELECT 1 FROM messages m WHERE m.session_id = s.id AND m.superseded_by IS NULL
            AND ((m.role = 'assistant' AND m.data LIKE '%"name":"write_file"%') OR (m.role = 'tool' AND json_array_length(m.data, '$.outputFiles') > 0))) AS has_files
@@ -56,11 +59,22 @@ export function getSession(id: string, userId: string): Session | null {
 }
 
 /** projectId 要先确认是这个用户自己的项目（见 api/chat 里的 getProject），这里不再检查 */
-export function createSession(userId: string, title = "新对话", projectId?: string, multiAgent = true): Session {
+export function createSession(userId: string, title = "新对话", projectId?: string, multiAgent = true, commandApproval?: CommandApprovalMode): Session {
   const now = Date.now();
-  const s: Session = { id: newId("s"), revision: 0, title, createdAt: now, updatedAt: now, messages: [], artifacts: [], ...(projectId ? { projectId } : {}), ...(multiAgent ? { multiAgent } : {}) };
-  db().prepare("INSERT INTO sessions (id, user_id, title, created_at, updated_at, project_id, multi_agent, workspace_ready_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-    .run(s.id, userId, title, now, now, projectId ?? null, Number(multiAgent), now);
+  const s: Session = {
+    id: newId("s"),
+    revision: 0,
+    title,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+    artifacts: [],
+    ...(projectId ? { projectId } : {}),
+    multiAgent,
+    ...(commandApproval ? { commandApproval } : {}),
+  };
+  db().prepare("INSERT INTO sessions (id, user_id, title, created_at, updated_at, project_id, multi_agent, command_approval, workspace_ready_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(s.id, userId, title, now, now, projectId ?? null, Number(multiAgent), commandApproval ?? null, now);
   return s;
 }
 
@@ -69,13 +83,24 @@ export function setMultiAgent(id: string, userId: string, enabled: boolean): boo
   return db().prepare("UPDATE sessions SET multi_agent=? WHERE id=? AND user_id=? AND project_id IS NULL").run(Number(enabled), id, userId).changes > 0;
 }
 
+/** 读取会话级命令确认模式覆盖；未设置时返回 undefined（表示继承全局设置）。 */
+export function getSessionCommandApproval(id: string, userId: string): CommandApprovalMode | undefined {
+  const row = db().prepare("SELECT command_approval FROM sessions WHERE id=? AND user_id=?").get(id, userId);
+  return row && isCommandApprovalMode(row.command_approval) ? row.command_approval : undefined;
+}
+
+/** 设置或清除（null）会话级命令确认模式覆盖，校验 user_id 防越权。 */
+export function setSessionCommandApproval(id: string, userId: string, mode: CommandApprovalMode | null): boolean {
+  return db().prepare("UPDATE sessions SET command_approval=? WHERE id=? AND user_id=?").run(mode ?? null, id, userId).changes > 0;
+}
+
 export function renameSession(id: string, userId: string, title: string): SessionMeta | null {
   const now = Date.now();
   const r = db().prepare("UPDATE sessions SET title = ?, updated_at = ? WHERE id = ? AND user_id = ?").run(title, now, id, userId);
   if (!r.changes) return null;
   // 补齐 history_revision / archived_at 与模型选择，避免重命名后返回 revision=0 或丢失归档状态。
   return toMeta(
-    db().prepare(`SELECT s.id, s.title, s.created_at, s.updated_at, s.project_id, s.archived_at, s.history_revision, s.multi_agent, m.model, m.effort
+    db().prepare(`SELECT s.id, s.title, s.created_at, s.updated_at, s.project_id, s.archived_at, s.history_revision, s.multi_agent, s.command_approval, m.model, m.effort
       FROM sessions s LEFT JOIN agent_model_selection m ON m.session_id = s.id WHERE s.id = ?`).get(id)!,
   );
 }
@@ -120,6 +145,33 @@ export function addMessage(s: Session, m: StoredMessage) {
 }
 
 /**
+ * 异步全局思考摘要完成后就地回写 messages.data 与内存消息。
+ * 刻意不递增 history_revision、不改变 superseded_by，避免与并发消息或编辑操作产生虚假 HistoryConflict。
+ */
+export function updateMessageReasoningSummary(
+  s: Session,
+  messageId: string,
+  info: { summary?: string; format: ReasoningFormat; source: ReasoningSummarySource },
+): boolean {
+  const mem = s.messages.find((m) => m.id === messageId);
+  if (mem) {
+    mem.reasoningFormat = info.format;
+    mem.reasoningSummarySource = info.source;
+    if (info.summary !== undefined) mem.reasoningSummary = info.summary;
+  }
+  const row = db().prepare("SELECT data FROM messages WHERE session_id = ? AND id = ?").get(s.id, messageId);
+  if (!row || typeof row.data !== "string") return false;
+  let parsed: Record<string, unknown>;
+  try { parsed = JSON.parse(row.data) as Record<string, unknown>; }
+  catch { return false; }
+  parsed.reasoningFormat = info.format;
+  parsed.reasoningSummarySource = info.source;
+  if (info.summary !== undefined) parsed.reasoningSummary = info.summary;
+  db().prepare("UPDATE messages SET data = ? WHERE session_id = ? AND id = ?").run(JSON.stringify(parsed), s.id, messageId);
+  return true;
+}
+
+/**
  * 从一条真正的用户消息开始重新对话：保留旧记录，只让它们退出当前有效视图。
  * 例：A → B → C → D，从 C 重发后，当前视图先剩 A → B，再接 C₂ → D₂；
  * C、D 仍留在库里。函数名沿用 truncateFrom，因为截断的是当前视图，不再是永久历史。
@@ -136,7 +188,10 @@ export function truncateFrom(s: Session, messageId: string, reason: "edit" | "re
   const calls = new Set(removed.flatMap((m) => [...(m.toolCalls ?? []).map((c) => c.id), ...(m.toolCallId ? [m.toolCallId] : [])]));
   // 老产出没有 sourceToolCallId 时，用旧结果里的 artifactId 兼容关联。
   // 不按 createdAt 猜：不同回答可能在同一毫秒产生文件；来源不明的旧产出先保留。
-  const linked = new Set(removed.flatMap((m) => m.artifactId ? [m.artifactId] : []));
+  const linked = new Set(removed.flatMap((m) => [
+    ...(m.artifactId ? [m.artifactId] : []),
+    ...(m.artifactIds ?? []),
+  ]));
   const artifacts = s.artifacts.filter((a) => linked.has(a.id) || (a.sourceToolCallId && calls.has(a.sourceToolCallId)));
   const revision = newId("rev");
   const now = Date.now();
@@ -191,6 +246,24 @@ export function addArtifact(s: Session, a: Artifact) {
   });
   s.revision = (s.revision ?? 0) + 1;
   s.artifacts.push(a);
+}
+
+/**
+ * 独立工作线程在主会话并发推进期间写入产物时，直接在事务内原子推进 history_revision 并落盘，
+ * 不依赖线程启动时快照的旧 s.revision，避免撞上 HistoryConflict 丢失已生成产物。
+ */
+export function appendSessionArtifact(userId: string, sessionId: string, a: Artifact): Artifact {
+  const now = Date.now();
+  tx(() => {
+    const owned = db().prepare("SELECT 1 FROM sessions WHERE id = ? AND user_id = ?").get(sessionId, userId);
+    if (!owned) throw new Error("会话不存在");
+    db().prepare("UPDATE sessions SET history_revision = history_revision + 1, updated_at = ? WHERE id = ? AND user_id = ?")
+      .run(now, sessionId, userId);
+    db().prepare("INSERT INTO artifacts (id, session_id, created_at, data) VALUES (?, ?, ?, ?)")
+      .run(a.id, sessionId, a.createdAt, JSON.stringify(a));
+    saveArtifactVersion(sessionId, a);
+  });
+  return a;
 }
 
 /** 当前卡片保持同一 ID；每份正文先留版本，旧引用仍能追溯修正前的内容。 */
@@ -308,18 +381,72 @@ export function listArtifacts(userId: string, projectId?: string): (ArtifactMeta
     });
 }
 
-/** 找出近期有文件输出的会话，具体文件仍以有效工具结果及工作区检查为准。 */
+/**
+ * 找出近期有文件输出的会话，具体文件仍以有效工具结果及工作区检查为准。
+ * 同时覆盖：
+ * 1) 主对话直接写入/生成/下载/打包文件的工具调用；
+ * 2) 主对话工具消息上的 outputFiles（含项目工作线程与普通对话 Subagent 的落盘回执）；
+ * 3) 右侧工作台手动新建/续聊的项目线程（subagent_tasks.result/snapshot.writtenPaths）。
+ */
 export function listFileOutputSessions(userId: string, projectId?: string) {
   return db().prepare(`
     SELECT s.id FROM sessions s
     WHERE s.user_id=? ${projectId ? "AND s.project_id=?" : ""}
-      AND EXISTS (
-        SELECT 1 FROM messages m, json_each(m.data, '$.toolCalls') c
-        WHERE m.session_id=s.id AND m.superseded_by IS NULL AND m.role='assistant'
-          AND json_extract(c.value, '$.name') IN ('write_file', 'edit_file', 'write_document', 'run_python', 'run_command')
+      AND (
+        EXISTS (
+          SELECT 1 FROM messages m, json_each(m.data, '$.toolCalls') c
+          WHERE m.session_id=s.id AND m.superseded_by IS NULL AND m.role='assistant'
+            AND json_extract(c.value, '$.name') IN ('write_file', 'edit_file', 'write_document', 'run_python', 'run_command', 'download_file', 'make_chart', 'archive')
+        )
+        OR EXISTS (
+          SELECT 1 FROM messages m
+          WHERE m.session_id=s.id AND m.superseded_by IS NULL AND m.role='tool'
+            AND json_array_length(m.data, '$.outputFiles') > 0
+        )
+        OR EXISTS (
+          SELECT 1 FROM subagent_tasks t
+          WHERE t.session_id=s.id
+            AND (
+              json_array_length(t.result, '$.writtenPaths') > 0
+              OR json_array_length(t.snapshot, '$.writtenPaths') > 0
+            )
+        )
       )
     ORDER BY s.updated_at DESC LIMIT 500
   `).all(...(projectId ? [userId, projectId] : [userId])).map((row) => row.id as string);
+}
+
+/** 提取指定会话下所有子任务/独立工作线程记录的 writtenPaths（去重并保留最新 updated_at）。 */
+export function listSessionSubagentWrittenFiles(userId: string, sessionId: string): { path: string; ts: number }[] {
+  const rows = db().prepare(`
+    SELECT t.result, t.snapshot, t.updated_at
+    FROM subagent_tasks t
+    JOIN sessions s ON s.id = t.session_id
+    WHERE t.session_id = ? AND s.user_id = ?
+      AND (
+        json_array_length(t.result, '$.writtenPaths') > 0
+        OR json_array_length(t.snapshot, '$.writtenPaths') > 0
+      )
+    ORDER BY t.updated_at DESC
+  `).all(sessionId, userId);
+  const seen = new Set<string>();
+  const out: { path: string; ts: number }[] = [];
+  for (const row of rows) {
+    const ts = Number(row.updated_at) || 0;
+    for (const raw of [row.result, row.snapshot]) {
+      if (typeof raw !== "string" || !raw) continue;
+      let parsed: { writtenPaths?: unknown };
+      try { parsed = JSON.parse(raw) as { writtenPaths?: unknown }; }
+      catch { continue; }
+      if (!Array.isArray(parsed.writtenPaths)) continue;
+      for (const file of parsed.writtenPaths) {
+        if (typeof file !== "string" || !file || seen.has(file)) continue;
+        seen.add(file);
+        out.push({ path: file, ts });
+      }
+    }
+  }
+  return out;
 }
 
 /** 卡片预览用的纯文字：网页去掉 <style>/<script> 和标签，Markdown 去掉 # * ` 这些符号，代码原样取前几行 */

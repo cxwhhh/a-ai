@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import type { Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
+import type { CommandApprovalMode, Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
 import type { Artifact, StoredMessage } from "../../../../protocol/src/lib/shared";
 import type { OutputItem, UsedItem, View } from "../../../../protocol/src/lib/outputs";
 import { extOf, iconForExt } from "../../../../protocol/src/lib/outputs";
@@ -57,10 +57,14 @@ export function RightWorkbench(props: {
   used: UsedItem[];
   archived: boolean;
   multiAgent: boolean;
+  /** 仅项目内对话启用右侧独立线程方框与线程页签。 */
+  threadsEnabled?: boolean;
   refreshKey: string;
   sendKey: "enter" | "mod-enter";
   modKey: string;
   settings: Settings;
+  chatSettings?: Settings;
+  sessionCommandApproval?: CommandApprovalMode;
   onUpdateSubagentModel(next: SubagentModelSelection | null): void;
   onManageModels(): void;
   composerMenu: ComposerMenu;
@@ -94,9 +98,11 @@ export function RightWorkbench(props: {
   onClose(): void;
 }) {
   const { state, subagents, context } = props;
+  const threadsEnabled = props.threadsEnabled !== false;
+  const visibleTabs = threadsEnabled ? state.tabs : state.tabs.filter((t) => t.kind !== "agents" && t.kind !== "subagent");
   const activeTab = state.activeTabId
-    ? state.tabs.find((t) => t.id === state.activeTabId) ?? state.tabs[state.tabs.length - 1] ?? null
-    : state.tabs[state.tabs.length - 1] ?? null;
+    ? visibleTabs.find((t) => t.id === state.activeTabId) ?? visibleTabs[visibleTabs.length - 1] ?? null
+    : visibleTabs[visibleTabs.length - 1] ?? null;
 
   const browser = useRef<{ back(): void }>(null);
   const [location, setLocation] = useState<{ id: string; host: string; canGoBack: boolean }>();
@@ -113,9 +119,9 @@ export function RightWorkbench(props: {
     <aside className="wb-browser" aria-label="右侧浏览器工作台">
       <header className="wb-browser-bar">
         <div className="wb-browser-tabs" role="tablist" aria-label="工作区标签页">
-          {state.tabs.map((tab, index) => {
+          {visibleTabs.map((tab, index) => {
             const isActive = tab.id === activeTab?.id;
-            const prevActive = index > 0 && state.tabs[index - 1].id === activeTab?.id;
+            const prevActive = index > 0 && visibleTabs[index - 1].id === activeTab?.id;
             return (
               <div key={tab.id} className={cx("wb-btab", isActive && "on", index > 0 && !isActive && !prevActive && "with-sep")}>
                 <button type="button" role="tab" aria-selected={isActive} className="wb-btab-main" title={isActive && current?.host || tab.title}
@@ -166,7 +172,8 @@ export function RightWorkbench(props: {
             fileSessionId={props.fileSessionId}
             context={context}
             outputs={props.outputs}
-            threads={subagents.threads}
+            threads={threadsEnabled ? subagents.threads : []}
+            threadsEnabled={threadsEnabled}
             onOpenModule={props.onOpenModule}
             onOpenView={props.onOpenView}
             onOpenSubagent={props.onOpenSubagent}
@@ -175,6 +182,7 @@ export function RightWorkbench(props: {
           />
         ) : activeTab.kind === "changes" ? (
           <ChangesPage
+            key={props.fileSessionId}
             sessionId={props.fileSessionId}
             messages={props.messages}
             artifacts={props.artifacts}
@@ -275,6 +283,8 @@ export function RightWorkbench(props: {
             canResume={props.multiAgent && !props.archived}
             artifacts={props.artifacts}
             settings={props.settings}
+            chatSettings={props.chatSettings}
+            sessionCommandApproval={props.sessionCommandApproval}
             onUpdateSubagentModel={props.onUpdateSubagentModel}
             onManageModels={props.onManageModels}
             composerMenu={props.composerMenu}
@@ -293,7 +303,7 @@ export function RightWorkbench(props: {
           />
         ) : (
           <Canvas
-            key={activeTab.id}
+            key={`${props.fileSessionId}:${activeTab.id}`}
             sessionId={props.fileSessionId}
             view={activeTab.kind === "artifact"
               ? { type: "artifact", id: activeTab.artifactId, source: activeTab.source }

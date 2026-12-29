@@ -61,6 +61,16 @@ export function iconForExt(ext: string): OutputItem["icon"] {
 
 const FILE_WRITE_TOOLS = new Set(["write_file", "edit_file", "write_document", "download_file", "make_chart"]);
 
+/** 统一规范化工作区输出路径（反斜杠转正斜杠、去除 /workspace/ 与 ./，拒绝绝对路径与 .. 逃逸）。 */
+export function normalizeOutputPath(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/\\/g, "/").replace(/^\/workspace\//, "");
+  if (cleaned.startsWith("/") || /^[a-z]:/i.test(cleaned)) return undefined;
+  const parts = cleaned.split("/").filter((part) => part && part !== ".");
+  if (!parts.length || parts.includes("..")) return undefined;
+  return parts.join("/");
+}
+
 /** 聊天下方汇总有实际写入记录的文件，独立于看板的产出去重和展示规则。 */
 export function collectChangedPaths(messages: StoredMessage[], artifacts: Artifact[]): string[] {
   const files = new Set<string>();
@@ -68,12 +78,8 @@ export function collectChangedPaths(messages: StoredMessage[], artifacts: Artifa
   let calls = new Map<string, NonNullable<StoredMessage["toolCalls"]>[number]>();
 
   const add = (value: unknown) => {
-    if (typeof value !== "string") return;
-    const path = value.replace(/\\/g, "/").replace(/^\/workspace\//, "");
-    if (path.startsWith("/") || /^[a-z]:/i.test(path)) return;
-    const parts = path.split("/").filter((part) => part && part !== ".");
-    if (!parts.length || parts.includes("..")) return;
-    const normalized = parts.join("/");
+    const normalized = normalizeOutputPath(value);
+    if (!normalized) return;
     files.delete(normalized);
     files.add(normalized);
   };
@@ -90,6 +96,7 @@ export function collectChangedPaths(messages: StoredMessage[], artifacts: Artifa
     for (const file of message.outputFiles ?? []) add(file);
     if (toolStatus(message) !== "ok") continue;
     if (message.artifactId) add(byId.get(message.artifactId)?.file);
+    for (const aid of message.artifactIds ?? []) add(byId.get(aid)?.file);
     const name = call?.name ?? message.toolResult?.name;
     if (!name) continue;
     const result = { ...message.toolResult?.fields, ...fileFields(message.content) };
@@ -167,7 +174,10 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
       currentTurnId = m.id;
     }
     if (m.artifactId && currentTurnId) artifactTurn.set(m.artifactId, currentTurnId);
-    for (const file of m.outputFiles ?? []) {
+    for (const aid of m.artifactIds ?? []) if (currentTurnId) artifactTurn.set(aid, currentTurnId);
+    for (const rawFile of m.outputFiles ?? []) {
+      const file = normalizeOutputPath(rawFile);
+      if (!file) continue;
       const k = "f:" + file;
       const i = outputs.findIndex((item) => item.key === k);
       if (i >= 0) outputs.splice(i, 1);
@@ -187,6 +197,7 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
       let path = String(args.path ?? "");
       const artifact = r.artifactId ? byId.get(r.artifactId) : undefined;
       if (r.artifactId && currentTurnId) artifactTurn.set(r.artifactId, currentTurnId);
+      for (const aid of r.artifactIds ?? []) if (currentTurnId) artifactTurn.set(aid, currentTurnId);
       const title = artifact?.title.trim();
       if (c.name === "deploy_app" && artifact?.workspaceApp && title) {
         const html = String(args.html ?? "").trim();
@@ -200,12 +211,15 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
         deliveredHtml.add(html);
       }
       // 写入或修改过的文件都算“输出”，点开能看改动；write_document 生成的 Word / Excel / PPT 也算（以前漏了，生成了却不在“输出”里）
-      if ((c.name === "write_file" || c.name === "edit_file" || c.name === "write_document") && path) {
+      if ((c.name === "write_file" || c.name === "edit_file" || c.name === "write_document" || c.name === "download_file") && path) {
         // 优先用工具实际写入的工作区路径，兼容 /workspace/ 前缀或 ./ 等不同写法。
         try {
           const written = JSON.parse(r.content)?.path;
           if (typeof written === "string" && written) path = written;
         } catch { /* 旧工具结果可能是纯文本 */ }
+        const normalized = normalizeOutputPath(path);
+        if (!normalized) continue;
+        path = normalized;
         const k = "f:" + path;
         latestFileCall.set(k, c.id);
         const i = outputs.findIndex((o) => o.key === k);
@@ -215,6 +229,16 @@ export function collectOutputs(messages: StoredMessage[], artifacts: Artifact[])
           htmlWrites.push({ callId: c.id, html: String(args.content ?? "").trim() });
         }
         outputs.push({ key: k, name: path, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path }, ts: r.createdAt, turnId: currentTurnId });
+      } else if (c.name === "archive" && args.action === "zip") {
+        const zipped = normalizeOutputPath(fileFields(r.content).path);
+        if (zipped) {
+          const k = "f:" + zipped;
+          latestFileCall.set(k, c.id);
+          const i = outputs.findIndex((o) => o.key === k);
+          if (i >= 0) outputs.splice(i, 1);
+          const ext = extOf(zipped);
+          outputs.push({ key: k, name: zipped, ext: ext || "file", icon: iconForExt(ext), view: { type: "file", path: zipped }, ts: r.createdAt, turnId: currentTurnId });
+        }
       } else if (c.name === "run_python" || c.name === "run_command") {
         try {
           const published = JSON.parse(r.content)?.outputs;

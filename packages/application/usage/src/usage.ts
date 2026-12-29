@@ -7,7 +7,7 @@ import { db } from "../../../storage/src/db";
  *   - 对话里的每一步、上下文压缩、记忆整理都算进去（以前只算对话的步骤，后两种漏掉了）
  *   - 删掉对话不影响统计
  */
-export type UsageKind = "chat" | "compact" | "reflect" | "learn";
+export type UsageKind = "chat" | "compact" | "reflect" | "learn" | "reasoning_summary";
 
 export interface UsageRow {
   kind: UsageKind;

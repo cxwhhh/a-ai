@@ -40,6 +40,7 @@ export class AnthropicProvider implements LLMProvider {
     return {
       protocol: "anthropic" as const, model: this.o.model, maxOutputTokens: req?.maxOutputTokens ?? 64_000,
       thinking: "adaptive" as const, reasoningEffort: this.o.effort ?? ("high" as const),
+      reasoningFormat: "summary" as const,
       serverFallback: FALLBACK_MODELS.test(this.o.model),
     };
   }
@@ -77,7 +78,7 @@ export class AnthropicProvider implements LLMProvider {
         toolIdx.set(ev.index, toolIdx.size);
       } else if (ev.type === "content_block_delta") {
         const d = ev.delta;
-        if (d.type === "thinking_delta") yield { type: "reasoning", delta: d.thinking };
+        if (d.type === "thinking_delta") yield { type: "reasoning", delta: d.thinking, format: "summary" };
         else if (d.type === "text_delta") yield { type: "text", delta: d.text };
         else if (d.type === "input_json_delta" && toolIdx.has(ev.index)) {
           const block = stream.currentMessage?.content[ev.index];

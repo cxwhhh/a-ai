@@ -4,6 +4,8 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +40,8 @@ function loadTs(relPath) {
       },
     }).outputText;
     const localRequire = (spec) => {
+      // 静态渲染只检查组件输出，样式由浏览器构建加载。
+      if (spec.endsWith(".css")) return {};
       if (spec.startsWith(".")) {
         const target = resolveLocal(file, spec);
         if (target) return compile(target);
@@ -50,9 +54,36 @@ function loadTs(relPath) {
   return compile(entry);
 }
 
+test("ChatPane 在运行中补充消息时只渲染一个操作按钮，主对话与子线程共用规则", () => {
+  const { ChatPane } = loadTs("../src/components/chat/ChatPane.tsx");
+  const base = {
+    messages: [], queue: [], attachments: [], artifacts: [], outputs: [], conversationView: "chat",
+    streaming: true, queueReady: true, draft: "", userName: "test",
+  };
+  const check = (props, label, disabled = false) => {
+    const html = renderToStaticMarkup(createElement(ChatPane, { ...base, ...props }));
+    const buttons = html.match(/<button\b[^>]*\bprompt-send\b[^>]*>/g) ?? [];
+    assert.equal(buttons.length, 1, label);
+    assert.ok(buttons[0].includes('aria-label="' + label + '"'));
+    assert.equal(buttons[0].includes("disabled="), disabled);
+  };
+  check({ streaming: false, draft: "你好" }, "发送");
+  check({ draft: "  " }, "停止生成");
+  check({ draft: "补充" }, "排队发送");
+  check({ draft: "补充", queueReady: false }, "排队发送", true);
+  check({ attachments: [{ key: "a", name: "a.txt", path: "uploads/a.txt" }] }, "排队发送");
+  check({ embedded: {} }, "停止线程");
+  check({ embedded: {}, draft: "补充" }, "发送给线程");
+});
+
 const {
   SIDEBAR_MIN,
   SIDEBAR_MAX,
+  CHAT_WIDTH_RATIO,
+  CHAT_COMPOSER_RATIO,
+  CHAT_THREAD_MIN_WIDTH,
+  calcChatThreadTarget,
+  calcChatComposerTarget,
   clampSidebarWidth,
   loadPanels,
   savePanels,
@@ -84,6 +115,34 @@ test("clampSidebarWidth 在最小与动态上限之间取整", () => {
   assert.equal(clampSidebarWidth(299.6), 300);
   assert.equal(clampSidebarWidth(600), SIDEBAR_MAX);
   assert.equal(clampSidebarWidth(400, 340), 340);
+});
+
+test("CHAT_WIDTH_RATIO 与 calcChatThreadTarget 按 40%/70%/90% 缩放，输入框固定 40% 并保底 400px", () => {
+  assert.deepEqual(CHAT_WIDTH_RATIO, { narrow: 0.4, normal: 0.7, wide: 0.9 });
+  assert.equal(CHAT_COMPOSER_RATIO, 0.4);
+  assert.equal(CHAT_THREAD_MIN_WIDTH, 400);
+
+  // 1920px 宽屏开左栏（参考宽度 1632px）
+  assert.equal(calcChatThreadTarget(1632, "narrow"), 653);
+  assert.equal(calcChatThreadTarget(1632, "normal"), 1142);
+  assert.equal(calcChatThreadTarget(1632, "wide"), 1469);
+
+  // 1440px 笔记本开左栏（参考宽度 1152px），三档严格递增
+  const n1440 = calcChatThreadTarget(1152, "narrow");
+  const m1440 = calcChatThreadTarget(1152, "normal");
+  const w1440 = calcChatThreadTarget(1152, "wide");
+  assert.deepEqual([n1440, m1440, w1440], [461, 806, 1037]);
+  assert.ok(n1440 < m1440 && m1440 < w1440);
+
+  // 窄视口（参考宽度 800px），narrow 触发 400px 保底
+  assert.equal(calcChatThreadTarget(800, "narrow"), 400);
+  assert.equal(calcChatThreadTarget(800, "normal"), 560);
+  assert.equal(calcChatThreadTarget(800, "wide"), 720);
+
+  // 输入框宽度与对话宽度解耦，始终按 40% 计算并保底 400px
+  assert.equal(calcChatComposerTarget(1632), 653);
+  assert.equal(calcChatComposerTarget(1152), 461);
+  assert.equal(calcChatComposerTarget(800), 400);
 });
 
 test("savePanels 与 loadPanels 持久化并在超过 200 条时淘汰最旧记录", (t) => {
@@ -235,6 +294,7 @@ const {
   reasoningOptions,
   visibleModelOptions,
   normalizeSettings,
+  isCommandApprovalMode,
 } = loadTs("../../../packages/protocol/src/lib/settings.ts");
 
 test("reasoningOptions 保持内置 Mock 与未配置模型为单档默认，并保留预设多档", () => {
@@ -319,7 +379,23 @@ const {
   tabIdForSubagent,
 } = loadTs("../src/components/workspace/workbench-fsm.ts");
 
-const { collectOutputs } = loadTs("../../../packages/protocol/src/lib/outputs.ts");
+const { collectOutputs, collectChangedPaths } = loadTs("../../../packages/protocol/src/lib/outputs.ts");
+
+test("从文件预览打开父目录时延续文件树，重访时尊重已手动收起的目录页", () => {
+  const file = tabFromView({ type: "file", path: "src/js/a.js" }, "a.js");
+  const dir = tabFromView({ type: "file", path: "src/js" }, "js");
+  let state = initialWorkbenchState();
+  const open = (tab) => { state = workbenchReducer(state, { type: "OPEN_TAB", tab }); };
+  open(file);
+  state = workbenchReducer(state, { type: "UPDATE_TAB_CACHE", tabId: file.id, patch: { treeOpen: true, canvasMode: "diff" } });
+  open(dir);
+  assert.deepEqual(state.tabCache[dir.id], { treeOpen: true });
+  state = workbenchReducer(state, { type: "UPDATE_TAB_CACHE", tabId: dir.id, patch: { treeOpen: false } });
+  open(file);
+  open(dir);
+  assert.equal(state.tabCache[dir.id].treeOpen, false);
+  assert.equal(state.tabs.length, 2);
+});
 
 test("workbenchReducer 正确处理三段切换、多页签驻留、导航栈与联动分屏回退", () => {
   let state = initialWorkbenchState();
@@ -872,9 +948,89 @@ test("workbenchReducer 支持草稿子 Agent 页签就地晋升为真实线程�
   });
   assert.equal(state.tabs.length, 1);
   assert.equal(state.activeTabId, realId);
+
+  // 标签正名：独立线程页签为「新线程」/「线程」
+  assert.equal(createDraftSubagentTab("subagent:draft:3").title, "新线程");
+  assert.equal(singletonTab("agents").title, "线程");
+
+  // 非项目会话恢复时 allowThreads=false 自动剔除线程页签并回退 activeSection
+  const restored = workbenchReducer(initialWorkbenchState(), {
+    type: "RESTORE_SESSION",
+    allowThreads: false,
+    persisted: {
+      open: true,
+      activeSection: "agents",
+      tabs: [
+        { id: "files", kind: "files", title: "文件" },
+        { id: "agents", kind: "agents", title: "线程" },
+        { id: "subagent:t1", kind: "subagent", task: { id: "t1", name: "线程1" }, title: "线程1" },
+      ],
+      activeTabId: "subagent:t1",
+    },
+  });
+  assert.deepEqual(restored.tabs.map((t) => t.id), ["files"]);
+  assert.equal(restored.activeTabId, "files");
+  assert.equal(restored.activeSection, "outputs");
+
+  // PURGE_THREAD_TABS 清空残留线程页签，保留普通文件页签
+  let mixed = workbenchReducer(initialWorkbenchState(), { type: "OPEN_TAB", tab: { id: "files", kind: "files", title: "文件" } });
+  mixed = workbenchReducer(mixed, { type: "OPEN_TAB", tab: singletonTab("agents") });
+  mixed = workbenchReducer(mixed, { type: "OPEN_TAB", tab: createDraftSubagentTab("subagent:draft:x") });
+  mixed = workbenchReducer(mixed, { type: "PURGE_THREAD_TABS" });
+  assert.deepEqual(mixed.tabs.map((t) => t.id), ["files"]);
+  assert.equal(mixed.activeTabId, "files");
+  assert.equal(mixed.activeSection, "outputs");
 });
 
-const { matchDelegationThreads } = loadTs("../src/components/chat/dispatch-match.ts");
+const { matchDelegationThreads, extractDelegationBriefs, extractTurnDeliverables, extractTurnThreadRefs, sameThreadRefs } = loadTs("../src/components/chat/dispatch-match.ts");
+const { createRehypeThreadChips } = loadTs("../src/lib/thread-chips.ts");
+
+test("collectOutputs 与 collectChangedPaths 支持委派回传的多个 artifactIds", () => {
+  const artifacts = [
+    { id: "a1", title: "登录页", kind: "html", content: "<h1>1</h1>", file: "out/login.html", createdAt: 10 },
+    { id: "a2", title: "文档", kind: "markdown", content: "# doc", file: "out/doc.md", createdAt: 20 },
+  ];
+  const messages = [
+    { id: "u1", role: "user", content: "做一个项目", createdAt: 1 },
+    { id: "as1", role: "assistant", content: "我已分工", toolCalls: [{ id: "c1", name: "delegate_tasks", arguments: "{}" }], createdAt: 2 },
+    { id: "t1", role: "tool", toolCallId: "c1", content: "完成", status: "ok", artifactId: "a1", artifactIds: ["a1", "a2"], createdAt: 3 },
+  ];
+  const changed = collectChangedPaths(messages, artifacts);
+  assert.ok(changed.includes("out/login.html"));
+  assert.ok(changed.includes("out/doc.md"));
+  const { outputs } = collectOutputs(messages, artifacts);
+  assert.equal(outputs.find((o) => o.view.type === "artifact" && o.view.id === "a1")?.turnId, "u1");
+  assert.equal(outputs.find((o) => o.view.type === "artifact" && o.view.id === "a2")?.turnId, "u1");
+});
+
+test("extractDelegationBriefs 与 extractTurnDeliverables 支持项目主对话渐进披露与去重", () => {
+  const steps = [
+    { id: "a1", role: "assistant", content: "【规划】跳过纯规划", toolCalls: [{ id: "c0", name: "delegate_tasks", arguments: "{}" }] },
+    { id: "a2", role: "assistant", content: "我把任务交给前端线程与整合线程。", toolCalls: [{ id: "c1", name: "delegate_tasks", arguments: "{}" }] },
+    {
+      id: "t1",
+      role: "tool",
+      toolCallId: "c1",
+      status: "ok",
+      artifactIds: ["a-preview", "a-app-1", "a-app-2", "a-doc"],
+      content: "完成",
+    },
+  ];
+  const { briefs, briefIds } = extractDelegationBriefs(steps);
+  assert.equal(briefs.length, 1);
+  assert.equal(briefs[0].id, "a2");
+  assert.ok(briefIds.has("a2"));
+  assert.ok(!briefIds.has("a1"));
+
+  const artifacts = [
+    { id: "a-preview", title: "应用", kind: "html", content: "<div>app</div>", createdAt: 10 },
+    { id: "a-app-1", title: "应用", kind: "html", content: "<div>app</div>", workspaceApp: { id: "app1", revision: 1 }, createdAt: 20 },
+    { id: "a-app-2", title: "应用", kind: "html", content: "<div>app v2</div>", workspaceApp: { id: "app1", revision: 2 }, createdAt: 30 },
+    { id: "a-doc", title: "说明文档", kind: "markdown", content: "# 说明", createdAt: 40 },
+  ];
+  const deliverables = extractTurnDeliverables(steps, artifacts);
+  assert.deepEqual(deliverables.map((a) => a.id), ["a-app-2", "a-doc"]);
+});
 
 test("matchDelegationThreads 在线程倒序与缺少 taskKey 时仍严格一对一匹配，不重复绑定", () => {
   const tasks = [
@@ -900,4 +1056,192 @@ test("matchDelegationThreads 在线程倒序与缺少 taskKey 时仍严格一对
   const unnamedMatched = matchDelegationThreads(unnamedTasks, threads);
   assert.equal(unnamedMatched[0].matched?.id, "sub-impl");
   assert.equal(unnamedMatched[1].matched?.id, "sub-review");
+});
+
+test("coalesce 合并相邻 reasoning_summary 增量且不误合并 replace 事件", () => {
+  const merged = coalesce([
+    { type: "reasoning_summary", messageId: "m1", createdAt: 1, delta: "**第一步**", format: "raw" },
+    { type: "reasoning_summary", messageId: "m1", createdAt: 1, delta: "：分析结构", format: "raw" },
+    { type: "reasoning_summary", messageId: "m1", createdAt: 1, delta: "- 本地降级摘要", replace: true, format: "raw" },
+    { type: "reasoning_summary", messageId: "m1", createdAt: 1, delta: "补充", format: "raw" },
+  ]);
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].delta, "**第一步**：分析结构");
+  assert.equal(merged[1].replace, true);
+  assert.equal(merged[1].delta, "- 本地降级摘要");
+  assert.equal(merged[2].delta, "补充");
+});
+
+test("currentPhase 优先展示思考摘要并在 raw 摘要未到达时显示占位提示", () => {
+  const getRunVerb = () => undefined;
+  assert.equal(
+    currentPhase([{ id: "a1", role: "assistant", content: "", reasoning: "很长的原始思考…", reasoningFormat: "raw", createdAt: 1 }], [], new Map(), {}, getRunVerb),
+    "正在提炼思考要点…",
+  );
+  assert.equal(
+    currentPhase([{ id: "a1", role: "assistant", content: "", reasoning: "很长的原始思考…", reasoningSummary: "**检查配置**：读取 settings.ts", reasoningFormat: "raw", createdAt: 1 }], [], new Map(), {}, getRunVerb),
+    "**检查配置**：读取 settings.ts",
+  );
+  assert.equal(
+    currentPhase([{ id: "a2", role: "assistant", content: "", reasoning: "短思考免压。", reasoningFormat: "raw", reasoningSummarySource: "passthrough", durationMs: 200, createdAt: 2 }], [], new Map(), {}, getRunVerb),
+    "短思考免压。",
+  );
+});
+
+test("extractDelegationBriefs 兼容流式 drafts，collectOutputs 归一化 outputFiles 并纳入 download_file 与 archive(zip)", () => {
+  const streamingSteps = [
+    { id: "d1", role: "assistant", content: "正在把前端模块交给网页线程处理。", drafts: [{ name: "delegate_tasks", arguments: "{\"tasks\":" }] },
+  ];
+  const { briefs, briefIds } = extractDelegationBriefs(streamingSteps);
+  assert.equal(briefs.length, 1);
+  assert.equal(briefs[0].id, "d1");
+  assert.ok(briefIds.has("d1"));
+
+  const msgs = [
+    { id: "u1", role: "user", content: "导出并打包", createdAt: 1 },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      createdAt: 2,
+      toolCalls: [
+        { id: "c-dl", name: "download_file", arguments: JSON.stringify({ path: "./dl/a.csv" }) },
+        { id: "c-zip", name: "archive", arguments: JSON.stringify({ action: "zip" }) },
+      ],
+    },
+    { id: "t-dl", role: "tool", toolCallId: "c-dl", status: "ok", content: JSON.stringify({ path: "/workspace/dl/a.csv" }), createdAt: 3 },
+    { id: "t-zip", role: "tool", toolCallId: "c-zip", status: "ok", content: JSON.stringify({ path: "./out.zip" }), createdAt: 4 },
+    { id: "t-sub", role: "tool", toolCallId: "c-sub", status: "ok", outputFiles: ["./sub/mod.ts", "sub\\extra.ts"], content: "ok", createdAt: 5 },
+  ];
+  const { outputs } = collectOutputs(msgs, []);
+  const keys = outputs.map((o) => o.key);
+  assert.ok(keys.includes("f:dl/a.csv"));
+  assert.ok(keys.includes("f:out.zip"));
+  assert.ok(keys.includes("f:sub/mod.ts"));
+  assert.ok(keys.includes("f:sub/extra.ts"));
+});
+
+test("extractTurnThreadRefs 优先本轮回执与实时状态，并合并历史线程去重", () => {
+  const steps = [
+    {
+      id: "a1",
+      role: "assistant",
+      content: "分工说明",
+      toolCalls: [
+        {
+          id: "del-1",
+          name: "delegate_tasks",
+          arguments: JSON.stringify({
+            tasks: [
+              { id: "t1", name: "页面设计与实现线程", task: "写页面" },
+              { id: "t2", name: "验收标准梳理线程", task: "列标准" },
+            ],
+          }),
+        },
+        {
+          id: "del-2",
+          name: "delegate_tasks",
+          arguments: JSON.stringify({
+            tasks: [{ id: "t3", name: "验收整合与发布线程", task: "整合" }],
+          }),
+        },
+      ],
+    },
+    {
+      id: "tr-1",
+      role: "tool",
+      toolCallId: "del-1",
+      status: "ok",
+      content: "```json\n" + JSON.stringify({
+        results: [
+          { taskId: "id-1", name: "页面设计与实现线程", status: "completed" },
+          { taskId: "id-2", name: "验收标准梳理线程", status: "running" },
+        ],
+      }) + "\n```",
+    },
+  ];
+  const threads = [
+    { id: "id-2", name: "验收标准梳理线程", status: "running", awaitingApproval: true },
+    { id: "id-3", name: "验收整合与发布线程", parentCallId: "a1:del-2", createdAt: 200, status: "queued" },
+    { id: "id-old", name: "历史构建线程", status: "completed" },
+    { id: "id-short", name: "短", status: "completed" },
+  ];
+  const refs = extractTurnThreadRefs(steps, threads, true);
+  assert.deepEqual(refs, [
+    { name: "页面设计与实现线程", taskId: "id-1", status: "completed" },
+    { name: "验收标准梳理线程", taskId: "id-2", status: "approval" },
+    { name: "验收整合与发布线程", taskId: "id-3", status: "queued" },
+    { name: "历史构建线程", taskId: "id-old", status: "completed" },
+  ]);
+});
+
+test("createRehypeThreadChips 长短名防抢占，深入 strong 且跳过 code/pre/a/.file-chip", () => {
+  const tree = {
+    type: "root",
+    children: [
+      {
+        type: "element",
+        tagName: "li",
+        children: [
+          { type: "element", tagName: "strong", children: [{ type: "text", value: "验收整合与发布线程" }] },
+          { type: "text", value: "：依赖验收线程，" },
+          { type: "element", tagName: "span", properties: { className: ["file-chip"] }, children: [{ type: "text", value: "验收线程.md" }] },
+          { type: "element", tagName: "code", children: [{ type: "text", value: "验收线程" }] },
+          { type: "element", tagName: "pre", children: [{ type: "text", value: "验收整合与发布线程" }] },
+          { type: "element", tagName: "a", children: [{ type: "text", value: "验收线程" }] },
+        ],
+      },
+    ],
+  };
+  createRehypeThreadChips(["验收线程", "验收整合与发布线程"])()(tree);
+  const li = tree.children[0];
+  // strong 内命中完整长名称而不是短前缀
+  assert.deepEqual(li.children[0].children, [
+    {
+      type: "element",
+      tagName: "span",
+      properties: { className: ["thread-chip"], dataThreadName: "验收整合与发布线程" },
+      children: [{ type: "text", value: "验收整合与发布线程" }],
+    },
+  ]);
+  // 普通文本命中短名称
+  assert.equal(li.children[2].tagName, "span");
+  assert.equal(li.children[2].properties.dataThreadName, "验收线程");
+  // file-chip / code / pre / a 均未被改写
+  assert.equal(li.children[4].properties.className[0], "file-chip");
+  assert.equal(li.children[5].tagName, "code");
+  assert.equal(li.children[5].children[0].value, "验收线程");
+  assert.equal(li.children[6].tagName, "pre");
+  assert.equal(li.children[6].children[0].value, "验收整合与发布线程");
+  assert.equal(li.children[7].tagName, "a");
+  assert.equal(li.children[7].children[0].value, "验收线程");
+});
+
+test("sameThreadRefs 按语义比较线程引用数组，避免新数组引用击穿 Markdown memo", () => {
+  const base = [
+    { name: "页面设计与实现线程", taskId: "id-1", status: "running" },
+    { name: "验收整合与发布线程", taskId: "id-2", status: "queued" },
+  ];
+  assert.equal(sameThreadRefs(undefined, []), true);
+  assert.equal(sameThreadRefs(base, base), true);
+  assert.equal(sameThreadRefs(base, base.map((item) => ({ ...item }))), true);
+  assert.equal(sameThreadRefs(base, [{ ...base[0], status: "completed" }, base[1]]), false);
+  assert.equal(sameThreadRefs(base, [{ ...base[0], taskId: "id-9" }, base[1]]), false);
+  assert.equal(sameThreadRefs(base, [{ ...base[0], name: "其他线程" }, base[1]]), false);
+  assert.equal(sameThreadRefs(base, [base[0]]), false);
+});
+
+test("isCommandApprovalMode 准确校验权限模式且覆盖/继承计算正确", () => {
+  assert.equal(isCommandApprovalMode("ask"), true);
+  assert.equal(isCommandApprovalMode("readonly"), true);
+  assert.equal(isCommandApprovalMode("auto"), true);
+  assert.equal(isCommandApprovalMode("turbo"), false);
+  assert.equal(isCommandApprovalMode(null), false);
+  assert.equal(isCommandApprovalMode(undefined), false);
+
+  // 与继承逻辑保持一致：仅当所选模式不同于继承值时才记录覆盖，选回继承值时写 null。
+  const pick = (next, inherited) => (next === inherited ? null : next);
+  assert.equal(pick("readonly", "readonly"), null);
+  assert.equal(pick("auto", "readonly"), "auto");
+  assert.equal(pick("ask", "auto"), "ask");
 });

@@ -10,7 +10,7 @@
 
 A.ai 把对话、工具调用和产出放在同一个工作区。你可以让 Agent 读取资料、运行脚本、整理结果，并在右侧预览生成的报告、网页或文件。需要核对结果时，可以回到对应轮次，查看已记录的模型请求、工具参数、返回结果和耗时。
 
-![A.ai 三栏工作区，左侧是会话列表，中间显示对话和工具执行步骤，右侧预览生成的发布检查清单](./docs/images/workspace.webp)
+![A.ai 三栏工作区，左侧是会话列表，中间显示对话和工具执行步骤，右侧预览生成的发布检查清单](./docs/assets/readme/workspace.webp)
 
 *本地 Mock 演示。对话中可以展开工具执行步骤，右侧可预览或下载生成的文档。*
 
@@ -21,7 +21,7 @@ A.ai 把对话、工具调用和产出放在同一个工作区。你可以让 Ag
 - **把任务拆给子 Agent。** 在多 Agent 模式下，主 Agent 可以分派子任务并汇总结果。线程面板可以打开分支对话、补充要求，以及恢复已结束的任务。
 - **回查一次任务是怎么完成的。** 从会话菜单进入「轨迹」或「统计」，按轮次检查模型往来和工具调用，查看 token 用量与耗时。
 
-![A.ai 对话轨迹，按轮次列出用户输入、模型往来和工具调用，详情区展示选中记录](./docs/images/session-trace.webp)
+![A.ai 对话轨迹，按轮次列出用户输入、模型往来和工具调用，详情区展示选中记录](./docs/assets/readme/session-trace.webp)
 
 ## 快速开始
 
@@ -119,4 +119,4 @@ Linux 测试机安装开发依赖、构建沙箱镜像后，在仓库根目录�
 
 开发检查使用 `pnpm typecheck` 和 `pnpm test`。其中 `pnpm test` 会先构建，再运行行为测试。
 
-[学习笔记](./docs/学习笔记.md) · [Agent 评测方法与综合测试用例](./docs/Agent评测方法与综合测试用例.md) · [第三方组件说明](./THIRD_PARTY_NOTICES.md)
+[文档总览](./docs/README.md) · [学习笔记](./docs/journal/学习笔记.md) · [Agent 评测方法与综合测试用例](./docs/guides/agent-evaluation.md) · [第三方组件说明](./THIRD_PARTY_NOTICES.md)

@@ -2,6 +2,8 @@
 
 import type { ChatMessage, Usage } from "../../../llm/src/types";
 import type { AgentEventScope, AgentModelSelection, AgentQueueSnapshot } from "../agent-events";
+import type { CommandApprovalMode } from "./settings";
+import type { ReasoningFormat, ReasoningSummarySource } from "./reasoning";
 export type { AgentQueueItem, AgentQueueSnapshot } from "../agent-events";
 
 export type ArtifactKind = "markdown" | "html" | "code";
@@ -53,10 +55,18 @@ export interface StoredMessage extends ChatMessage {
   durationMs?: number;
   /** assistant：思考阶段耗时 */
   reasoningMs?: number;
+  /** assistant：面向用户的压缩思考摘要（原始思考仍保留在 reasoning 中供协议回传与轨迹审计） */
+  reasoningSummary?: string;
+  /** assistant：上游思考流判定形态（raw = 完整原始思维链，summary = 已是摘要） */
+  reasoningFormat?: ReasoningFormat;
+  /** assistant：展示摘要来源（model = 小模型提炼，heuristic = 本地抽取降级，passthrough = 直通透传） */
+  reasoningSummarySource?: ReasoningSummarySource;
   /** assistant：本次模型调用的 token 用量 */
   usage?: Usage;
   /** role=tool 时，若该工具生成了产出物，记录其 id，便于中栏点击打开 */
   artifactId?: string;
+  /** 委派批次回传的多个产出物 ID（如项目内多个工作线程或整合线程交付的最终产物），供主对话直接上浮预览入口。 */
+  artifactIds?: string[];
   /** 委派分支实际写入的工作区文件，可用于打开产出。 */
   outputFiles?: string[];
   /** 大型工具结果的可回读信息。请求视图使用消息 ID 和可选的短回执。 */
@@ -159,6 +169,8 @@ export interface Skill {
 export interface SessionMeta {
   /** 新对话默认开启。既有对话沿用自己的设置，项目会话自动启用协作。 */
   multiAgent?: boolean;
+  /** 会话级命令确认模式覆盖；省略时继承全局设置 settings.commandApproval。 */
+  commandApproval?: CommandApprovalMode;
   /** 自身归档时间；项目归档状态由所属项目决定。 */
   archivedAt?: number;
   modelSelection?: AgentModelSelection;
@@ -245,6 +257,7 @@ export type AgentEvent = { scope?: AgentEventScope } & (
   | { type: "queue"; queue: AgentQueueSnapshot }
   | { type: "message"; message: StoredMessage } // 一条完整消息落库（用户消息、工具结果）
   | { type: "reasoning"; messageId: string; createdAt: number; delta: string } // 思考增量
+  | { type: "reasoning_summary"; messageId: string; createdAt: number; delta: string; replace?: boolean; format?: ReasoningFormat } // 压缩后的思考摘要增量（或整段替换）
   | { type: "text"; messageId: string; createdAt: number; delta: string } // 回答增量
   | { type: "tool_input"; messageId: string; createdAt: number; index: number; name: string; delta: string } // 工具参数增量
   | { type: "assistant_end"; message: StoredMessage } // assistant 消息定稿（含 toolCalls、耗时）

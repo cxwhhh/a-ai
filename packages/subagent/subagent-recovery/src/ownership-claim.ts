@@ -3,6 +3,7 @@ import type { SQLOutputValue } from "node:sqlite";
 import { claimQueued, finishWorkflow, inspectWorkflowTask, interruptWorkflow, ownsAttempt, reclaimWorkflow, restoreAccepted, revisePlan, type Lease, type TaskWorkflowView } from "./workflow-store";
 import { db, tx } from "../../../storage/src/db";
 import type { StoredMessage } from "../../../protocol/src/lib/shared";
+import { isCommandApprovalMode, type CommandApprovalMode } from "../../../protocol/src/lib/settings";
 import type { ApprovalNotice } from "../../../permissions/src/approvals";
 import { emptyProgress, RETRYABLE_TASK_STATUSES, type TaskProgress, type TaskStatus } from "../../subagent-contract/src/progress-blockers";
 import { cleanSubagentSummary, type Evidence, type TaskResult, type TaskVerification } from "../../subagent-contract/src/result-contract";
@@ -55,6 +56,8 @@ interface TaskAssignment {
   readOnlyFiles?: string[];
   /** 微调轮次临时收窄路径范围前保留的原只读上下文，供后续普通续聊还原。 */
   readScope?: { paths?: string[]; contextFiles?: string[] };
+  /** 委派嵌套深度：一级工作线程省略或为 0，二级及以上子任务记为 >= 1。 */
+  depth?: number;
 }
 
 export interface TaskRecord extends TaskOrigin {
@@ -318,6 +321,7 @@ export function listSubagentThreads(owner: TaskOwner, before?: string, currentOn
       role: row.role as SubagentRole,
       ...(row.parent_call_id ? { parentCallId: String(row.parent_call_id) } : {}),
       ...(parsed.assignment?.key ? { taskKey: parsed.assignment.key } : {}),
+      ...(parsed.assignment?.depth ? { depth: parsed.assignment.depth } : {}),
       ...(writtenPaths?.length ? { writtenPaths } : {}),
       ...(artifactIds?.length ? { artifactIds } : {}),
       status: row.status as TaskStatus, chatActive: chatActive(row), createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
@@ -450,6 +454,25 @@ export function setSubagentChatActive(owner: TaskOwner, id: string, active: bool
   if (!head || head.id !== id) return undefined;
   const row = db().prepare(`UPDATE subagent_tasks AS t SET chat_active=? WHERE ${owned} AND id=?
     RETURNING *`).get(Number(active), owner.sessionId, owner.userId, id);
+  return row && read(row);
+}
+
+/** 读取线程级命令确认模式覆盖；未设置时返回 undefined（表示继承会话或全局设置）。 */
+export function getSubagentCommandApproval(owner: TaskOwner, id: string): CommandApprovalMode | undefined {
+  const row = db().prepare(`SELECT json_extract(t.contract, '$.commandApproval') AS mode FROM subagent_tasks t WHERE ${owned} AND t.id=?`)
+    .get(owner.sessionId, owner.userId, id);
+  return row && isCommandApprovalMode(row.mode) ? row.mode : undefined;
+}
+
+/** 更新或清空（null）线程级命令确认模式覆盖，仅作用于逻辑线程当前代表尝试。 */
+export function setSubagentCommandApproval(owner: TaskOwner, id: string, mode: CommandApprovalMode | null): TaskRecord | undefined {
+  const head = threadHead(owner, id);
+  if (!head || head.id !== id) return undefined;
+  const row = mode
+    ? db().prepare(`UPDATE subagent_tasks AS t SET contract=json_set(contract, '$.commandApproval', ?) WHERE ${owned} AND t.id=? RETURNING *`)
+      .get(mode, owner.sessionId, owner.userId, id)
+    : db().prepare(`UPDATE subagent_tasks AS t SET contract=json_remove(contract, '$.commandApproval') WHERE ${owned} AND t.id=? RETURNING *`)
+      .get(owner.sessionId, owner.userId, id);
   return row && read(row);
 }
 

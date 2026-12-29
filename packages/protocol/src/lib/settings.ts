@@ -5,6 +5,7 @@
  */
 import type { ReasoningEffort } from "../agent-events";
 import { MODEL_REASONING_EFFORTS, REASONING_EFFORTS, type ModelReasoningEffort } from "./reasoning-effort";
+import { REASONING_MODES, type ReasoningMode, type ReasoningSummaryConfig, type ReasoningSummaryEffort } from "./reasoning";
 
 /* ---------------- 模型连接 ---------------- */
 
@@ -15,6 +16,8 @@ export interface ModelEntry {
   contextWindow: number; // 上下文长度（token），用于计算占用百分比
   /** 自定义兼容服务中该模型支持的 reasoning_effort；旧连接缺少此项时沿用默认。 */
   reasoningEfforts?: ModelReasoningEffort[];
+  /** L0 模型级思考输出形态覆写：省略或 "auto" 表示自动识别，"raw" 强制压缩，"summary" 强制直通。 */
+  reasoningMode?: ReasoningMode;
 }
 
 /** 一个“连接” = 一个 OpenAI 兼容的 API 地址 + Key + 它下面可用的若干模型 */
@@ -235,6 +238,12 @@ function normalizeThemePalette(raw: unknown, defaultPreset: string): ThemePalett
   };
 }
 
+/** 命令确认模式：ask 每次询问、readonly 自动放行只读命令、auto 自动批准沙箱内命令（敏感操作与安全拦截仍生效）。 */
+export const COMMAND_APPROVAL_MODES = ["ask", "readonly", "auto"] as const;
+export type CommandApprovalMode = (typeof COMMAND_APPROVAL_MODES)[number];
+export const isCommandApprovalMode = (value: unknown): value is CommandApprovalMode =>
+  value === "ask" || value === "readonly" || value === "auto";
+
 export interface Settings {
   /** 左下角显示的名字 */
   name: string;
@@ -274,11 +283,13 @@ export interface Settings {
    * 终端命令（run_command）什么时候要用户确认：
    * 临时授权之外，ask 逐次询问，readonly 自动放行只读命令，auto 自动批准命令。规则拦截优先，删除工具和外部写请求另行审批。
    */
-  commandApproval: "ask" | "readonly" | "auto";
+  commandApproval: CommandApprovalMode;
     /** 模型连接 */
   connections: Connection[];
   /** 按子 Agent 算力档位或维护任务覆盖默认模型与思考强度，留空则跟随主对话模型 */
   subagentModels?: Partial<Record<SubagentModelTier, SubagentModelSelection>>;
+  /** 全局原始思维链（CoT）压缩摘要配置；作用于普通对话、项目主控及所有独立子线程 */
+  reasoningSummary?: ReasoningSummaryConfig;
   /** 在对话模型选择器中隐藏的模型厂商 */
   hiddenModelVendors: ModelVendorId[];
   /** 当前使用的模型："mock" 或 "连接id/模型名" */
@@ -327,6 +338,7 @@ export const DEFAULT_SETTINGS: Settings = {
   skillAutoEnable: false,
   commandApproval: "readonly",
   connections: [],
+  reasoningSummary: { enabled: true },
   hiddenModelVendors: [],
   currentModel: "mock",
   reasoningEffort: "default",
@@ -368,9 +380,10 @@ export function normalizeSettings(input: unknown): Settings {
     memory: typeof s.memory === "boolean" ? s.memory : d.memory,
     skills: typeof s.skills === "boolean" ? s.skills : d.skills,
     skillAutoEnable: typeof s.skillAutoEnable === "boolean" ? s.skillAutoEnable : d.skillAutoEnable,
-    commandApproval: s.commandApproval === "ask" || s.commandApproval === "auto" ? s.commandApproval : "readonly",
+    commandApproval: isCommandApprovalMode(s.commandApproval) ? s.commandApproval : "readonly",
     connections: Array.isArray(s.connections) ? s.connections.slice(0, 20).map(normalizeConnection).filter((c): c is Connection => !!c) : [],
     ...(normalizeSubagentModels(s.subagentModels) ? { subagentModels: normalizeSubagentModels(s.subagentModels) } : {}),
+    reasoningSummary: normalizeReasoningSummary(s.reasoningSummary),
     hiddenModelVendors: Array.isArray(s.hiddenModelVendors)
       ? [...new Set(s.hiddenModelVendors.filter((v): v is ModelVendorId => typeof v === "string" && VENDOR_ID_SET.has(v)))]
       : [],
@@ -397,6 +410,59 @@ function normalizeSubagentModels(raw: unknown): Partial<Record<SubagentModelTier
     }
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+function normalizeReasoningSummary(raw: unknown): ReasoningSummaryConfig {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { enabled: true };
+  const rec = raw as Record<string, unknown>;
+  const enabled = typeof rec.enabled === "boolean" ? rec.enabled : true;
+  const model = typeof rec.model === "string" && rec.model.trim() && rec.model.trim().length <= 180 ? rec.model.trim() : undefined;
+  const effort: ReasoningSummaryEffort | undefined = rec.effort === "disabled"
+    ? "disabled"
+    : REASONING_EFFORTS.find((item) => item === rec.effort);
+  return {
+    enabled,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+  };
+}
+
+/**
+ * 解析当前生效的 CoT 压缩专用模型与思考档位：
+ * - 若用户显式关闭 reasoningSummary.enabled，则返回 undefined；
+ * - 显式指定模型时优先使用（连接已删或不可用时回退后续档位）；
+ * - 未指定模型时按 maintenance -> fast 自动回退；
+ * - 未指定思考档位时：DeepSeek 预设优选 "disabled"，支持 "low" 的模型优选 "low"，否则 "default"。
+ */
+export function resolveReasoningSummaryModel(
+  s: Pick<Settings, "connections" | "subagentModels" | "reasoningSummary">,
+): { model: string; effort: ReasoningSummaryEffort; source: "explicit" | "maintenance" | "fast" } | undefined {
+  const cfg = s.reasoningSummary;
+  if (cfg?.enabled === false) return undefined;
+  const options = modelOptions({ connections: s.connections });
+  const preferredEffort = (modelValue: string, configured?: ReasoningSummaryEffort): ReasoningSummaryEffort => {
+    const slash = modelValue.indexOf("/");
+    const conn = slash > 0 ? s.connections.find((c) => c.id === modelValue.slice(0, slash)) : undefined;
+    const supported = reasoningOptions(s, modelValue);
+    if (configured === "disabled") return "disabled";
+    if (configured && supported.includes(configured)) return configured;
+    if (conn?.preset === "deepseek") return "disabled";
+    if (supported.includes("low")) return "low";
+    return "default";
+  };
+
+  if (cfg?.model && cfg.model !== "mock" && options.some((opt) => opt.value === cfg.model)) {
+    return { model: cfg.model, effort: preferredEffort(cfg.model, cfg.effort), source: "explicit" };
+  }
+  for (const tier of ["maintenance", "fast"] as const) {
+    const picked = s.subagentModels?.[tier];
+    if (!picked?.model || picked.model === "mock" || !options.some((opt) => opt.value === picked.model)) continue;
+    const effort: ReasoningSummaryEffort = picked.effort !== "default" && reasoningOptions(s, picked.model).includes(picked.effort)
+      ? picked.effort
+      : preferredEffort(picked.model, undefined);
+    return { model: picked.model, effort, source: tier };
+  }
+  return undefined;
 }
 
 /**
@@ -442,6 +508,9 @@ function normalizeConnection(x: unknown): Connection | null {
           const model: ModelEntry = { id: mid, contextWindow: validContextWindow(Math.round(cw)) };
           if (typeof e.displayName === "string" && e.displayName.trim()) model.displayName = e.displayName.trim();
           if (reasoningEfforts.length) model.reasoningEfforts = reasoningEfforts;
+          if (REASONING_MODES.includes(e.reasoningMode as ReasoningMode) && e.reasoningMode !== "auto") {
+            model.reasoningMode = e.reasoningMode as ReasoningMode;
+          }
           return model;
         })
         .filter((m): m is ModelEntry => !!m)
@@ -482,8 +551,8 @@ export interface UsageStats {
   byDayLong?: { date: string; turns: number; tokens: number }[];
   /** 单轮任务最长耗时（毫秒，累计该轮模型与工具耗时） */
   longestTaskMs?: number;
-  /** 按用途分：对话 / 上下文压缩 / 记忆整理 / 技能学习 */
-  byKind: { kind: "chat" | "compact" | "reflect" | "learn"; calls: number; tokens: number }[];
+  /** 按用途分：对话 / 上下文压缩 / 记忆整理 / 技能学习 / 思考摘要 */
+  byKind: { kind: "chat" | "compact" | "reflect" | "learn" | "reasoning_summary"; calls: number; tokens: number }[];
   /** 其中按字数估算的 token（API 没返回用量的调用） */
   estimatedTokens: number;
 }

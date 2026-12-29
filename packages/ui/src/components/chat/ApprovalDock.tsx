@@ -71,7 +71,7 @@ export function ApprovalCard({ approvalId, command, reason, more = 0, sourceLabe
   return (
     <div className="apd" role="alertdialog" aria-label="需要你确认">
       <div className="apd-head">
-        <span>{sourceLabel ? `来自子 Agent · ${sourceLabel}` : "需要你确认"}</span>
+        <span>{sourceLabel ? `来自线程 · ${sourceLabel}` : "需要你确认"}</span>
         {onJump && (
           <button type="button" className="apd-jump" onClick={onJump}>查看线程</button>
         )}

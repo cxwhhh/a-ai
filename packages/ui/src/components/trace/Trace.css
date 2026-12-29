@@ -56,9 +56,11 @@
 .tr-plan .md ul { margin: 4px 0 0; padding-left: 16px; }
 .tr-plan .md li { margin: 1px 0; }
 .tr-body { padding: 0 14px 12px; }
-.tr-think { font-size: 12px; line-height: 1.7; color: var(--fg-3); white-space: pre-wrap; word-break: break-word; }
+.tr-think { font-size: 12px; line-height: 1.7; color: var(--fg-3); white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; }
 .tr-think .md { white-space: normal; }
 .tr-think .md p, .tr-think .md ul, .tr-think .md ol, .tr-think .md pre { margin: 0 0 6px; }
+.tr-think .md ul, .tr-think .md ol { padding-left: 16px; }
+.tr-think .md li { margin: 2px 0; }
 .tr-think .md h1, .tr-think .md h2, .tr-think .md h3 { font-size: 12.5px; margin: 8px 0 4px; }
 
 .ring {
@@ -97,7 +99,7 @@
 .io-code {
   margin: 0; padding: 8px 12px; border-radius: 8px;
   font: 11.5px/1.65 var(--mono); color: var(--fg-2); tab-size: 2;
-  white-space: pre; overflow-x: auto;
+  white-space: pre; max-height: 280px; overflow: auto;
   background: var(--soft); border: 1px solid var(--edge);
 }
 .io-code.err { color: var(--danger); white-space: pre-wrap; border-color: color-mix(in srgb, var(--danger) 30%, transparent); }

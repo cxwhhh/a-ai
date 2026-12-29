@@ -700,3 +700,64 @@ manage_agents 的 remove_dependency 使用 upstreamId，replace_task 使用 repl
 | view | `"threads" \| "files" \| "stats"`，初值 threads | 文件夹和统计按钮切换，再点当前按钮或左侧返回键回到列表。正文互斥，切换时重置滚动容器。 |
 | fileTab | `"tree" \| "outputs"`，初值 tree | 文件分段按钮决定展示 FileTree 或产出与变更。离开文件视图保留分段值，卸载文件树会清空展开状态。 |
 | treeRev | `number`，初值 0 | 刷新时加一，和父组件 refreshKey 拼接后交给 FileTree。目录组件卸载会取消 useFile 请求。 |
+
+## 2026-12-29 · 项目内总控台与一等公民独立工作线程数据字典增量
+
+仅在项目内对话（`Boolean(session.projectId)`）生效；非项目普通对话保持原契约与默认值不变。
+
+| 对象与定义位置 | 字段 / 类型 / 默认值 | 创建、消费、持久化与边界 |
+| --- | --- | --- |
+| `packages/protocol/src/lib/shared.ts` · `StoredMessage.artifactIds` | `string[] \| undefined`，默认 `undefined` | 由 `agent-loop/src/run.ts` `executeDelegation` 在整批委派产生 1 个以上产物时写入（保留 `artifactId` 为首项兼容旧消费方）。持久化于 `messages.data`；由 `collectChangedPaths`、`collectOutputs`、`TurnFileChanges` 与项目主对话 `extractTurnDeliverables` 消费。 |
+| `packages/agent-loop/src/run.ts` · `executeTurn` 入参 `projectOrchestrator` | `boolean \| undefined`，默认 `undefined`（非项目） | 由 `packages/application/chat/src/index.ts` 按 `Boolean(project)` 传入。启用后切换 `PROJECT_ORCHESTRATOR_PROMPT`、收紧主控台工具面至 `PROJECT_ORCHESTRATOR_READONLY_TOOLS` + 委派工具、跳过无条件 `selfCheck()`，并向委派上下文传递 `projectWorker: true, depth: 0`。 |
+| `packages/subagent/subagent-recovery/src/runtime-types.ts` · `ResearchContext` | 新增 `inputId?: string`、`projectWorker?: boolean`、`depth?: number`、`runDelegation?: (call, signal, parentCallId) => Promise<TraceToolResult>` | 仅存在于进程内运行上下文，不落盘、不序列化给模型。`depth` 标记嵌套层级（主对话 `0`、项目工作线程 `1`、二级子任务 `2`）。`runDelegation` 由 `TaskScheduler.launch` 仅对 `scope.canDelegate` 的项目一级工作线程注入，避免 `subagent-child` 反向依赖编排层。 |
+| `packages/subagent/subagent-guardrails/src/capability-scope.ts` · `CapabilityScope` | 新增 `toolsFor(history)`、`deferredCatalog: string`、`workerDisabled: Record<string, string>`、`projectWorker: boolean`、`canDelegate: boolean` | 非项目模式下 `toolsFor` 直接返回 `specs` 且保持 `PARENT_ONLY_TOOLS` 拦截；项目工作线程模式下放通 `read_terminal`、`list_terminals`、`list_terminal_logs`、`read_tool_result`、`load_tools`（`workspace` + 可执行沙箱下另放通 `write_stdin`、`stop_terminal`），并在 `depth=0` 时附带 `delegate_tasks` / `manage_agents`。 |
+| `packages/ui/src/components/trace/Trace.tsx` · `Trace` props | 新增 `hiddenSayIds?: ReadonlySet<string>` | 仅项目主对话传入已上浮外显的分工说明 `assistant.id` 集合，避免外层正文与折叠框内重复渲染同一段分工说明。 |
+
+### 补充：Subagent（普通对话）与线程（仅项目内）概念及入口边界（2026-12-29）
+
+| 维度 | Subagent（普通对话 `!session.projectId`） | 线程（项目内 `Boolean(session.projectId)`） |
+| --- | --- | --- |
+| 定位 | 主对话轮内调用的工具型子代理，随该轮委派完成即收口 | 一等公民独立工作线程，拥有独立生命周期（新建、续聊、暂停、恢复、停止、重试、独立模型） |
+| `/api/sessions/:id/agent/subagents` | `GET ?threads=1/active` 返回 `{ tasks: [] }`；`POST`/`PATCH`/`DELETE` 返回 `403` | 全部放行，且 `POST` 创建/续聊上下文注入 `inputId`、`projectWorker: true`、`depth: 0` |
+| 右侧工作台与入口 | 隐藏「线程」页签/区块/卡片/搜索项；`RESTORE_SESSION(allowThreads: false)` 剔除旧线程页签，`PURGE_THREAD_TABS` 清理会话移出项目后的残留 | 显示「线程」管理页、`新线程` 草稿、ContextPopover 线程区块、NewTab「线程」卡片、QuickOpen 线程搜索及项目主对话分发卡片 |
+
+### 补充：审查问题全量修复字段增量（2026-12-29）
+
+| 对象与定义位置 | 字段 / 类型 / 默认值 | 说明 |
+| --- | --- | --- |
+| `packages/subagent/subagent-recovery/src/runtime-types.ts` · `ResearchContext.drainDelegations` | `() => Promise<readonly { taskId; status; summary?; writtenPaths?; artifactIds? }[]>` | 仅项目一级工作线程由 `TaskScheduler.launch` 注入，在线程结束前 `board.drain()` 补收未等待的二级异步任务并合并写入路径与产物 ID。 |
+| `packages/subagent/subagent-recovery/src/ownership-claim.ts` · `TaskAssignment.depth` | `number \| undefined`，默认省略（`0`） | 二级及以上派生任务记录嵌套深度；`listSubagentThreads` 同步透出，供右侧 `SubagentConsole` 区分一级线程与缩进的 `二级 Subagent`。 |
+| `packages/ui/src/components/chat/ChatPane.tsx` · `ChatPane` props `isProject` | `boolean \| undefined` | 显式标记项目主对话，避免刷新首帧 `projectName` 未就绪时闪烁。 |
+
+### 补充：产出物库聚合与 9 项深度审查修复增量（2026-12-29）
+
+| 对象 / 函数与定义位置 | 类型 / 签名 | 说明 |
+| --- | --- | --- |
+| `packages/storage/src/store.ts` · `appendSessionArtifact` | `(userId: string, sessionId: string, a: Artifact) => Artifact` | 在 SQLite 事务内校验会话归属、原子递增 `history_revision`、写入 `artifacts` 与 `artifact_versions`；不依赖旧内存 `s.revision`，避免右侧独立线程在主对话并发推进后撞 `HistoryConflict` 丢产物。 |
+| `packages/storage/src/store.ts` · `listSessionSubagentWrittenFiles` | `(userId: string, sessionId: string) => { path: string; ts: number }[]` | 聚合 `subagent_tasks.result.writtenPaths` 与 `snapshot.writtenPaths`，去重并保留最新 `updated_at`，供 `GET /api/artifacts` 补齐项目线程直接落盘文件。 |
+| `packages/storage/src/store.ts` · `toMeta` / `createSession` | `multiAgent: boolean` | `multi_agent === 0` 时显式投影 `multiAgent: false`（不再省略为 `undefined`），修复普通对话关闭多 Agent 开关无效的缺陷。 |
+| `packages/protocol/src/lib/outputs.ts` · `normalizeOutputPath` | `(value: unknown) => string \| undefined` | 统一规范化 `/workspace/` 与 `./` 前缀、反斜杠及越界路径，供 `collectChangedPaths`、`collectOutputs` 与 `GET /api/artifacts` 共用。 |
+| `packages/subagent/subagent-recovery/src/runtime-types.ts` · `ResearchContext.parentTaskId` / `parentScope` | `string \| undefined` / `{ access; writeScope?; readScope?; hosts? }` | `parentTaskId` 用于 `WriteLockCoordinator` 祖先静态写锁豁免（防二级派生自死锁）；`parentScope` 在 `WorkflowEngine.prepare` 中强制子任务只能维持或收窄父边界（防权限逃逸）。 |
+| `packages/subagent/subagent-recovery/src/runtime-types.ts` · `RunningTask.parentTaskId` | `string \| undefined` | 内存运行表记录直系父任务 ID，供 `acquireChildWrite` 与 `checkBatchWrites` 沿祖先链回溯（带 `visited` 防环）。 |
+| `packages/ui/src/components/outputs/OutputsCard.tsx` · `TurnFileChanges` | 新增 `excludePaths?: ReadonlySet<string>` | 仅剔除已被 `ProjectDeliverableCards` 展示的产物关联文件，保留同轮修改的其他源码文件。 |
+
+### 补充：项目主对话行内可点击线程芯片（2026-12-29）
+
+| 对象 / 函数与定义位置 | 类型 / 签名 | 说明 |
+| --- | --- | --- |
+| `packages/ui/src/components/chat/dispatch-match.ts` · `InlineThreadRef` | `{ name: string; taskId?: string; status?: string }` | 行内可点击线程引用的最小视图模型；`status` 优先取实时线程状态（含 `approval`），回退工具回执或 `running`/`queued`。 |
+| `packages/ui/src/components/chat/dispatch-match.ts` · `extractTurnThreadRefs` | `(steps, threads?, live?) => InlineThreadRef[]` | 汇总本轮 `delegate_tasks` 回执/参数及本会话历史线程（过滤长度 `< 2`、本轮优先去重），替代原 `DelegationDispatchCards` 长条卡片。 |
+| `packages/ui/src/lib/thread-chips.ts` · `createRehypeThreadChips` | `(names: readonly string[]) => () => (tree: HNode) => void` | 按长度降序转义正则（防短名抢占长名），将 Markdown 正文里的线程名转为 `span.thread-chip[dataThreadName]`，跳过 `pre`/`code`/`a`/`script`/`style` 及已有 `.file-chip`/`.thread-chip`。 |
+| `packages/ui/src/components/chat/Markdown.tsx` · `Markdown` props | 新增 `threadRefs?: readonly InlineThreadRef[]`、`onOpenThread?: (thread: InlineThreadRef) => void` | 仅项目主对话分工说明与汇总回答传入；支持点击与 `Enter`/`Space` 在右侧打开对应线程（无 `taskId` 回退打开线程列表）。 |
+
+### 补充：对话与线程级命令权限覆盖（2026-12-29）
+
+| 对象 / 函数 / 接口 | 类型 / 签名 | 说明 |
+| --- | --- | --- |
+| `packages/protocol/src/lib/settings.ts` · `COMMAND_APPROVAL_MODES` / `CommandApprovalMode` / `isCommandApprovalMode` | `["ask", "readonly", "auto"]` / `(v: unknown) => v is CommandApprovalMode` | 统一全局、会话、线程三层命令确认模式类型与运行时守卫。 |
+| `packages/protocol/src/lib/shared.ts` · `SessionMeta.commandApproval` | `CommandApprovalMode \| undefined` | 持久化于 `sessions.command_approval`（`NULL` 表示继承全局 `settings.commandApproval`）。 |
+| `packages/subagent/subagent-contract/src/task-contract.ts` · `TaskContract.commandApproval` | `CommandApprovalMode \| undefined` | 仅在 `parseTaskContract(..., { allowCommandApproval: true })`（控制台/线程接口）允许写入，**不暴露于 LLM `ToolSpec`**，防止模型通过 `delegate_tasks` 自我提权。 |
+| `packages/subagent/subagent-recovery/src/ownership-claim.ts` · `getSubagentCommandApproval` / `setSubagentCommandApproval` | `(owner, id) => CommandApprovalMode \| undefined` / `(owner, id, mode \| null) => TaskRecord \| undefined` | 从 `subagent_tasks.contract` 读写 `$.commandApproval`；更新仅允许作用于当前逻辑线程代表尝试（`threadHead`）。 |
+| `packages/subagent/subagent-recovery/src/runtime-types.ts` · `ResearchContext.resolveCommandApproval` | `(taskId: string) => Settings["commandApproval"] \| undefined` | 运行期每次审批前按「线程覆盖 → 会话覆盖 → 全局设置」动态取值，切换后即时对下一次命令生效。 |
+| `PATCH /api/sessions/:id` | `{ commandApproval: CommandApprovalMode \| null }` | 更新或清除（`null`）会话级命令确认覆盖；校验 `user_id`。 |
+| `PATCH /api/sessions/:id/agent/subagents?taskId=...` | `{ commandApproval: CommandApprovalMode \| null }` | 更新或清除（`null`）独立线程命令确认覆盖（`POST` 续聊同样支持可选 `commandApproval`）。 |

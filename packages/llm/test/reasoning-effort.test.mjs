@@ -16,7 +16,7 @@ const load = (code) => {
   new Function("require", "module", "exports", code.text)(createRequire(import.meta.url), module, module.exports);
   return module.exports;
 };
-const { getProvider } = load(providerCode);
+const { getProvider, getReasoningSummaryProvider } = load(providerCode);
 const { PRESETS, normalizeSettings, reasoningOptions } = load(settingsCode);
 
 function config(preset, model, effort, options = {}) {
@@ -193,4 +193,40 @@ test("严格网关历史回放只替换非法出站参数，保留原始响应�
       assert.deepEqual(body.messages.at(-2), { role: "tool", tool_call_id: "bad", content: receipt });
     }
   }
+});
+
+test("getReasoningSummaryProvider 对 DeepSeek disabled 发 thinking:disabled 且关闭 sendReasoning", async (t) => {
+  t.mock.method(dns, "lookup", async () => [{ address: "93.184.215.14", family: 4 }]);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return sse({ choices: [{ delta: { content: "**要点**：完成" }, finish_reason: "stop" }] }, "[DONE]");
+  });
+
+  const disabledSettings = normalizeSettings({
+    connections: [{
+      ...PRESETS.deepseek, id: "ds", apiKey: "fixture",
+      models: [{ id: "deepseek-chat", contextWindow: 128_000 }, { id: "deepseek-v4-pro", contextWindow: 128_000 }],
+    }],
+    reasoningSummary: { enabled: true, model: "ds/deepseek-chat", effort: "disabled" },
+  });
+  const pDisabled = getReasoningSummaryProvider(disabledSettings);
+  assert.ok(pDisabled);
+  await read(pDisabled, { messages: [...messages, { role: "assistant", content: "", reasoning: "不应回传" }], temperature: 0.2, maxOutputTokens: 220 });
+  assert.deepEqual(sent[0].thinking, { type: "disabled" });
+  assert.equal(sent[0].reasoning_effort, undefined);
+  assert.equal(sent[0].messages.find((m) => m.role === "assistant")?.reasoning_content, undefined);
+
+  const lowSettings = normalizeSettings({
+    ...disabledSettings,
+    reasoningSummary: { enabled: true, model: "ds/deepseek-v4-pro", effort: "low" },
+  });
+  const pLow = getReasoningSummaryProvider(lowSettings);
+  assert.ok(pLow);
+  await read(pLow, { messages, temperature: 0.2, maxOutputTokens: 220 });
+  assert.deepEqual(sent[1].thinking, { type: "enabled" });
+  assert.equal(sent[1].reasoning_effort, "low");
+
+  const offSettings = normalizeSettings({ ...disabledSettings, reasoningSummary: { enabled: false } });
+  assert.equal(getReasoningSummaryProvider(offSettings), undefined);
 });

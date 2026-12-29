@@ -2,6 +2,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { STATUS_LABEL, toolStatus, type Artifact, type StoredMessage } from "../../../../protocol/src/lib/shared";
+import { displayReasoning } from "../../../../protocol/src/lib/reasoning";
 import type { ToolCall } from "../../../../llm/src/types";
 import { Markdown } from "../chat/Markdown";
 import { CodeBlock, diffStat } from "../chat/Code";
@@ -79,10 +80,10 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
     ),
   },
   read_file: {
-    done: "已读取", run: "正在读取", label: "读取文件",
-    target: ({ a, r, openFile }) => (
+    done: "已读取", run: "正在读取", label: "读取文件", opensFile: true,
+    target: ({ a, r }) => (
       <>
-        <FileLink path={str(a.path)} openFile={openFile} />
+        <code>{str(r?.path) || str(a.path)}</code>
         {r && r.totalLines !== undefined && (
           <span className="tr-dim"> · {r.startLine > 1 || r.nextOffset ? `第 ${str(r.startLine)}–${str(r.endLine)} 行 / 共 ${str(r.totalLines)} 行` : `${str(r.totalLines)} 行`}</span>
         )}
@@ -303,6 +304,8 @@ export function Trace(props: {
   startedAt?: number; // 用户发送本轮消息的时间戳：首片到达前 steps 仍为空，用作运行计时兜底
   running: Record<string, number>; // 正在执行的工具 callId → 开始时间
   artifacts: Artifact[];
+  /** 项目主对话已上浮到外层的分工说明消息 ID，避免折叠框内重复展示。 */
+  hiddenSayIds?: ReadonlySet<string>;
   onOpenArtifact(id: string): void;
   onOpenFile(path: string): void;
 }) {
@@ -468,7 +471,9 @@ export function Trace(props: {
               const i = assistants.indexOf(a);
               const aLive = live && i === assistants.length - 1 && a.durationMs === undefined;
               const thinking = aLive && !a.content && !a.toolCalls && !a.drafts?.length; // 已经开始写工具参数，就不再算“正在思考”
-              const reasoning = a.reasoning ?? "";
+              // 仅在仍在思考且尚未产生摘要/非免压透传的 raw 流中显示轻量占位；短思考或关闭压缩完成后正常显示原文。
+              const rawPending = thinking && a.reasoningFormat === "raw" && !a.reasoningSummary?.trim() && a.reasoningSummarySource !== "passthrough";
+              const reasoning = rawPending ? "" : displayReasoning(a);
               const hasReasoning = !!reasoning.trim();
               return (
                 <Fragment key={a.id}>
@@ -476,10 +481,10 @@ export function Trace(props: {
                     <Row
                       state={thinking ? "run" : "done"}
                       verb={thinking ? "正在思考" : undefined}
-                      target={<span className="tr-thought">{thoughtLine(reasoning, thinking) || "…"}</span>}
+                      target={<span className="tr-thought">{rawPending ? "正在提炼思考要点…" : (thoughtLine(reasoning, thinking) || "…")}</span>}
                       meta={a.reasoningMs !== undefined ? sec(a.reasoningMs) : undefined}
                     >
-                      {/* 预览可能随窗口宽度截断，展开后始终显示已收到的全文，包括首行。 */}
+                      {/* 预览可能随窗口宽度截断，展开后始终显示已收到的摘要或原话全文，包括首行。 */}
                       {hasReasoning && (
                         <div className="tr-think">
                           <Markdown text={reasoning} />
@@ -494,7 +499,7 @@ export function Trace(props: {
                       <TraceIcon name="plan" />
                       <Markdown text={planMd(a.content)} />
                     </div>
-                  ) : (a.toolCalls?.length || a.drafts?.length || i < assistants.length - 1) && a.content.trim() ? (
+                  ) : !props.hiddenSayIds?.has(a.id) && (a.toolCalls?.length || a.drafts?.length || i < assistants.length - 1) && a.content.trim() ? (
                     <div className="tr tr-say">
                       <TraceIcon />
                       <Markdown text={a.content} />
@@ -600,19 +605,20 @@ function ToolRow(props: {
 
 /**
  * 展开后的内容（仿 Claude）：只放“用户想看的那一块”，不列出参数名和原始 JSON。
- *   运行 Python：脚本和输出       读文件：读取到的内容
- *   写入、修改、生成文件：成功后由操作行打开右侧预览
+ *   运行 Python：脚本和输出
+ *   读取、写入、修改、生成文件：成功后由操作行直接打开右侧预览（失败时仍展开报错）
  *   网页类：标题链接 + 摘要                           列表类：可点的文件名
  * 标题行已经说清楚的工具（计算、时间、文件操作……）没有展开内容，返回 null，行也就不能点开。
  */
 function toolBody({ call, a, r, result, onOpenFile }: { call: ToolCall; a: R; r: R | null; result?: StoredMessage; onOpenFile(p: string): void }) {
   if (result?.isError) return <pre className="io-code err">{result.content.replace(/^工具执行失败：/, "")}</pre>;
   switch (call.name) {
+    case "read_file":
     case "edit_file":
     case "write_file":
     case "write_document":
     case "create_artifact":
-      // 产出物在右侧面板里看（标题行的名字可以点），这里不再重复一遍源码
+      // 产出物与已读取文件均在右侧面板预览（标题行整行可点），这里不再重复铺开源码
       return null;
     case "run_python": {
       const out = r ? [str(r.stdout), str(r.stderr)].filter(Boolean).join("\n").replace(/\n$/, "") : "";
@@ -624,9 +630,6 @@ function toolBody({ call, a, r, result, onOpenFile }: { call: ToolCall; a: R; r:
         </>
       );
     }
-    case "read_file":
-      // 结果里每行前面带着行号（给模型定位用），显示时去掉
-      return r?.content ? <CodeBlock className="io-code" code={str(r.content).replace(/^ *\d+\t/gm, "")} lang={str(a.path)} /> : null;
     case "read_document":
       return r?.content ? <pre className="io-out">{clip(str(r.content), 1500)}</pre> : null;
     case "web_fetch":

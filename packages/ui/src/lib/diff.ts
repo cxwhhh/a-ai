@@ -1,4 +1,5 @@
 import { toolStatus, type StoredMessage } from "../../../protocol/src/lib/shared";
+import { normalizeOutputPath } from "../../../protocol/src/lib/outputs";
 
 /**
  * 按行对比两段文字，算出哪些行是新增（+）、删除（-）、不变（空格）。
@@ -88,7 +89,7 @@ export interface FileChange {
   ts: number;
 }
 
-const norm = (p: string) => p.trim().replace(/^\.\/+/, "").replace(/\/+$/, "");
+const norm = (p: string) => normalizeOutputPath(p) ?? p;
 
 export function fileChanges(messages: StoredMessage[], path: string): FileChange[] {
   const target = norm(path);
@@ -107,11 +108,11 @@ export function fileChanges(messages: StoredMessage[], path: string): FileChange
       } catch {
         continue;
       }
-      let res: Record<string, unknown> = {};
+      let res: Record<string, unknown> = r.toolResult?.fields ?? {};
       try {
-        res = JSON.parse(r.content) ?? {};
+        res = { ...res, ...JSON.parse(r.content) };
       } catch {
-        /* 结果不是 JSON 时没有行号，从 1 开始 */
+        /* 正文被卸载时继续使用结构化回执中的实际路径和行号。 */
       }
       // 模型可能传入容器绝对路径，成功结果里的相对路径与预览一致。
       const written = typeof res.path === "string" && res.path ? res.path : a?.path;

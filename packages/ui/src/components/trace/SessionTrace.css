@@ -426,6 +426,9 @@
 .trace-stat-link:hover, .trace-stat-link:hover svg, .trace-stat-more { color: var(--trace-blue); }
 .trace-stat-muted { color: var(--trace-muted); }
 .trace-stat-more { margin: 0 22px 10px; font-size: 12px; }
+.trace-raw-reasoning { margin-top: 8px; border-top: .5px solid var(--trace-line); }
+.trace-raw-reasoning > summary { padding: 6px 0; cursor: pointer; font-size: 12px; color: var(--trace-muted); }
+.trace-raw-reasoning > summary:hover { color: var(--trace-ink, inherit); }
 
 :is(.subagent-form, .subagent-approvals) { margin: 0 14px 12px; max-width: 680px; }
 .subagent-form { display: grid; gap: 10px; }

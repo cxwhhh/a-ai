@@ -296,18 +296,26 @@ function Sec(props: {
 }
 
 /** 按本轮成功的工具结果汇总工作区文件。同一文件被多次写入也只占一行。 */
-export function TurnFileChanges({ steps, artifacts, onOpenView, emptyMessage }: {
+export function TurnFileChanges({ steps, artifacts, excludePaths, onOpenView, emptyMessage }: {
   steps: StoredMessage[];
   artifacts: Artifact[];
+  excludePaths?: ReadonlySet<string>;
   onOpenView(view: View): void;
   emptyMessage?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
   const listId = useId();
   const files = useMemo(() => {
-    const referenced = new Set(steps.filter((step) => step.role === "tool" && toolStatus(step) === "ok").map((step) => step.artifactId));
+    const referenced = new Set<string>();
+    for (const step of steps) {
+      if (step.role !== "tool" || toolStatus(step) !== "ok") continue;
+      if (step.artifactId) referenced.add(step.artifactId);
+      for (const aid of step.artifactIds ?? []) referenced.add(aid);
+    }
     const linked = new Map(artifacts.filter((artifact) => artifact.file && referenced.has(artifact.id)).map((artifact) => [artifact.file, artifact]));
-    return collectChangedPaths(steps, artifacts).map((path) => {
+    return collectChangedPaths(steps, artifacts)
+      .filter((path) => !excludePaths?.has(path))
+      .map((path) => {
       const artifact = linked.get(path);
       const view: View = artifact ? { type: "artifact", id: artifact.id } : { type: "file", path };
       const changes = fileChanges(steps, path);
@@ -319,7 +327,7 @@ export function TurnFileChanges({ steps, artifacts, onOpenView, emptyMessage }: 
         ? counts.reduce((total, count) => ({ add: total.add + count!.add, del: total.del + count!.del }), { add: 0, del: 0 }) : null;
       return { path, view, stats };
     });
-  }, [artifacts, steps]);
+  }, [artifacts, steps, excludePaths]);
   if (!files.length) return emptyMessage ? <div className="panel-empty">{emptyMessage}</div> : null;
 
   const visibleCount = 3;

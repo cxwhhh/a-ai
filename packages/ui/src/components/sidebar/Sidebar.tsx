@@ -395,7 +395,7 @@ export function Sidebar(props: {
       {sessionMenu?.id === s.id && (
         <div className="row-menu side-row-menu" style={sessionMenu.position} onClick={(e) => e.stopPropagation()}
           onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}>
-          {([["trace", "轨迹", IClock], ["stats", "统计", IChart], ["subagents", "子任务", ILayersLine]] as const).map(([view, label, Icon]) => (
+          {([["trace", "轨迹", IClock], ["stats", "统计", IChart], ...(s.projectId ? [["subagents", "线程", ILayersLine] as const] : [])] as const).map(([view, label, Icon]) => (
             <button type="button" key={view} className="pop-item" onClick={() => (setMenu(null), props.onOpen(s.id, view))}>
               <Icon width={13} height={13} />
               {label}

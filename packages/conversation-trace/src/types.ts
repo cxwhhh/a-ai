@@ -1,6 +1,7 @@
 import type { CapacitySample, ChatMessage, ModelRequestOptions, Role, ToolCall, ToolSpec, Usage } from "../../llm/src/types";
 import type { AgentConsumedInput, AgentWorkStatus, ReasoningEffort } from "../../protocol/src/agent-events";
 import type { ErrorKind, ToolStatus } from "../../protocol/src/lib/shared";
+import type { ReasoningFormat, ReasoningSummarySource } from "../../protocol/src/lib/reasoning";
 
 export interface TraceScope {
   sessionId: string;
@@ -27,6 +28,8 @@ export type SubagentTraceKind = "readonly" | "workspace" | "research" | "review"
 export interface TracePreview {
   context?: { messages: Record<Role, number>; tools: number };
   reasoning?: string;
+  reasoningSummary?: string;
+  reasoningFormat?: ReasoningFormat;
   text?: string;
   arguments?: string;
   result?: string;
@@ -104,6 +107,10 @@ export interface RequestMetrics {
 
 export interface RequestResponse extends RequestMetrics {
   blocks: ResponseBlock[];
+  /** 面向用户的压缩思考摘要（blocks 中仍保留完整原始 reasoning 块）。 */
+  reasoningSummary?: string;
+  reasoningFormat?: ReasoningFormat;
+  reasoningSummarySource?: ReasoningSummarySource;
 }
 
 export interface TraceToolResult {
@@ -154,6 +161,9 @@ export interface TraceRow {
   status?: string;
   body?: string;
   reasoning?: string;
+  reasoningSummary?: string;
+  reasoningFormat?: ReasoningFormat;
+  reasoningSummarySource?: ReasoningSummarySource;
   args?: string;
   result?: string;
   tool?: string;

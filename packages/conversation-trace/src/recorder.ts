@@ -1,6 +1,7 @@
 import type { ChatRequest, LLMProvider, ModelRequestOptions, StreamChunk, ToolCall } from "../../llm/src/types";
 import { ModelStreamInterrupted, requireModelEnd } from "../../llm/src/stream";
-import { finishTraceEntry, insertTraceEntry, saveToolSelection } from "./store";
+import { finishTraceEntry, insertTraceEntry, saveReasoningSummary, saveToolSelection } from "./store";
+import type { ReasoningFormat, ReasoningSummarySource } from "../../protocol/src/lib/reasoning";
 import type { ToolSelectionStats } from "./types";
 import type {
   RequestMetrics, RequestResponse, RequestSnapshot, SubagentTraceKind, TraceEntry, TraceEntryMeta, TraceFinishFacts,
@@ -34,6 +35,7 @@ function requestError(error: unknown): NonNullable<RequestMetrics["error"]> {
 /** 一轮绑定一个记录器。写轨迹失败时仍让原调用运行，避免记录故障触发工具重试或改变回答。 */
 export function createConversationTrace(scope: TraceScope) {
   const { sessionId, ...owner } = scope;
+  const activeResponses = new Map<string, { response: RequestResponse; finished: boolean }>();
   function start(meta: TraceEntryMeta, payload: unknown) {
     const entry: TraceEntry = { id: `trace:${crypto.randomUUID()}`, at: Date.now(), finishedAt: null, outcome: null, meta };
     try {
@@ -55,6 +57,18 @@ export function createConversationTrace(scope: TraceScope) {
       try { saveToolSelection(scope, id, stats); }
       catch { console.warn("[conversation-trace] 工具选用统计保存失败"); }
     },
+    /** 记录思考摘要、上游形态与生成来源：流未收尾时附着到内存响应，收尾后直接补写落盘。 */
+    recordReasoningSummary(id: string, info: { summary?: string; format?: ReasoningFormat; source?: ReasoningSummarySource }) {
+      const active = activeResponses.get(id);
+      if (active && !active.finished) {
+        if (info.summary !== undefined) active.response.reasoningSummary = info.summary;
+        if (info.format !== undefined) active.response.reasoningFormat = info.format;
+        if (info.source !== undefined) active.response.reasoningSummarySource = info.source;
+        return;
+      }
+      try { saveReasoningSummary(sessionId, id, info); }
+      catch { console.warn("[conversation-trace] 思考摘要保存失败"); }
+    },
     /**
      * 快照保存交给适配器的请求。消费包装流时逐块转发，同时记录已收到的内容和首段输出时间。
      * 流被提前关闭时保留已有片段。快照未创建成功时，调用方仍消费原模型流。
@@ -72,6 +86,8 @@ export function createConversationTrace(scope: TraceScope) {
       const entry = start({ ...owner, ...location, kind: "request" }, snapshot);
       async function* observed(record: TraceEntry): AsyncGenerator<StreamChunk> {
         const response: RequestResponse = { blocks: [], providerStartedAt: Date.now() };
+        const state = { response, finished: false };
+        activeResponses.set(record.id, state);
         const started = performance.now();
         const elapsed = () => Math.round(performance.now() - started);
         let outcome: NonNullable<TraceEntry["outcome"]> = "interrupted";
@@ -117,6 +133,8 @@ export function createConversationTrace(scope: TraceScope) {
           throw error;
         } finally {
           // 停止或异常时仍保存已经收到的思考、文字和参数片段。
+          state.finished = true;
+          activeResponses.delete(record.id);
           response.streamMs = elapsed();
           const { blocks: _blocks, ...metrics } = response;
           finish(record, request.signal?.aborted ? "cancelled" : outcome, response, { metrics });

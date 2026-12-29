@@ -106,8 +106,12 @@ export function readSessionTrace(sessionId: string, userId: string, includeStats
       }
       if (event) matchedModels.add(event.id);
       step = typeof event?.detail.step === "number" ? event.detail.step : step + 1;
-      rows.push({ ...base, at: request?.finishedAt ?? base.at, kind: "model", title: message.content || message.reasoning || "模型响应", body: message.content,
-        requestId: request?.id, reasoning: message.reasoning || request?.meta.preview?.reasoning, durationMs: message.durationMs, turn: turn || undefined, step,
+      rows.push({ ...base, at: request?.finishedAt ?? base.at, kind: "model", title: message.content || message.reasoningSummary || message.reasoning || "模型响应", body: message.content,
+        requestId: request?.id, reasoning: message.reasoning || request?.meta.preview?.reasoning,
+        reasoningSummary: message.reasoningSummary || request?.meta.preview?.reasoningSummary,
+        reasoningFormat: message.reasoningFormat || request?.meta.preview?.reasoningFormat,
+        reasoningSummarySource: message.reasoningSummarySource,
+        durationMs: message.durationMs, turn: turn || undefined, step,
         status: outcomes[String(event?.detail.outcome)], detail: event?.detail });
       const projected = turns.get(inputId);
       const toolFacts = projected?.steps.find((item) => item.step === step)?.tools;
@@ -195,6 +199,8 @@ export function readSessionTrace(sessionId: string, userId: string, includeStats
         : meta.phase === "compact" ? "历史压缩请求" : meta.phase === "research" ? "子 Agent 请求" : "模型请求";
       rows.push({ ...base, kind: "model", title: `${phase} · ${meta.model}`, status: outcomes[state],
         requestPhase: meta.phase, subagentKind: meta.subagentKind, requestState: state, durationMs: meta.metrics?.streamMs ?? base.durationMs,
+        reasoningSummary: meta.preview?.reasoningSummary,
+        reasoningFormat: meta.preview?.reasoningFormat,
         detail: { model: meta.model, effort: meta.effort },
         preview: meta.preview, requestMetrics: meta.metrics });
     }

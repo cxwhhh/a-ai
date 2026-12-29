@@ -22,10 +22,11 @@ import { parseModelSelection, resolveModelSelection, setModelSelection } from ".
 import { toolStatus, type AgentEvent, type StoredMessage } from "../../../protocol/src/lib/shared";
 import type { AgentTurnOutcome } from "../../../protocol/src/agent-events";
 import { splitAttachments } from "../../../protocol/src/lib/attachments";
-import { currentOption } from "../../../protocol/src/lib/settings";
-import { makeSubagentResolver } from "../../../llm/src/index";
+import { currentOption, isCommandApprovalMode } from "../../../protocol/src/lib/settings";
+import { getSubagentCommandApproval } from "../../../subagent/subagent-recovery/src/ownership-claim";
+import { getReasoningSummaryProvider, makeSubagentResolver } from "../../../llm/src/index";
 import { MAX_TASK_REQUIREMENTS_CHARS, taskRequirementsUpdate } from "../../../protocol/src/lib/task-requirements";
-import { addMessage, newId, setMultiAgent } from "../../../storage/src/store";
+import { addMessage, getSessionCommandApproval, newId, setMultiAgent, setSessionCommandApproval } from "../../../storage/src/store";
 import { openChatAgent } from "./agent-session";
 
 /** 版本冲突需要在页面内同步会话，其他 409 仍保留各自的处理方式。 */
@@ -48,7 +49,7 @@ export async function submitChat(req: Request, userId: string, services: {
   const registry = services.agents;
   const sessions = services.agentSessions;
   const scheduler = services.scheduler;
-  const body = ((await req.json().catch(() => null)) ?? {}) as { sessionId?: string; message?: string; truncateFrom?: string; projectId?: string; revision?: number; queuedId?: string; modelSelection?: unknown; multiAgent?: unknown };
+  const body = ((await req.json().catch(() => null)) ?? {}) as { sessionId?: string; message?: string; truncateFrom?: string; projectId?: string; revision?: number; queuedId?: string; modelSelection?: unknown; multiAgent?: unknown; commandApproval?: unknown };
   const text = typeof body.message === "string" ? body.message.trim() : "";
   if (body.sessionId !== undefined && typeof body.sessionId !== "string") return Response.json({ error: "无效的会话 ID" }, { status: 400 });
   if (body.queuedId !== undefined && (typeof body.queuedId !== "string" || !body.queuedId || !body.sessionId || text || body.truncateFrom)) {
@@ -63,6 +64,12 @@ export async function submitChat(req: Request, userId: string, services: {
   if (initialModel === null) return Response.json({ error: "无效的新会话模型选择" }, { status: 400 });
   if (body.multiAgent !== undefined && typeof body.multiAgent !== "boolean") {
     return Response.json({ error: "只能在新对话请求中指定多 Agent 模式" }, { status: 400 });
+  }
+  const initialCommandApproval = body.commandApproval === undefined
+    ? undefined
+    : (body.commandApproval === null || isCommandApprovalMode(body.commandApproval) ? body.commandApproval : "invalid");
+  if (initialCommandApproval === "invalid") {
+    return Response.json({ error: "无效的命令权限模式" }, { status: 400 });
   }
 
   // 指定会话时必须属于当前用户；过期或无权访问的请求不能悄悄创建另一个会话。
@@ -99,7 +106,7 @@ export async function submitChat(req: Request, userId: string, services: {
   const session = sessions.get(opened.session.id, userId);
   if (!session) return Response.json({ error: "会话不存在" }, { status: 404 });
   // 附件可在首条消息之前创建空会话，仍接受首轮模型和多 Agent 选项。
-  if (restored && (initialModel || body.multiAgent !== undefined) && (session.messages.length || body.queuedId || body.truncateFrom)) {
+  if (restored && (initialModel || body.multiAgent !== undefined || initialCommandApproval !== undefined) && (session.messages.length || body.queuedId || body.truncateFrom)) {
     return Response.json({ error: "只能在新对话请求中指定初始设置" }, { status: 400 });
   }
   if (body.projectId !== undefined && body.projectId !== session.projectId)
@@ -138,6 +145,10 @@ export async function submitChat(req: Request, userId: string, services: {
     if (restored && !session.projectId && body.multiAgent !== undefined) {
       setMultiAgent(session.id, userId, body.multiAgent);
       session.multiAgent = body.multiAgent;
+    }
+    if (initialCommandApproval !== undefined) {
+      setSessionCommandApproval(session.id, userId, initialCommandApproval);
+      session.commandApproval = initialCommandApproval ?? undefined;
     }
     if (body.queuedId) {
       const claimed = lease.beginNext(session, body.queuedId);
@@ -182,7 +193,7 @@ export async function submitChat(req: Request, userId: string, services: {
         let observing = false;
         for (;;) {
           const { session: s, message } = turn;
-          send({ type: "session", runId, session: { id: s.id, revision: s.revision, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, projectId: s.projectId, modelSelection: s.modelSelection, multiAgent: s.multiAgent } });
+          send({ type: "session", runId, session: { id: s.id, revision: s.revision, title: s.title, createdAt: s.createdAt, updatedAt: s.updatedAt, projectId: s.projectId, modelSelection: s.modelSelection, multiAgent: s.multiAgent, commandApproval: s.commandApproval } });
           send({ type: "message", message });
           if (!observing) {
             observing = true;
@@ -263,7 +274,11 @@ export async function submitChat(req: Request, userId: string, services: {
             files: readFileRecoveries(s.id, userId)
           },
           userId,
-          commandApproval: settings.commandApproval,
+          commandApproval: getSessionCommandApproval(s.id, userId) ?? settings.commandApproval,
+          resolveCommandApproval: (taskId) =>
+            (taskId ? getSubagentCommandApproval({ sessionId: s.id, userId }, taskId) : undefined)
+            ?? getSessionCommandApproval(s.id, userId)
+            ?? getSettings(userId).commandApproval,
           signal,
           systemPrompt: settings.systemPrompt,
           projectRules,
@@ -289,8 +304,13 @@ export async function submitChat(req: Request, userId: string, services: {
           // 上下文长度决定什么时候压缩历史（见 src/lib/agent/context.ts）
           contextWindow: currentOption(settings).contextWindow,
           resolveSubagentProvider: makeSubagentResolver(settings, runtime.models),
+          reasoningSummary: {
+            enabled: settings.reasoningSummary?.enabled !== false,
+            provider: getReasoningSummaryProvider(settings),
+          },
           subagents: services.subagents,
-          multiAgent: true,
+          multiAgent: project ? true : s.multiAgent !== false,
+          projectOrchestrator: Boolean(project),
         })) {
           if (ev.type === "done") outcome = ev.interrupted ? "interrupted" : ev.awaitingUser ? "waiting-for-answer"
             : lastModelOutcome === "output-truncated" ? "output-truncated" : "completed";
@@ -312,14 +332,18 @@ export async function submitChat(req: Request, userId: string, services: {
         // 半截回答保留供查看，后续重新生成后再学习这轮内容。
         if (outcome === "interrupted") return outcome;
         // 回答已经发完，再在后台反思、更新长期记忆：不 await，用户不用等它。
+        // 项目内仅在用户显式配置了 maintenance 专用模型时走该模型，未配置时严格沿用用户当前 provider（绝不暗改思考强度）。
         // 不用 req.signal（浏览器断开后它会被中止），而是单独限时 90 秒
+        const maintenanceProvider = project && settings.subagentModels?.maintenance
+          ? makeSubagentResolver(settings, runtime.models)?.("maintenance")?.provider ?? provider
+          : provider;
         if (memMode !== "off")
-          reflect({ provider, userId, session: s, turnStart, store: memStore, signal: AbortSignal.timeout(90_000) }).catch((e) =>
+          reflect({ provider: maintenanceProvider, userId, session: s, turnStart, store: memStore, signal: AbortSignal.timeout(90_000) }).catch((e) =>
             console.warn("[memory] 反思失败：", e instanceof Error ? e.message : e),
           );
         // 同样在后台：记录用到的技能顺不顺利，值得的话总结新技能 / 改进旧技能（见 src/lib/agent/learn.ts）
         if (settings.skills)
-          learnSkills({ provider, userId, session: s, turnStart, autoEnable: settings.skillAutoEnable, signal: AbortSignal.timeout(90_000) }).catch((e) =>
+          learnSkills({ provider: maintenanceProvider, userId, session: s, turnStart, autoEnable: settings.skillAutoEnable, signal: AbortSignal.timeout(90_000) }).catch((e) =>
             console.warn("[skills] 技能学习失败：", e instanceof Error ? e.message : e),
           );
         return outcome;

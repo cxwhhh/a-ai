@@ -1,10 +1,10 @@
 import path from "node:path";
-import { artifactSourceComparison, getSession, listArtifacts, listFileOutputSessions } from "../../../../../../packages/storage/src/store";
+import { artifactSourceComparison, getSession, listArtifacts, listFileOutputSessions, listSessionSubagentWrittenFiles } from "../../../../../../packages/storage/src/store";
 import { currentUser, notFound, unauthorized } from "../../../../../../packages/application/users/src/auth";
 import { getProject } from "../../../../../../packages/application/projects/src/projects";
 import { openSessionWorkspace } from "../../../../../../packages/workspace/src/session-workspace";
 import { statWorkspaceOutput } from "../../../../../../packages/workspace/src/output-files";
-import { collectOutputs, extOf } from "../../../../../../packages/protocol/src/lib/outputs";
+import { collectOutputs, extOf, iconForExt, normalizeOutputPath } from "../../../../../../packages/protocol/src/lib/outputs";
 import type { ArtifactMeta } from "../../../../../../packages/protocol/src/lib/shared";
 
 
@@ -44,9 +44,18 @@ export async function GET(req: Request) {
     }
     return outputsBySession.get(id)!;
   };
+  const artifactBackingFilesBySession = new Map<string, Set<string>>();
   const candidates = await Promise.all(listArtifacts(user.id, projectId).map(async ({ backingFile, hasWorkspaceApp, ...meta }) => {
     if (meta.kind === "html" && hasWorkspaceApp) {
       if (!outputsFor(meta.sessionId).some(({ key }) => key === `a:${meta.id}`)) return;
+    }
+    if (backingFile) {
+      const normalized = normalizeOutputPath(backingFile);
+      if (normalized) {
+        let set = artifactBackingFilesBySession.get(meta.sessionId);
+        if (!set) { set = new Set(); artifactBackingFilesBySession.set(meta.sessionId, set); }
+        set.add(normalized);
+      }
     }
     const scope = backingFile ? scopeFor(meta.sessionId) : undefined;
     if (!backingFile) return { ...meta, snapshotOnly: true };
@@ -57,16 +66,19 @@ export async function GET(req: Request) {
     const session = sessionFor(sessionId);
     if (!session) continue;
     const seen = new Set<string>();
-    for (const { view, ts, icon } of outputsFor(sessionId)) {
-      if (view.type !== "file" || seen.has(view.path)) continue;
-      seen.add(view.path);
-      const scope = scopeFor(sessionId);
-      const stat = scope && await statWorkspaceOutput(scope.workspace, view.path);
-      if (!stat) continue;
-      const ext = extOf(view.path);
+    const backing = artifactBackingFilesBySession.get(sessionId);
+    const scope = scopeFor(sessionId);
+    const addFileOutput = async (rawPath: string, ts: number, iconHint?: ReturnType<typeof iconForExt>) => {
+      const filePath = normalizeOutputPath(rawPath);
+      if (!filePath || seen.has(filePath) || backing?.has(filePath)) return;
+      seen.add(filePath);
+      const stat = scope && await statWorkspaceOutput(scope.workspace, filePath);
+      if (!stat) return;
+      const ext = extOf(filePath);
+      const icon = iconHint ?? iconForExt(ext);
       list.push({
-        id: `f:${sessionId}:${view.path}`,
-        title: path.basename(view.path),
+        id: `f:${sessionId}:${filePath}`,
+        title: path.basename(filePath),
         kind: icon === "web" ? "html" : icon === "code" ? "code" : "markdown",
         createdAt: ts,
         sessionId,
@@ -74,8 +86,15 @@ export async function GET(req: Request) {
         projectId: session.projectId,
         snippet: OFFICE[`.${ext}`] ?? "",
         size: stat.size,
-        file: view.path,
+        file: filePath,
       });
+    };
+    for (const { view, ts, icon } of outputsFor(sessionId)) {
+      if (view.type !== "file") continue;
+      await addFileOutput(view.path, ts, icon);
+    }
+    for (const { path: filePath, ts } of listSessionSubagentWrittenFiles(user.id, sessionId)) {
+      await addFileOutput(filePath, ts);
     }
   }
   list.sort((a, b) => b.createdAt - a.createdAt);

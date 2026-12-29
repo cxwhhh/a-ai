@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { ChatMessage, ToolCall, Usage } from "../../../llm/src/types";
 import { ModelStreamInterrupted, requireModelEnd } from "../../../llm/src/stream";
+import { createReasoningSummarizer, FINALIZE_WAIT_MS } from "../../../llm/src/reasoning-summary";
 import { logUsage } from "../../../application/usage/src/usage";
 import type { SubagentTraceKind, TraceToolResult } from "../../../conversation-trace/src/types";
 import { normalizeArgs, parseToolArgs } from "../../../agent-loop/src/args";
@@ -50,6 +51,20 @@ function isRetryableModelError(error: unknown): boolean {
   if (typeof status === "number" && RETRYABLE_HTTP_STATUSES.has(status)) return true;
   const code = record.code ?? record.cause?.code;
   return typeof code === "string" && RETRYABLE_ERROR_CODES.has(code);
+}
+
+function collectNestedOutputs(content: string, writtenPaths: Set<string>, artifactIds: Set<string>) {
+  const match = /```(?:json)?\s*([\s\S]*?)```/.exec(content);
+  try {
+    const parsed = JSON.parse(match ? match[1] : content) as { results?: unknown };
+    if (!Array.isArray(parsed?.results)) return;
+    for (const item of parsed.results) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as { writtenPaths?: unknown; artifactIds?: unknown };
+      if (Array.isArray(rec.writtenPaths)) for (const p of rec.writtenPaths) if (typeof p === "string" && p) writtenPaths.add(p);
+      if (Array.isArray(rec.artifactIds)) for (const aid of rec.artifactIds) if (typeof aid === "string" && aid) artifactIds.add(aid);
+    }
+  } catch { /* 非结构化回执忽略。 */ }
 }
 
 /**
@@ -123,9 +138,10 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           if (activeNotice && pendingApprovals.get(id) === activeNotice) pendingApprovals.delete(id);
         }
       }
-      if (!ctx.commandApproval) return false;
+      const mode = ctx.resolveCommandApproval?.(id) ?? record.contract.commandApproval ?? ctx.commandApproval;
+      if (!mode) return false;
       return await requestOperationApproval({
-        ...ctx, tool: `child:${call.name}`, approvalPolicy, mode: ctx.commandApproval, request, signal,
+        ...ctx, tool: `child:${call.name}`, approvalPolicy, mode, request, signal,
         opened: (notice) => pendingApprovals.set(id, notice),
         closed: () => pendingApprovals.delete(id),
       });
@@ -149,6 +165,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   }
   const writtenPaths = new Set<string>(verifiedWrites?.filter(({ status }) => status === "matches-expected").map(({ path }) => path) ?? []);
   const artifactIds = new Set<string>();
+  const pendingSummaries: Promise<void>[] = [];
   const verification: TaskVerification[] = [];
   let executionFailed = false;
   const hasRunner = Boolean(scope.find("run_command") || scope.find("run_python"));
@@ -203,6 +220,29 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   let blocker: Blocker | undefined;
   let latestReply = "";
   const unresolved: string[] = [];
+  let drainedOnce = false;
+  let nestedDelegationFailed = false;
+
+  // 结束前补收尚未等待的二级异步子任务：既在正常 completed 路径执行，也在非 aborted 异常/步数退出路径执行，并如实记录失败项。
+  const drainPendingDelegations = async () => {
+    if (drainedOnce || signal.aborted || !ctx.drainDelegations) return;
+    drainedOnce = true;
+    const resumeDrain = watchdog.pause();
+    try {
+      const drained = await ctx.drainDelegations();
+      for (const item of drained) {
+        for (const p of item.writtenPaths ?? []) writtenPaths.add(p);
+        for (const aid of item.artifactIds ?? []) artifactIds.add(aid);
+        if (item.status !== "completed") {
+          nestedDelegationFailed = true;
+          const reason = item.summary ? `：${item.summary.replace(/\s+/g, " ").trim().slice(0, 120)}` : "";
+          unresolved.push(`二级异步子任务 ${item.taskId} 未完成（${item.status}）${reason}`);
+        }
+      }
+    } finally {
+      resumeDrain();
+    }
+  };
 
   const hasPartialResult = () => Boolean(evidence.length || summary.trim() || writtenPaths.size || artifactIds.size);
   const workflowExpired = () => {
@@ -226,6 +266,9 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     }
   }
 
+  if (!signal.aborted && !workflowExpired() && ctx.drainDelegations && !drainedOnce) {
+    try { await drainPendingDelegations(); } catch { /* 收口失败不掩盖主终态 */ }
+  }
   if (status === "completed" && !signal.aborted) {
     if (workflowExpired()) {
       status = "timed-out";
@@ -240,6 +283,10 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
   if (status === "completed" && executionFailed) {
     status = "partial";
     blocker = { code: "tool", detail: "最近一次命令或脚本执行未通过，请查看 verification 退出码" };
+  }
+  if (status === "completed" && nestedDelegationFailed) {
+    status = "partial";
+    blocker = { code: "tool", detail: "部分二级异步子任务未完成，请查看 unresolved 明细" };
   }
   if (blocker) progress.blockers.push(blocker);
   chat.save = undefined;
@@ -262,6 +309,18 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     artifactIds: artifactIds.size ? [...artifactIds] : undefined,
     verification: verification.length ? verification.slice(-8) : undefined,
   };
+  // 结算前仅对仍在途的异步思考摘要做短宽限等待（工具期间已完成的为 0ms），用户停止时直接收尾。
+  if (pendingSummaries.length && !signal.aborted) {
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(pendingSummaries),
+      new Promise<void>((resolve) => {
+        graceTimer = setTimeout(resolve, FINALIZE_WAIT_MS);
+        graceTimer.unref?.();
+      }),
+    ]);
+    if (graceTimer) clearTimeout(graceTimer);
+  }
   if (!settleTask(ctx, id, result, chat.messages, writes(), activeLease, signal.reason?.name === "HostShutdown")) {
     throw new Error("子任务结算记录已失效");
   }
@@ -284,7 +343,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
     for (let step = 1; step <= limits.steps; step++) {
       signal.throwIfAborted();
       let last = step === limits.steps || progress.toolCalls >= limits.toolCalls;
-      let tools = last ? undefined : allowedTools;
+      let tools = last ? undefined : (scope.toolsFor ? scope.toolsFor(chat.messages) : allowedTools);
 
       if (!last && step < limits.steps && compactedSteps < 3 && budget.inputRoom >= 2_048) {
         const compactCeiling = Math.floor(Math.min(window, budget.inputRoom) * 0.72);
@@ -357,7 +416,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         assistant = { id: randomUUID(), role: "assistant", content: "", createdAt: t0 };
         chat.messages.push(assistant);
         checkpoint();
-        const providerLimit = ctx.provider.requestOptions?.({ messages: prepared.messages, tools, signal })?.maxOutputTokens;
+        const reqOpts = ctx.provider.requestOptions?.({ messages: prepared.messages, tools, signal });
+        const providerLimit = reqOpts?.maxOutputTokens;
         const room = Math.min(activeReserved.output, window - prepared.tokens);
         const request = {
           messages: prepared.messages, tools, signal,
@@ -369,6 +429,52 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
           agent: { stepBudget: limits.steps, contextWindow: window },
         });
         observedId = observed?.id;
+        // 每个子线程按自身实际使用的 provider 判定思考形态（raw vs summary），不套用主对话结论。
+        const safeCheckpoint = () => {
+          try { checkpoint(); } catch { /* 收尾或停止时会统一保存 */ }
+        };
+        const summarizer = createReasoningSummarizer({
+          enabled: ctx.reasoningSummary?.enabled !== false,
+          provider: ctx.reasoningSummary?.provider,
+          formatHint: reqOpts?.reasoningFormat,
+          cacheKey: ctx.provider.connectionId && reqOpts?.model ? `${ctx.provider.connectionId}:${reqOpts.model}` : ctx.provider.id,
+          signal,
+          onRawStart: () => {
+            assistant.reasoningFormat = "raw";
+            safeCheckpoint();
+          },
+          onSummary: ({ delta, replace, format }) => {
+            assistant.reasoningFormat = format;
+            assistant.reasoningSummary = replace ? delta : (assistant.reasoningSummary ?? "") + delta;
+            safeCheckpoint();
+          },
+          onPassthrough: (_delta, format) => {
+            assistant.reasoningFormat = format;
+          },
+          onUsage: (u) => {
+            logUsage(ctx.userId, ctx.sessionId, "reasoning_summary", u, Date.now());
+          },
+        });
+        let finalizePromise: Promise<void> | null = null;
+        const targetAssistant = assistant;
+        const triggerFinalizeThinking = () => {
+          if (finalizePromise) return;
+          const reqId = observedId;
+          finalizePromise = summarizer.finish().then((res) => {
+            targetAssistant.reasoningFormat = res.format;
+            targetAssistant.reasoningSummarySource = res.source;
+            if (res.summary !== undefined) targetAssistant.reasoningSummary = res.summary;
+            if (reqId) {
+              trace?.recorder.recordReasoningSummary?.(reqId, {
+                summary: res.summary,
+                format: res.format,
+                source: res.source,
+              });
+            }
+            if (chat.save) safeCheckpoint();
+          }).catch(() => {});
+          pendingSummaries.push(finalizePromise);
+        };
         calls.length = 0;
         text = "";
         reasoning = "";
@@ -404,6 +510,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             }
             const chunk = next.value;
             if (chunk.type === "text") {
+              if (reasoning && !finalizePromise) triggerFinalizeThinking();
               text += chunk.delta;
               const repeated = textRepetition.append(chunk.delta);
               if (repeated) { stopTextLoop(repeated); break; }
@@ -415,12 +522,14 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             } else if (chunk.type === "reasoning") {
               reasoning += chunk.delta;
               assistant.reasoning = reasoning;
+              summarizer.push(chunk.delta, chunk.format);
               if (reasoningRepetition.append(chunk.delta)) {
                 watchdog.stopLoop("repeated-output", "模型推理持续重复，已停止子任务");
                 break;
               }
               if (chunk.delta.trim()) advance("reasoning");
             } else if (chunk.type === "tool_call_delta") {
+              if (reasoning && !finalizePromise) triggerFinalizeThinking();
               if (argumentDraft.length < maxCallArgsChars) argumentDraft += chunk.delta.slice(0, maxCallArgsChars - argumentDraft.length);
               if (chunk.delta.trim()) {
                 let detector = argumentRepetitions.get(chunk.index);
@@ -435,6 +544,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
                 advance("tool-call");
               }
             } else if (chunk.type === "tool_call") {
+              if (reasoning && !finalizePromise) triggerFinalizeThinking();
               if (chunk.call.arguments.length > maxCallArgsChars) { finishReason = "length"; break; }
               calls.push({ ...chunk.call, arguments: normalizeArgs(chunk.call.arguments) });
               advance("tool-call");
@@ -459,6 +569,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         } finally {
           if (!readComplete && stream.return) await waitForCleanup(stream.return(undefined).catch(() => {}), signal);
           if (retrying) {
+            summarizer.abort();
             if (chat.messages.at(-1) === assistant) chat.messages.pop();
             const outText = text + reasoning + argumentDraft;
             const measured = usage ?? (outText ? { ...estimateUsage("", outText), inputTokens: prepared.tokens } : undefined);
@@ -471,6 +582,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             }
             checkpoint();
           } else {
+            triggerFinalizeThinking();
             const estimated = estimateUsage("", text + reasoning + calls.map((call) => call.arguments).join(""));
             const measured = usage ?? { ...estimated, inputTokens: prepared.tokens };
             assistant.durationMs = Date.now() - t0;
@@ -539,7 +651,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         }
         checkpoint();
         if (chat.pending.length && step < limits.steps) {
-          messages.push({ role: "assistant", content: text, raw });
+          messages.push({ role: "assistant", content: text, ...(reasoning ? { reasoning } : {}), raw });
           continue;
         }
         // 仅在最近一次命令/脚本明确失败且仍有预算时提醒修复，不误伤纯静态文件/文档/分析任务。
@@ -547,11 +659,13 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             budget.inputRoom >= 1_536 && fixReminded < 2) {
           fixReminded++;
           messages.push(
-            { role: "assistant", content: text, raw },
+            { role: "assistant", content: text, ...(reasoning ? { reasoning } : {}), raw },
             { role: "user", content: "最近一次命令或脚本执行未通过。请根据报错继续修复并复测；若确因外部环境阻塞无法修复，请直接说明原因。" },
           );
           continue;
         }
+        // 结束前补收尚未等待的二级异步子任务，防止 TaskScheduler.launch finally 中 childParent.close() 提前强杀。
+        await drainPendingDelegations();
         return "completed";
       }
 
@@ -560,7 +674,8 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         return hasPartialResult() ? "partial" : "failed";
       }
 
-      messages.push({ role: "assistant", content: text, toolCalls: calls, raw });
+      // 回传给模型时必须保留完整原始 reasoning（DeepSeek 思考模式 + 工具调用缺失会报 400）。
+      messages.push({ role: "assistant", content: text, ...(reasoning ? { reasoning } : {}), toolCalls: calls, raw });
       assistant.content = text;
       assistant.toolCalls = calls;
       checkpoint();
@@ -596,31 +711,42 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         }
         let signature = parsed.ok ? lookupSignature(call.name, parsed.args) : JSON.stringify([call.name, call.arguments]);
         const toolOutput = new StreamRepetition();
-        const executeTool = () => executeScopedTool(call, ctx, scope, signal, {
-          taskId: id,
-          confirm: (req) => confirm(call, req),
-          onLookup: (normalized) => { signature = normalized; },
-          checkpointFileWrite: (filePath, beforeHash, expectedHash) => {
-            fileWrites.set(filePath, { path: filePath, beforeHash, expectedHash });
-            checkpoint();
-          },
-          fileCommitted: (filePath) => {
-            writtenPaths.add(filePath);
-            checkpoint();
-          },
-          onArtifact: (artifact) => {
-            artifactIds.add(artifact.id);
-            if (artifact.file) writtenPaths.add(artifact.file);
-            checkpoint();
-          },
-          onOutput: (delta) => {
-            if (signal.aborted) return;
-            if (toolOutput.append(delta)) watchdog.stopLoop("repeated-output", "工具持续重复同一段输出，已停止子任务");
-            else if (delta.trim()) advance("tool-output");
-          },
-        });
+        const delegates = call.name === "delegate_tasks" || call.name === "manage_agents";
         const runsCode = call.name === "run_command" || call.name === "run_python";
-        const resume = runsCode ? watchdog.pause() : undefined;
+        const executeTool = () => {
+          if (delegates) {
+            if (!scope.find(call.name) || !ctx.runDelegation) {
+              return Promise.resolve<TraceToolResult>({
+                content: "当前工作线程未开放二级委派能力", isError: true, status: "denied", errorKind: "blocked",
+              });
+            }
+            return ctx.runDelegation(call, signal, `${id}:${assistant.id}:${call.id}`);
+          }
+          return executeScopedTool(call, ctx, scope, signal, {
+            taskId: id,
+            confirm: (req) => confirm(call, req),
+            onLookup: (normalized) => { signature = normalized; },
+            checkpointFileWrite: (filePath, beforeHash, expectedHash) => {
+              fileWrites.set(filePath, { path: filePath, beforeHash, expectedHash });
+              checkpoint();
+            },
+            fileCommitted: (filePath) => {
+              writtenPaths.add(filePath);
+              checkpoint();
+            },
+            onArtifact: (artifact) => {
+              artifactIds.add(artifact.id);
+              if (artifact.file) writtenPaths.add(artifact.file);
+              checkpoint();
+            },
+            onOutput: (delta) => {
+              if (signal.aborted) return;
+              if (toolOutput.append(delta)) watchdog.stopLoop("repeated-output", "工具持续重复同一段输出，已停止子任务");
+              else if (delta.trim()) advance("tool-output");
+            },
+          });
+        };
+        const resume = runsCode || delegates ? watchdog.pause() : undefined;
         let result: TraceToolResult;
         let release: (() => void) | undefined;
         try {
@@ -631,6 +757,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
             : await executeTool();
         } finally { release?.(); resume?.(); }
 
+        if (delegates && !result.isError) collectNestedOutputs(result.content, writtenPaths, artifactIds);
         if (WRITE_TOOLS.has(call.name) && !result.isError) {
           const target = resultSource(call, result.content);
           if (target && target !== call.name) writtenPaths.add(target);
@@ -643,6 +770,16 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
               command: call.name === "run_command" && parsed.ok ? String(parsed.args.command).slice(0, 240) : "run_python",
               ...execution,
             });
+          }
+          if (!result.isError) {
+            try {
+              const published = (JSON.parse(result.content) as { outputs?: unknown })?.outputs;
+              if (Array.isArray(published)) {
+                for (const file of published) {
+                  if (typeof file === "string" && file.startsWith("output/")) writtenPaths.add(file);
+                }
+              }
+            } catch { /* 非 JSON 输出忽略 */ }
           }
         }
         signal.throwIfAborted();
@@ -674,7 +811,7 @@ export async function runSubagentTask(input: RunSubagentTaskInput): Promise<Task
         return response;
       };
 
-      const hasSerial = calls.some(({ name }) => WRITE_TOOLS.has(name) || name === "run_python" || name === "run_command" || name === "create_artifact" || name === "deploy_app");
+      const hasSerial = calls.some(({ name }) => WRITE_TOOLS.has(name) || name === "run_python" || name === "run_command" || name === "create_artifact" || name === "deploy_app" || name === "delegate_tasks" || name === "manage_agents" || name === "write_stdin" || name === "stop_terminal");
       const work = hasSerial
         ? (async () => {
           const results: PromiseSettledResult<Awaited<ReturnType<typeof runCall>>>[] = [];

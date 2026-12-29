@@ -5,6 +5,7 @@ import { analyzeRequestContext } from "./analysis";
 import type { ToolCall } from "../../llm/src/types";
 import type { ToolSelectionStats, TraceScope } from "./types";
 import type { RequestResponse, RequestSnapshot, TraceEntry, TraceEntryMeta, TraceFinishFacts, TracePreview, TraceRecordDetail, TraceToolResult } from "./types";
+import type { ReasoningFormat, ReasoningSummarySource } from "../../protocol/src/lib/reasoning";
 
 const encode = (value: unknown) => gzipSync(JSON.stringify(value));
 const decode = (value: unknown) => JSON.parse(gunzipSync(value as Uint8Array).toString("utf8"));
@@ -30,7 +31,12 @@ function resultPreview(facts: TraceFinishFacts, result: unknown): TracePreview {
     const block = response?.blocks.find((item) => item.kind === kind);
     return block && "text" in block ? excerpt(block.text) : undefined;
   };
-  return { text: text("text"), reasoning: text("reasoning") };
+  return {
+    text: text("text"),
+    reasoning: text("reasoning"),
+    ...(response?.reasoningSummary ? { reasoningSummary: excerpt(response.reasoningSummary) } : {}),
+    ...(response?.reasoningFormat ? { reasoningFormat: response.reasoningFormat } : {}),
+  };
 }
 
 /** 按会话保存压缩快照，并在索引上留出可直接展示的短摘要。 */
@@ -56,6 +62,37 @@ export function saveToolSelection(scope: TraceScope, id: string, stats: ToolSele
     AND json_extract(meta,'$.phase')='chat' AND json_extract(meta,'$.runId')=?
     AND json_extract(meta,'$.inputId')=? AND json_type(meta,'$.options.toolSelection') IS NULL`)
     .run(JSON.stringify(stats), id, scope.sessionId, scope.runId, scope.inputId);
+}
+
+/** 补写请求的思考摘要与形态（流收尾后到达时同步更新预览索引与压缩响应正文，保留原始 reasoning 块）。 */
+export function saveReasoningSummary(
+  sessionId: string,
+  id: string,
+  info: { summary?: string; format?: ReasoningFormat; source?: ReasoningSummarySource },
+) {
+  const row = db().prepare("SELECT meta,result FROM conversation_trace_entries WHERE session_id=? AND id=?").get(sessionId, id);
+  if (!row) return;
+  const metaPatch: Partial<TracePreview> = {};
+  if (info.summary) metaPatch.reasoningSummary = excerpt(info.summary);
+  if (info.format) metaPatch.reasoningFormat = info.format;
+  const nextResult = row.result == null ? null : (() => {
+    const parsed = decode(row.result) as RequestResponse | null;
+    if (!parsed) return null;
+    if (info.summary !== undefined) parsed.reasoningSummary = info.summary;
+    if (info.format !== undefined) parsed.reasoningFormat = info.format;
+    if (info.source !== undefined) parsed.reasoningSummarySource = info.source;
+    return encode(parsed);
+  })();
+  if (Object.keys(metaPatch).length && nextResult) {
+    db().prepare("UPDATE conversation_trace_entries SET result=?,meta=json_patch(meta,?) WHERE session_id=? AND id=?")
+      .run(nextResult, JSON.stringify({ preview: metaPatch }), sessionId, id);
+  } else if (nextResult) {
+    db().prepare("UPDATE conversation_trace_entries SET result=? WHERE session_id=? AND id=?")
+      .run(nextResult, sessionId, id);
+  } else if (Object.keys(metaPatch).length) {
+    db().prepare("UPDATE conversation_trace_entries SET meta=json_patch(meta,?) WHERE session_id=? AND id=?")
+      .run(JSON.stringify({ preview: metaPatch }), sessionId, id);
+  }
 }
 
 function toEntry(row: Record<string, unknown>): TraceEntry {

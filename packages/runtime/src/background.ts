@@ -8,7 +8,8 @@ import { currentOption } from "../../protocol/src/lib/settings";
 import { unavailableTools } from "../../sandbox/src/sandbox";
 import { agentSessions } from "../../session/src/agent-session";
 import { resolveModelSelection } from "../../session/src/model-selection";
-import type { TaskOwner } from "../../subagent/subagent-recovery/src/ownership-claim";
+import { getSessionCommandApproval } from "../../storage/src/store";
+import { getSubagentCommandApproval, type TaskOwner } from "../../subagent/subagent-recovery/src/ownership-claim";
 import { workspaceOf } from "../../tools/src/files";
 import { openSessionWorkspace } from "../../workspace/src/session-workspace";
 
@@ -28,7 +29,11 @@ export async function backgroundContext(owner: TaskOwner) {
     ...owner, session, workspace: scope.workspace, disabled, projectRules,
     provider: getProvider(settings), contextWindow: currentOption(settings).contextWindow,
     resolveProvider: makeSubagentResolver(settings, getProvider),
-    commandApproval: settings.commandApproval,
+    commandApproval: getSessionCommandApproval(sessionId, userId) ?? settings.commandApproval,
+    resolveCommandApproval: (taskId: string) =>
+      getSubagentCommandApproval(owner, taskId)
+      ?? getSessionCommandApproval(sessionId, userId)
+      ?? getSettings(userId).commandApproval,
     // 后台恢复拥有独立的 Trace 记录器，避免重连后黑盒执行无法审计。
     trace: {
       recorder: createConversationTrace({

@@ -5,7 +5,7 @@ import { getSettings } from "../../../../../../../../../packages/application/set
 import { getProject } from "../../../../../../../../../packages/application/projects/src/projects";
 import { readProjectRules } from "../../../../../../../../../packages/application/projects/src/rules";
 import { unavailableTools } from "../../../../../../../../../packages/sandbox/src/sandbox";
-import { currentOption } from "../../../../../../../../../packages/protocol/src/lib/settings";
+import { currentOption, isCommandApprovalMode, type CommandApprovalMode } from "../../../../../../../../../packages/protocol/src/lib/settings";
 import { resolveModelSelection } from "../../../../../../../../../packages/session/src/model-selection";
 import { createConversationTrace } from "../../../../../../../../../packages/conversation-trace/src/recorder";
 import { workspaceOf } from "../../../../../../../../../packages/tools/src/files";
@@ -14,13 +14,13 @@ import { resolvePath } from "../../../../../../../../../packages/workspace/src/a
 import { readFileHash } from "../../../../../../../../../packages/workspace/src/file-fingerprint";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { addArtifact } from "../../../../../../../../../packages/storage/src/store";
+import { appendSessionArtifact, getSessionCommandApproval } from "../../../../../../../../../packages/storage/src/store";
 import { artifactExt } from "../../../../../../../../../packages/protocol/src/lib/outputs";
 import { artifactDirectory } from "../../../../../../../../../packages/tool-runtime/src/targets";
-import { getProvider, makeSubagentResolver } from "../../../../../../../../../packages/llm/src/index";
+import { getProvider, getReasoningSummaryProvider, makeSubagentResolver } from "../../../../../../../../../packages/llm/src/index";
 import { inspectWorkflowTasks, readWorkflowEvents } from "../../../../../../../../../packages/subagent/subagent-recovery/src/workflow-store";
-import { canAccessTasks, getInterruptedWrite, getInterruptedWrites, getSubagentTask, isFileRevision, listRunningDelegations, listSubagentTasks,
-  listSubagentThreads, pendingWriteReviews, setSubagentChatActive, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
+import { canAccessTasks, getInterruptedWrite, getInterruptedWrites, getSubagentCommandApproval, getSubagentTask, isFileRevision, listRunningDelegations, listSubagentTasks,
+  listSubagentThreads, pendingWriteReviews, setSubagentChatActive, setSubagentCommandApproval, type FileWriteVerification, type TaskOwner, type TaskRecord } from "../../../../../../../../../packages/subagent/subagent-recovery/src/ownership-claim";
 import { REASONING_EFFORTS } from "../../../../../../../../../packages/protocol/src/lib/reasoning-effort";
 import type { ReasoningEffort } from "../../../../../../../../../packages/protocol/src/agent-events";
 import { SubagentRequestError, type SubagentModelOverride } from "../../../../../../../../../packages/subagent/subagent-contract/src/task-contract";
@@ -98,6 +98,9 @@ export async function GET(req: Request, { params, runtime }: RouteContext) {
     const threadMode = query.get("threads");
     const reviewPending = new Set(pendingWriteReviews(owner).map(({ id: pendingId }) => pendingId));
     if (threadMode === "active" || threadMode === "1") {
+      // 独立工作线程仅在项目内存在；普通对话调用的 Subagent 属于工具生命周期，不在右侧线程列表暴露。
+      const session = runtime.agentSessions.get(owner.sessionId, owner.userId);
+      if (!session?.projectId) return json({ tasks: [], nextBefore: undefined });
       const threads = listSubagentThreads(owner, before, threadMode === "active");
       const workflows = inspectWorkflowTasks(owner, threads.map((t) => t.id));
       const tasks = threads.map((thread) => {
@@ -133,10 +136,13 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "子任务参数必须是对象" }, 400);
   const taskId = new URL(req.url).searchParams.get("taskId");
   if (taskId) {
+    const ownerSession = runtime.agentSessions.get(owner.sessionId, owner.userId);
+    if (!ownerSession) return notFound();
+    if (!ownerSession.projectId) return json({ error: "独立工作线程仅在项目内可用，普通对话请直接调用 Subagent" }, 403);
     const task = getSubagentTask(owner, taskId);
     if (!task) return notFound();
     if (runtime.agentSessions.isArchived(owner.sessionId, owner.userId)) return json({ error: "对话或项目已归档" }, 409);
-    if (!task.chatActive) return json({ error: "子 Agent 对话已暂停，请先恢复对话" }, 409);
+    if (!task.chatActive) return json({ error: "线程对话已暂停，请先恢复对话" }, 409);
     const text = "message" in body && typeof body.message === "string" ? body.message.trim() : "";
     if (!text || text.length > 4_000 || Object.keys(body).length !== 1) return json({ error: "请输入 1 至 4000 字的消息" }, 400);
     try { return json({ message: runtime.subagents.sendMessage(owner, taskId, text) }, 202); }
@@ -165,14 +171,25 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
     }
     continueModelOverride = effort ? { model, effort: effort as ReasoningEffort } : { model };
   }
+  const rawCommandApproval = "commandApproval" in body ? body.commandApproval : undefined;
+  let continueCommandApproval: CommandApprovalMode | null | undefined;
+  if (rawCommandApproval === null) {
+    continueCommandApproval = null;
+  } else if (rawCommandApproval !== undefined) {
+    if (!isCommandApprovalMode(rawCommandApproval)) {
+      return json({ error: "命令权限模式无效" }, 400);
+    }
+    continueCommandApproval = rawCommandApproval;
+  }
   if (continuation !== undefined && (typeof continuation !== "string" || !continuation.trim() || !message || message.length > 4_000 ||
     (file !== undefined && (typeof file !== "string" || !file.trim() || file.length > 500)) ||
-    Object.keys(body).some((key) => !["continueTaskId", "message", "path", "modelOverride"].includes(key)))) {
+    Object.keys(body).some((key) => !["continueTaskId", "message", "path", "modelOverride", "commandApproval"].includes(key)))) {
     return json({ error: "请输入 1 至 4000 字的子线程消息，并选择有效文件" }, 400);
   }
   const disabled = await unavailableTools();
   const session = runtime.agentSessions.get(owner.sessionId, owner.userId);
   if (!session) return notFound();
+  if (!session.projectId) return json({ error: "独立工作线程仅在项目内可用，普通对话请直接调用 Subagent" }, 403);
   if (runtime.agentSessions.isArchived(owner.sessionId, owner.userId)) return json({ error: "对话或项目已归档，请先恢复" }, 409);
   const defaults = getSettings(user.id);
   let selection;
@@ -189,8 +206,13 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
   const inputId = `subagent-input:${randomUUID()}`;
   try {
     const context = {
-      ...owner, projectId: session.projectId, session, disabled, workspace, projectRules, provider: runtime.models(settings),
+      ...owner, inputId, projectId: session.projectId, projectWorker: true, depth: 0,
+      session, disabled, workspace, projectRules, provider: runtime.models(settings),
       resolveProvider: makeSubagentResolver(settings, runtime.models),
+      reasoningSummary: {
+        enabled: settings.reasoningSummary?.enabled !== false,
+        provider: getReasoningSummaryProvider(settings),
+      },
       resolveExplicitModel: (ov: { model: string; effort?: typeof defaults.reasoningEffort }) => {
         try {
           const picked = { connections: defaults.connections, currentModel: ov.model, reasoningEffort: ov.effort ?? "default" as const };
@@ -214,10 +236,14 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
           art.file = rel;
           art.fileCreated = true;
         }
-        addArtifact(session, art);
+        appendSessionArtifact(owner.userId, session.id, art);
         return art;
       },
-      commandApproval: settings.commandApproval,
+      commandApproval: getSessionCommandApproval(session.id, user.id) ?? settings.commandApproval,
+      resolveCommandApproval: (taskId: string) =>
+        getSubagentCommandApproval(owner, taskId)
+        ?? getSessionCommandApproval(session.id, user.id)
+        ?? getSettings(user.id).commandApproval,
       contextWindow: currentOption(settings).contextWindow,
       trace: { recorder: createConversationTrace({ sessionId: session.id, runId, inputId, ...selection }), step: 1 },
     };
@@ -229,7 +255,7 @@ export async function POST(req: Request, { params, runtime }: RouteContext) {
       })()
       : undefined;
     const { record, finished } = typeof continuation === "string"
-      ? runtime.subagents.continueTask(message, typeof file === "string" ? file : undefined, context, { runId, inputId, retryOf: continuation }, continueModelOverride)
+      ? runtime.subagents.continueTask(message, typeof file === "string" ? file : undefined, context, { runId, inputId, retryOf: continuation }, continueModelOverride, continueCommandApproval)
       : runtime.subagents.start(body, context, { runId, inputId, retryOf }, undefined, verifiedWrites);
     void finished.catch(() => console.warn("[subagent] 无法保存独立任务终态"));
     return json({ task: record }, 202);
@@ -243,6 +269,10 @@ export async function PATCH(req: Request, { params, runtime }: RouteContext) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
   const owner = { sessionId: (await params).id, userId: user.id };
+  const session = runtime.agentSessions.get(owner.sessionId, owner.userId);
+  if (!session) return notFound();
+  if (!session.projectId) return json({ error: "独立工作线程仅在项目内可用，普通对话请直接调用 Subagent" }, 403);
+  if (runtime.agentSessions.isArchived(owner.sessionId, owner.userId)) return json({ error: "对话或项目已归档，请先恢复" }, 409);
   const id = new URL(req.url).searchParams.get("taskId");
   if (!id) return json({ error: "需要 taskId" }, 400);
   if (!getSubagentTask(owner, id)) return notFound();
@@ -250,12 +280,18 @@ export async function PATCH(req: Request, { params, runtime }: RouteContext) {
   const record = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
   const acknowledgeWrites = record && Object.keys(record).length === 1 && record.acknowledgeWrites === true;
   const resumeChat = record && Object.keys(record).length === 1 && record.active === true;
-  if (!acknowledgeWrites && !resumeChat) {
-    return json({ error: "请传入 active=true 或 acknowledgeWrites=true" }, 400);
+  const updateApproval = record && Object.keys(record).length === 1 && "commandApproval" in record;
+  if (!acknowledgeWrites && !resumeChat && !updateApproval) {
+    return json({ error: "请传入 active=true、acknowledgeWrites=true 或有效的 commandApproval" }, 400);
   }
-  const session = runtime.agentSessions.get(owner.sessionId, owner.userId);
-  if (!session) return notFound();
-  if (runtime.agentSessions.isArchived(owner.sessionId, owner.userId)) return json({ error: "对话或项目已归档，请先恢复" }, 409);
+  if (updateApproval) {
+    const mode = record.commandApproval;
+    if (mode !== null && !isCommandApprovalMode(mode)) {
+      return json({ error: "命令权限模式无效" }, 400);
+    }
+    const task = setSubagentCommandApproval(owner, id, mode);
+    return task ? json({ task }) : json({ error: "线程已开始新的轮次，请重新打开线程" }, 409);
+  }
   if (acknowledgeWrites) {
     try {
       const task = runtime.subagents.reconcileWriteReview(owner, id);
@@ -265,17 +301,20 @@ export async function PATCH(req: Request, { params, runtime }: RouteContext) {
     }
   }
   const task = setSubagentChatActive(owner, id, true);
-  return task ? json({ task }) : json({ error: "子 Agent 已开始新的轮次，请重新打开线程" }, 409);
+  return task ? json({ task }) : json({ error: "线程已开始新的轮次，请重新打开线程" }, 409);
 }
 
 export async function DELETE(req: Request, { params, runtime }: RouteContext) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
   const owner = { sessionId: (await params).id, userId: user.id };
+  const session = runtime.agentSessions.get(owner.sessionId, owner.userId);
+  if (!session) return notFound();
+  if (!session.projectId) return json({ error: "独立工作线程仅在项目内可用，普通对话请直接调用 Subagent" }, 403);
   const id = new URL(req.url).searchParams.get("taskId");
   if (!id) return json({ error: "需要 taskId" }, 400);
   if (!getSubagentTask(owner, id)) return notFound();
-  if (!setSubagentChatActive(owner, id, false)) return json({ error: "子 Agent 已开始新的轮次，请重新打开线程" }, 409);
+  if (!setSubagentChatActive(owner, id, false)) return json({ error: "线程已开始新的轮次，请重新打开线程" }, 409);
   runtime.subagents.cancel(owner, id);
   return new Response(null, { status: 204 });
 }

@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
 import { taskRequirementsPrompt } from "../../../context-engine/src/context";
+import { resolvePath } from "../../../workspace/src/access";
 import type { ApprovalNotice } from "../../../permissions/src/approvals";
 import { PlanCompiler } from "./plan-compiler";
 import { TaskScheduler, type Assignment } from "./task-scheduler";
 import { enroll, inspectWorkflowTask, pruneWorkflowHistory, reconcileWriteReview, requestCancel } from "../../subagent-recovery/src/workflow-store";
-import { DEFAULT_MODEL_CONTEXT_WINDOW, type SubagentModelTier } from "../../../protocol/src/lib/settings";
+import { DEFAULT_MODEL_CONTEXT_WINDOW, type CommandApprovalMode, type SubagentModelTier } from "../../../protocol/src/lib/settings";
+import { activeSkills, skillsPrompt } from "../../../skills/src/skills";
 import { tx } from "../../../storage/src/db";
 import { capabilityScope } from "../../subagent-guardrails/src/capability-scope";
 import { EXCERPT_CHARS, selectContext } from "../../subagent-guardrails/src/context-boundary";
@@ -60,6 +63,7 @@ export class WorkflowEngine {
       this.capacity,
       (taskId, taskName, owner, filePath, includeDescendants) =>
         this.writeLocks.acquireChildWrite(this.running, owner, taskId, taskName, filePath, includeDescendants),
+      this,
     );
   }
 
@@ -114,7 +118,7 @@ export class WorkflowEngine {
   start(input: unknown, ctx: ResearchContext, origin: TaskOrigin, parent?: ParentDelegation, verifiedWrites?: readonly FileWriteVerification[]) {
     if (!parent) {
       settleInterrupted(ctx);
-      return this.single(ctx, () => this.prepare(input, ctx, origin, undefined, undefined, undefined, verifiedWrites));
+      return this.single(ctx, () => this.prepare(input, ctx, origin, undefined, undefined, undefined, verifiedWrites, true));
     }
     const [prepared] = this.registerAssignments([input], ctx, origin, parent);
     return this.scheduler.launch(prepared, ctx, parent);
@@ -134,14 +138,18 @@ export class WorkflowEngine {
     ctx: ResearchContext,
     origin: TaskOrigin & { retryOf: string },
     modelOverride?: SubagentModelOverride | null,
+    commandApproval?: CommandApprovalMode | null,
   ) {
     settleInterrupted(ctx);
-    return this.single(ctx, () => this.prepare({}, ctx, origin, { message, file, modelOverride }));
+    return this.single(ctx, () => this.prepare({}, ctx, origin, { message, file, modelOverride, commandApproval }, undefined, undefined, undefined, true));
   }
 
   startPlan(input: Record<string, unknown>, ctx: ResearchContext, origin: TaskOrigin, parent: ParentDelegation) {
     parent.board.bind(ctx);
-    const { plan, external, readOnly } = PlanCompiler.compile(input, ctx.disabled, (id) => parent.board.upstream(id));
+    const defaultAccess = ctx.parentScope?.access === "readonly"
+      ? "readonly" as const
+      : (ctx.projectWorker ? "workspace" as const : "readonly" as const);
+    const { plan, external, readOnly } = PlanCompiler.compile(input, ctx.disabled, (id) => parent.board.upstream(id), { defaultAccess });
     const prepared = this.registerAssignments(plan.tasks, ctx, origin, parent, plan, readOnly);
     const assignments: Assignment[] = [];
     for (const index of plan.order) {
@@ -248,7 +256,7 @@ export class WorkflowEngine {
           },
         );
       }
-      this.writeLocks.checkBatchWrites(this.running, ctx, assignments, schedule?.dependencies);
+      this.writeLocks.checkBatchWrites(this.running, ctx, assignments, schedule?.dependencies, ctx.parentTaskId);
       this.admit(ctx, assignments, workflowId, deadline, readOnly);
       return assignments;
     });
@@ -258,10 +266,11 @@ export class WorkflowEngine {
     input: unknown,
     ctx: ResearchContext,
     origin: TaskOrigin,
-    followup?: { message: string; file?: string; modelOverride?: SubagentModelOverride | null },
+    followup?: { message: string; file?: string; modelOverride?: SubagentModelOverride | null; commandApproval?: CommandApprovalMode | null },
     queuedDependencyIds?: string[],
     assignment?: TaskRecord["assignment"],
     verifiedWrites?: readonly FileWriteVerification[],
+    allowCommandApproval = false,
   ) {
     if (!this.accepting) throw new SubagentRequestError("子任务服务正在关闭", 503);
     const prior = origin.retryOf ? getSubagentTask(ctx, origin.retryOf) : undefined;
@@ -282,17 +291,21 @@ export class WorkflowEngine {
       throw new SubagentRequestError("请打开文件核对实际内容，再向子 Agent 发送新的修改要求", 409);
     }
 
+    const isProjectWorker = Boolean(ctx.projectWorker);
+    const depth = ctx.depth ?? 0;
     const saved = prior?.contract;
     const savedTimeout = saved?.budget?.timeoutMs;
     const retryContract = saved && savedTimeout !== undefined && savedTimeout < MIN_TASK_TIMEOUT_MS
       ? { ...saved, budget: { ...saved.budget, timeoutMs: MIN_TASK_TIMEOUT_MS } } : saved;
     const revisionFile = followup?.file && prior ? referencedRevisionFile(ctx.workspace, followup.file, prior) : undefined;
     const wasWriter = Boolean(retryContract && (retryContract.access === "workspace" || retryContract.role === "implementation" || taskWriteScope(retryContract)?.length || prior?.assignment?.readOnlyFiles));
-    const readOnlyFollowup = Boolean(followup && !revisionFile && wasWriter);
+    // 项目独立线程续聊保持完整可写权限；非项目普通子 Agent 续聊仍收敛为只读。
+    const projectWritableFollowup = Boolean(isProjectWorker && followup && !revisionFile && wasWriter);
+    const readOnlyFollowup = Boolean(followup && !revisionFile && wasWriter && !projectWritableFollowup);
     const inheritedReadOnlyFiles = wasWriter
       ? (taskWriteScope(retryContract!) ?? prior?.assignment?.readOnlyFiles)
       : prior?.assignment?.readOnlyFiles;
-    const readOnlyFiles = revisionFile ? undefined : (readOnlyFollowup ? inheritedReadOnlyFiles : prior?.assignment?.readOnlyFiles);
+    const readOnlyFiles = revisionFile || projectWritableFollowup ? undefined : (readOnlyFollowup ? inheritedReadOnlyFiles : prior?.assignment?.readOnlyFiles);
     const savedReadScope = revisionFile && wasWriter
       ? (prior?.assignment?.readScope ?? { paths: taskReadScope(retryContract!), contextFiles: retryContract!.contextFiles })
       : undefined;
@@ -308,29 +321,102 @@ export class WorkflowEngine {
       ? (prior?.assignment?.readScope ? prior.assignment.readScope.contextFiles : retryContract!.contextFiles)
       : undefined;
 
-    const contract = parseTaskContract(followup && retryContract ? {
+    const followupAccess = projectWritableFollowup
+      ? "workspace"
+      : (isProjectWorker && !revisionFile && retryContract ? (retryContract.access ?? "workspace") : "readonly");
+    const followupWriteScope = projectWritableFollowup && retryContract ? taskWriteScope(retryContract) : undefined;
+    const defaultAccess = ctx.parentScope?.access === "readonly"
+      ? "readonly" as const
+      : (isProjectWorker ? "workspace" as const : "readonly" as const);
+    let contract = parseTaskContract(followup && retryContract ? {
       task: followup.message,
       name: subagentName(retryContract),
-      access: "readonly",
+      access: followupAccess,
       modelTier: retryContract.modelTier,
       modelOverride: followup.modelOverride === undefined ? retryContract.modelOverride : (followup.modelOverride ?? undefined),
+      commandApproval: followup.commandApproval === undefined ? retryContract.commandApproval : (followup.commandApproval ?? undefined),
       budget: retryContract.budget,
       readScope: followupPaths,
-      tools: wasWriter
-        ? retryContract.tools?.filter((name) => !EXECUTION_TOOLS.has(name))
-        : retryContract.tools,
+      ...(followupWriteScope?.length ? { writeScope: followupWriteScope } : {}),
+      tools: projectWritableFollowup
+        ? retryContract.tools
+        : wasWriter
+          ? retryContract.tools?.filter((name) => !EXECUTION_TOOLS.has(name))
+          : retryContract.tools,
       contextFiles: followupContextFiles,
       hosts: retryContract.hosts,
-    } : retryContract ?? input);
+    } : retryContract ?? input, { defaultAccess, allowCommandApproval });
+
+    // 二级派生权限严格收窄：只能维持或收窄直系父任务边界，绝不可越权放大读写范围或外网主机。
+    if (ctx.parentScope) {
+      const parentScope = ctx.parentScope;
+      const isWithinAny = (targetFull: string, roots: readonly string[]) => roots.some((root) => {
+        const rel = path.relative(root, targetFull);
+        return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+      });
+      const childWrites = taskWriteScope(contract);
+      const childReads = taskReadScope(contract);
+      const childAccess = contract.access ?? defaultAccess;
+      if (parentScope.access === "readonly" && (childAccess === "workspace" || childWrites?.length)) {
+        throw new SubagentRequestError("readonly 父任务无权派生具备写入权限的二级子任务", 403);
+      }
+      const nextPatch: Partial<typeof contract> = {};
+      const parentWriteRoots = (parentScope.writeScope ?? []).map((p) => resolvePath(ctx.workspace, p, "write").full);
+      if (parentWriteRoots.length > 0 && childAccess === "workspace") {
+        if (!childWrites?.length) {
+          nextPatch.writeScope = [...parentScope.writeScope!];
+        } else {
+          for (const target of childWrites) {
+            const resolved = resolvePath(ctx.workspace, target, "write");
+            if (!resolved.inWorkspace || !isWithinAny(resolved.full, parentWriteRoots)) {
+              throw new SubagentRequestError(`二级子任务写入范围 ${target} 超出父任务 writeScope（${parentScope.writeScope!.join("、")}）`, 403);
+            }
+          }
+        }
+      }
+      if (parentScope.readScope?.length) {
+        const parentReadRoots = [
+          ...parentScope.readScope.map((p) => resolvePath(ctx.workspace, p, "read").full),
+          ...parentWriteRoots,
+        ];
+        if (!childReads?.length) {
+          nextPatch.readScope = [...parentScope.readScope];
+        } else {
+          for (const target of childReads) {
+            const resolved = resolvePath(ctx.workspace, target, "read");
+            if (!isWithinAny(resolved.full, parentReadRoots)) {
+              throw new SubagentRequestError(`二级子任务读取范围 ${target} 超出父任务 readScope`, 403);
+            }
+          }
+        }
+      }
+      if (parentScope.hosts !== undefined) {
+        const allowedHosts = new Set(parentScope.hosts.map((h) => h.toLowerCase()));
+        if (contract.hosts === undefined) {
+          nextPatch.hosts = [...parentScope.hosts];
+        } else {
+          for (const host of contract.hosts) {
+            if (!allowedHosts.has(host.toLowerCase())) {
+              throw new SubagentRequestError(`二级子任务外网主机 ${host} 超出父任务 hosts 限制`, 403);
+            }
+          }
+        }
+      }
+      if (Object.keys(nextPatch).length) {
+        contract = { ...contract, ...nextPatch };
+      }
+    }
 
     const routed = this.routedContext(ctx, contract.modelTier ?? "default", contract.modelOverride);
-    const { access, limits } = admitDelegation(contract, ctx.disabled, routed.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW);
+    const { access, limits } = admitDelegation(contract, ctx.disabled, routed.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW, depth, isProjectWorker ? 1 : 0);
     const scope = capabilityScope(contract, {
       ...ctx,
       revisionFile,
       readOnlyFollowup,
       readOnlyFiles,
       canEmitArtifact: Boolean(ctx.emitArtifact),
+      projectWorker: isProjectWorker,
+      canDelegate: isProjectWorker && depth === 0 && !followup && !revisionFile && !ctx.disabled.delegate_tasks,
     });
     if (revisionFile && (!scope.find("read_file") || !scope.find("edit_file"))) {
       throw new SubagentRequestError("当前运行已禁用文件微调", 403);
@@ -356,7 +442,10 @@ export class WorkflowEngine {
     });
     if (retryUpstream.length) dependencyIds = retryUpstream.map((source) => source.id);
 
-    const extraRules = [ctx.projectRules, taskRequirementsPrompt(ctx.session?.messages ?? [])].filter(Boolean).join("\n\n");
+    const skillCatalog = scope.find("load_skill") && ctx.userId
+      ? (() => { try { return skillsPrompt(activeSkills(ctx.userId)); } catch { return ""; } })()
+      : "";
+    const extraRules = [ctx.projectRules, skillCatalog, taskRequirementsPrompt(ctx.session?.messages ?? [])].filter(Boolean).join("\n\n");
     const { name: _name, ...fingerprintContract } = followup ? contract : saved ?? contract;
     const dependencyFingerprint = dependencyIds ? [[...dependencyIds].sort()] : [];
     const hash = createHash("sha256")
@@ -384,6 +473,7 @@ export class WorkflowEngine {
       tools: scope.identity.tools,
       readOnlyFiles: revisionFile ? inheritedReadOnlyFiles : readOnlyFiles,
       readScope: savedReadScope,
+      ...(depth > 0 ? { depth } : {}),
       ...assignment,
       providerId: routed.provider.id,
     };

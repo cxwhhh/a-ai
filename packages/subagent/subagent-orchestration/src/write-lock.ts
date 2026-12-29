@@ -19,6 +19,22 @@ function pathsOverlap(held: string, target: string, heldIsTree: boolean, targetI
   return false;
 }
 
+/** 沿 parentTaskId 向上回溯判断 candidateId 是否为直系祖先任务（带 visited 防止异常环路）。 */
+function isAncestorTask(
+  running: ReadonlyMap<string, RunningTask>,
+  candidateId: string,
+  startParentId: string | undefined,
+): boolean {
+  const visited = new Set<string>();
+  let current = startParentId;
+  while (current && !visited.has(current)) {
+    if (current === candidateId) return true;
+    visited.add(current);
+    current = running.get(current)?.parentTaskId;
+  }
+  return false;
+}
+
 export interface PreparedWriteTarget {
   created: boolean;
   record: Pick<TaskRecord, "id">;
@@ -101,8 +117,11 @@ export class WriteLockCoordinator {
     if (this.hasParentWriteConflict(owner, filePath, includeDescendants)) {
       throw new SubagentRequestError(`文件 ${filePath} 正由主对话写入，请稍后重试`, 409);
     }
+    const startParentId = running.get(taskId)?.parentTaskId;
     for (const [id, task] of running) {
       if (id === taskId || task.sessionId !== owner.sessionId || task.userId !== owner.userId) continue;
+      // 二级子任务允许写入直系父任务静态声明的 writePaths，避免父任务自我阻塞；动态写锁仍保持互斥。
+      if (isAncestorTask(running, id, startParentId)) continue;
       if (task.writePaths.some((item) => pathsOverlap(pathKey(item), target, false, includeDescendants))) {
         throw new SubagentRequestError(`文件 ${filePath} 已分配给运行中的子任务「${task.name}」`, 409);
       }
@@ -152,6 +171,7 @@ export class WriteLockCoordinator {
     owner: TaskOwner,
     prepared: T[],
     dependencies?: readonly (readonly number[])[],
+    parentTaskId?: string,
   ): T[] {
     const runningOwner = new Map<string, string>();
     if (prepared.some((item) => item.created && item.scope.writablePaths.length)) {
@@ -161,6 +181,7 @@ export class WriteLockCoordinator {
     }
     for (const [id, task] of running) {
       if (task.sessionId === owner.sessionId && task.userId === owner.userId) {
+        if (id === parentTaskId || isAncestorTask(running, id, parentTaskId)) continue;
         for (const path of task.writePaths) runningOwner.set(pathKey(path), id);
       }
     }

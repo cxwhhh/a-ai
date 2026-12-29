@@ -522,6 +522,108 @@
   box-shadow: 0 3px 9px rgb(0 0 0 / 16%), 0 1px 2px rgb(0 0 0 / 10%);
 }
 .mp-effort-note { margin-top: 7px; font-size: 11px; color: var(--fg-3); }
+
+/* ---------------- 对话/线程级命令权限选择器（PermissionPicker.tsx） ---------------- */
+.perm-anchor { position: relative; flex: none; }
+.perm-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px 0 8px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, transform 0.14s ease;
+}
+.perm-trigger:hover:not(:disabled), .perm-trigger.on { background: var(--hover); color: var(--fg); }
+.perm-trigger:active:not(:disabled) { transform: scale(0.97); }
+.perm-trigger:disabled { opacity: 0.45; cursor: default; }
+.perm-trigger:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.perm-trigger-ico { display: inline-flex; align-items: center; color: var(--fg-2); flex: none; }
+.perm-trigger.is-turbo .perm-trigger-ico { color: light-dark(#b45309, #fbbf24); }
+.perm-trigger-chev { color: var(--fg-3); transform: rotate(90deg); transition: transform 0.16s ease; flex: none; }
+.perm-trigger.on .perm-trigger-chev { transform: rotate(-90deg); }
+
+.perm-pop {
+  position: fixed;
+  z-index: 60;
+  width: min(340px, calc(100vw - 20px));
+  padding: 10px 8px 8px;
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--edge);
+  box-shadow: var(--shadow-card);
+  transform-origin: bottom left;
+  opacity: 0;
+  transform: translateY(8px) scale(0.96);
+  pointer-events: none;
+  transition: opacity 0.18s cubic-bezier(0.22, 1, 0.36, 1), transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.perm-pop[data-dir="down"] { transform-origin: top left; transform: translateY(-8px) scale(0.96); }
+.perm-pop[data-state="open"] { opacity: 1; transform: none; pointer-events: auto; }
+.perm-pop[data-state="closed"] { opacity: 0; transition-duration: 0.12s; }
+
+.perm-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.perm-head-info { display: inline-flex; align-items: center; color: var(--fg-3); opacity: 0.85; cursor: help; }
+.perm-list { display: grid; gap: 3px; }
+.perm-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.perm-item:hover { background: var(--hover); }
+.perm-item.on { background: color-mix(in srgb, var(--hover) 88%, var(--fg) 6%); }
+.perm-item:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.perm-item-ico { display: inline-flex; align-items: center; justify-content: center; width: 20px; color: var(--fg-2); flex: none; }
+.perm-item.on .perm-item-ico { color: var(--fg); }
+.perm-item.is-turbo .perm-item-ico { color: light-dark(#b45309, #fbbf24); }
+.perm-item-body { display: grid; gap: 2px; min-width: 0; flex: 1; }
+.perm-item-title-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.perm-item-title { font-size: 13.5px; font-weight: 560; line-height: 1.3; color: var(--fg); }
+.perm-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+  white-space: nowrap;
+}
+.perm-item-desc { font-size: 12px; line-height: 1.35; color: var(--fg-3); }
+.perm-item-check { display: inline-flex; align-items: center; color: var(--fg-2); flex: none; margin-inline-start: 4px; }
+
+@media (max-width: 480px) {
+  .perm-trigger { padding: 0 6px; gap: 3px; }
+  .perm-trigger-label { display: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .ctx-trigger, .ctx-fill, .ctx-pop, .ctx-bar span, .mp-trigger-chev, .mp-pop, .mp-list, .mp-effort-chev, .mp-slider-fill, .mp-slider-thumb-track, .mp-slider-thumb, .mp-effort-pop { transition: none; animation: none; }
+  .ctx-trigger, .ctx-fill, .ctx-pop, .ctx-bar span, .mp-trigger-chev, .mp-pop, .mp-list, .mp-effort-chev, .mp-slider-fill, .mp-slider-thumb-track, .mp-slider-thumb, .mp-effort-pop, .perm-trigger, .perm-trigger-chev, .perm-pop, .perm-item { transition: none; animation: none; }
 }

@@ -296,3 +296,15 @@
 - `packages/ui/src/components/chat/ChatPane.tsx` 的 `ComposerMenu` 为浏览器内同步回调接口，必填 `onOpenWorkspace(): void` 与 `onOpenSettings(tab: "skills" | "memory" | "agent"): void`，无缺省实现。`Workspace.tsx` 构造，`RightWorkbench.tsx` 和 `SubagentConversation.tsx` 透传，主子 ChatPane 共用。上传仍走当前实例 onAttach。syncAddMenuPos 读取已挂载菜单高度、按钮矩形及窗口尺寸，打开或调整窗口时更新位置，关闭后沿用原监听器清理。
 - `packages/ui/src/components/workspace/workbench-fsm.ts` 的 SET_QUICK_OPEN 增加 `fromSubagent?: boolean`，省略时走普通路径。`RightWorkbenchState.quickOpen` 必填，类型为 `boolean | { subagentTabId: string }`，初始 false，普通打开为 true。来源是当前活动的子页签时记录其字符串 id。Workspace 使用该 id 选择 SET_LINKED_VIEW 或 openView，关闭和会话恢复清为 false，toPersistedWorkbench 不序列化此字段。
 - `packages/ui/src/components/subagent/SubagentConsole.tsx` 中 `dismissedLoadError: string` 初始为空，仅保存当前被关闭的加载错误文本。与 props.error 相等时隐藏加载提示。上游错误变化、手动刷新或会话重挂载后重置。操作错误通过 setActionError 清空，下一次失败可再次显示。上述界面状态均不进入模型输入、服务端任务记录或跨进程协议。
+
+## 2026-12-29 · 主对话与子线程共享的输入和文件视图（c68739c 工作区）
+
+以下字段只在浏览器内使用，均由所属组件创建，卸载时释放，不持久化、不入模型上下文，不增加跨进程协议。
+
+| 定义位置与调用方 | 同步输入、结果和生命周期 |
+| --- | --- |
+| `packages/ui/src/components/chat/ChatPane.tsx`，主对话与 SubagentConversation | 每次渲染计算 `showStop: boolean`，仅 streaming 且去空白草稿为空且附件数为零时为 true。否则渲染唯一提交按钮，`sendLabel: string` 按嵌入、排队、普通发送顺序选择。禁用仍由 canSend 决定。onStop 与表单 onSend 互斥。 |
+| `packages/ui/src/lib/file-chips.ts` 的 resolveFileName，ChatPane 点击文件名时调用 | 接收 name、messages、artifacts，返回产出 ID 或文件路径的判别联合。产出匹配后检查显式路径，再以 collectChangedPaths 的唯一候选解析短名，缺记录才查工具参数。候选 Set 仅用于本次解析。 |
+| `packages/ui/src/lib/diff.ts` 的 fileChanges，Canvas 按路径查历史时调用 | 输入 StoredMessage[] 与 path，返回 FileChange[]。成功工具回执的 fields 与正文合并，正文同名字段优先。路径统一使用 normalizeOutputPath。 |
+| `packages/ui/src/components/workspace/Workspace.tsx` → RightWorkbench | `fileOpenRevision: number` 初始 0，openView 打开文件时自增。`threadFileRevision: string` 从当前项目线程 ID、状态、工具次数派生，空列表为 ""。两者参与 refreshKey，fileSessionId 用于隔离挂载。workbench-fsm.ts 的 OPEN_TAB 仅在目标文件页未记录 treeOpen 时继承已打开的树。 |
+| `packages/ui/src/components/outputs/Canvas.tsx` → FileTree、useFile | `refresh: number` 初始 0，refreshFiles() 与 openTreeFile(path: string) 均同步返回 void。刷新或重选当前文件递增本地计数，其他路径交给 onOpenFile。`historicalChange: FileChange \| undefined` 仅在文件缺失且无对应产出时取最后一条变更。FileTree.tsx 的 expanded 为初始空的 ReadonlySet<string>，路径变化时合入祖先，刷新保留折叠选择。 |

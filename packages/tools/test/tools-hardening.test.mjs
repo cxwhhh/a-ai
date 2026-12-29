@@ -412,3 +412,12 @@ test("searchInternetGoogleFirst 固定优先 Google 并在失败时静默切换�
   await assert.rejects(searchInternetGoogleFirst("cancelled", { signal: ac.signal }));
   assert.equal(calls.length, 0);
 });
+
+test("load_skill 支持英文别名 web-design 命中内置技能 网页设计", async () => {
+  const { load } = await import("../../../tests/fixtures/agent-runtime.mjs");
+  const { loadSkill } = load("packages/tools/src/load-skill.ts");
+  const result = await loadSkill.run({ name: "web-design" }, { userId: "u-alias-test", workspace: "/tmp" });
+  assert.match(result.content, /^【技能】网页设计/);
+  const result2 = await loadSkill.run({ name: "FRONTEND_DESIGN".replace("_", "-") }, { userId: "u-alias-test", workspace: "/tmp" });
+  assert.match(result2.content, /^【技能】网页设计/);
+});

@@ -33,14 +33,15 @@
   --mono: var(--code-font), "JetBrains Mono", ui-monospace, Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
   --side-w: 288px;
   --canvas-w: clamp(400px, 46vw, 940px);
-  --thread-w: 50%;
+  --thread-w: 70%;
+  --composer-w: 40%;
   --chat-fs: 14px;
   color-scheme: light;
 }
 
 /* 对话宽度 / 字号：设置 → 通用 → 外观，写在 <html data-width data-fs> 上 */
 :root[data-width="narrow"] { --thread-w: 40%; }
-:root[data-width="wide"] { --thread-w: 70%; }
+:root[data-width="wide"] { --thread-w: 90%; }
 :root[data-fs="small"] { --chat-fs: 13px; }
 :root[data-fs="large"] { --chat-fs: 15.5px; }
 

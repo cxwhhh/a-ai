@@ -77,6 +77,12 @@
 /* 沿用线程汇总的 list 行高、分隔线和悬停色，行内操作与打开线程的按钮平级。 */
 .sc-list { margin: 0; padding: 0; list-style: none; }
 .sc-list .sc-item { display: flex; align-items: center; gap: 6px; }
+.sc-list .sc-item.is-nested {
+  margin-left: 16px;
+  padding-left: 10px;
+  border-left: 2px solid var(--edge);
+}
+.sc-nested-tag { color: var(--fg-2); font-weight: 500; }
 .sc-item.tone-approval { background: color-mix(in srgb, var(--danger) 5%, transparent); }
 .sc-item-main { flex: 1; min-width: 0; text-align: left; }
 .sc-item-main .out-name { flex: 1; min-width: 0; }

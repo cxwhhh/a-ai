@@ -7,6 +7,7 @@
  */
 
 import type { ModelReasoningEffort } from "../../protocol/src/lib/reasoning-effort";
+import type { ReasoningFormat } from "../../protocol/src/lib/reasoning";
 
 export type Role = "system" | "user" | "assistant" | "tool";
 
@@ -87,6 +88,7 @@ export interface ModelRequestOptions {
   temperature?: number;
   thinking?: "enabled" | "disabled" | "adaptive";
   reasoningEffort?: ModelReasoningEffort;
+  reasoningFormat?: ReasoningFormat | "unknown";
   maxOutputTokens?: number;
   sendReasoning?: boolean;
   includeUsage?: boolean;
@@ -102,7 +104,7 @@ export interface ModelRequestOptions {
  * - done：本轮结束；usage 可选 —— 大多数 API 在流的最后一块里返回用量（OpenAI 需要 stream_options.include_usage）
  */
 export type StreamChunk =
-  | { type: "reasoning"; delta: string }
+  | { type: "reasoning"; delta: string; format?: ReasoningFormat }
   | { type: "text"; delta: string }
   | { type: "tool_call_delta"; index: number; name: string; delta: string }
   | { type: "tool_call"; call: ToolCall }

@@ -42,6 +42,7 @@ const KIND_META: {
   { kind: "compact", label: "上下文压缩", shortLabel: "压缩", color: "#ec4899", grad: "linear-gradient(90deg, #a855f7, #ec4899)" },
   { kind: "reflect", label: "记忆整理", shortLabel: "记忆", color: "#0ea5e9", grad: "linear-gradient(90deg, #0ea5e9, #2dd4bf)" },
   { kind: "learn", label: "技能学习", shortLabel: "技能", color: "#d97757", grad: "linear-gradient(90deg, #d97757, #f59e0b)" },
+  { kind: "reasoning_summary", label: "思考摘要", shortLabel: "摘要", color: "#14b8a6", grad: "linear-gradient(90deg, #0d9488, #2dd4bf)" },
 ];
 
 const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];

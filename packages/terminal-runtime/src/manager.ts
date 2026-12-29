@@ -86,8 +86,11 @@ export async function startTerminal(ctx: ToolContext, opts: ExecOptions & { time
       pool.clear();
     });
   }
-  if ([...pool.values()].filter(t => !t.result).length >= 2) throw new Error("本轮已有两个后台终端，先停止一个再运行");
-  if (pool.size >= 8) {
+  // 项目内允许多个并发工作线程同时使用后台终端；非项目普通对话维持原保守上限。
+  const maxActive = ctx.projectId ? 6 : 2;
+  const maxPool = ctx.projectId ? 16 : 8;
+  if ([...pool.values()].filter(t => !t.result).length >= maxActive) throw new Error(`本轮已有 ${maxActive} 个后台终端，先停止一个再运行`);
+  if (pool.size >= maxPool) {
     const old = [...pool.values()].find(t => t.result);
     if (old) pool.delete(old.id);
   }

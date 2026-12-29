@@ -10,6 +10,8 @@
  */
 export interface BuiltinSkill {
   name: string;
+  /** 常见英文或简称别名，避免模型用英文名调用 load_skill 时报错。 */
+  aliases?: readonly string[];
   /** 什么时候用。带“”的词是触发词，Mock 模型靠它判断（真实模型读整句话） */
   description: string;
   body: string;
@@ -70,6 +72,7 @@ const WEB_DESIGN = `目标：做出来的页面像专业设计师做的——克
 export const BUILTIN_SKILLS: BuiltinSkill[] = [
   {
     name: "网页设计",
+    aliases: ["web-design", "web_design", "webdesign", "frontend-design", "html-design"],
     description: "做“网页”、HTML 页面、落地页、数据看板、报告页、表单或小游戏（create_artifact kind=html）之前读，让页面美观、在手机上也好用",
     body: WEB_DESIGN,
   },

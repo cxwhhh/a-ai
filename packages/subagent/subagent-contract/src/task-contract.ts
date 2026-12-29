@@ -1,6 +1,7 @@
 import type { ToolSpec } from "../../../llm/src/types";
 import type { ReasoningEffort } from "../../../protocol/src/agent-events";
 import { REASONING_EFFORTS } from "../../../protocol/src/lib/reasoning-effort";
+import { isCommandApprovalMode, type CommandApprovalMode } from "../../../protocol/src/lib/settings";
 import { withPurpose } from "../../../tool-runtime/src/validate";
 import {
   MAX_TASK_STEPS, MAX_TASK_TIMEOUT_MS, MAX_TASK_TOKENS, MAX_TASK_TOOL_CALLS, MIN_TASK_TIMEOUT_MS,
@@ -25,6 +26,8 @@ export interface TaskContract {
   modelTier?: SubagentTaskTier;
   /** 仅服务端控制台独立任务使用，不在 LLM ToolSpec 暴露。 */
   modelOverride?: SubagentModelOverride;
+  /** 仅控制台/线程界面写入，不在 LLM ToolSpec 暴露，防止模型通过 delegate_tasks 自我提权。 */
+  commandApproval?: CommandApprovalMode;
   purpose?: string;
   /** 父模型直接传入的精简背景文本（不强迫查消息/产物 ID）。 */
   context?: string;
@@ -75,12 +78,16 @@ export class SubagentRequestError extends Error {
 }
 
 /** 规范化子任务契约：保留最小安全校验，允许自由描述任务、目录级写范围与直传背景。 */
-export function parseTaskContract(input: unknown): TaskContract {
+export function parseTaskContract(input: unknown, options?: { defaultAccess?: SubagentAccess; allowCommandApproval?: boolean }): TaskContract {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     throw new SubagentRequestError("子任务参数必须是对象");
   }
   const raw = input as Record<string, unknown>;
-  const fields = ["task", "name", "access", "role", "modelTier", "modelOverride", "purpose", "context", "budget", "idempotencyKey", ...Object.keys(listLimits)];
+  const fields = [
+    "task", "name", "access", "role", "modelTier", "modelOverride",
+    ...(options?.allowCommandApproval ? ["commandApproval"] : []),
+    "purpose", "context", "budget", "idempotencyKey", ...Object.keys(listLimits),
+  ];
   for (const key of Object.keys(raw)) {
     if (!fields.includes(key)) {
       throw new SubagentRequestError(`不支持的子任务字段：${key}`);
@@ -128,6 +135,12 @@ export function parseTaskContract(input: unknown): TaskContract {
     }
     contract.modelOverride = { model: ov.model.trim(), ...(effort ? { effort } : {}) };
   }
+  if (options?.allowCommandApproval && raw.commandApproval !== undefined) {
+    if (!isCommandApprovalMode(raw.commandApproval)) {
+      throw new SubagentRequestError("commandApproval 只能是 ask、readonly 或 auto");
+    }
+    contract.commandApproval = raw.commandApproval;
+  }
   for (const [key, max] of [["purpose", 200], ["idempotencyKey", 120], ["context", 16_000]] as const) {
     const value = raw[key];
     if (value === undefined) continue;
@@ -149,7 +162,7 @@ export function parseTaskContract(input: unknown): TaskContract {
     contract.factKeys = contract.factKeys.map(normalizeFactKey);
   }
   const hasWrites = Boolean(contract.writeScope?.length || contract.writePaths?.length);
-  const access = contract.access ?? normalizeAccess(contract.role, hasWrites);
+  const access = contract.access ?? (contract.role ? normalizeAccess(contract.role, hasWrites) : (hasWrites ? "workspace" : (options?.defaultAccess ?? "readonly")));
   if (contract.access === "readonly" && hasWrites) {
     throw new SubagentRequestError("access=\"readonly\" 的子任务不能指定 writeScope/writePaths，请改用 access=\"workspace\"", 403);
   }

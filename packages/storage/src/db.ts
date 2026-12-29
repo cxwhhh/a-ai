@@ -72,6 +72,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   title      TEXT NOT NULL,
   group_id   TEXT REFERENCES groups(id) ON DELETE SET NULL,  -- 删掉分组，对话自动回到“未分组”
+  command_approval TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -333,6 +334,8 @@ function migrate(d: DatabaseSync) {
     // 旧会话在首次打开文件或执行时复制有可靠归属的产出，新会话创建时直接使用独立目录。
     if (!has("sessions", "workspace_ready_at")) d.exec("ALTER TABLE sessions ADD COLUMN workspace_ready_at INTEGER");
     if (!has("sessions", "multi_agent")) d.exec("ALTER TABLE sessions ADD COLUMN multi_agent INTEGER NOT NULL DEFAULT 0 CHECK(multi_agent IN (0,1))");
+    // 会话级命令确认模式覆盖：NULL 表示继承全局设置 settings.commandApproval。
+    if (!has("sessions", "command_approval")) d.exec("ALTER TABLE sessions ADD COLUMN command_approval TEXT");
     if (!has("subagent_tasks", "chat_active")) d.exec("ALTER TABLE subagent_tasks ADD COLUMN chat_active INTEGER CHECK(chat_active IN (0,1))");
     for (const table of ["sessions", "projects"]) {
       if (!has(table, "archived_at")) d.exec(`ALTER TABLE ${table} ADD COLUMN archived_at INTEGER`);

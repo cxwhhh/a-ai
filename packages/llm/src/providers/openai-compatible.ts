@@ -1,4 +1,5 @@
 import type { ChatMessage, ChatRequest, LLMProvider, ModelRequestOptions, StreamChunk, ToolCall, Usage } from "../types";
+import type { ReasoningFormat } from "../../../protocol/src/lib/reasoning";
 import { ModelStreamInterrupted } from "../stream";
 import { readBoundedText } from "../../../sandbox/src/public-fetch";
 import { fetchModel } from "./provider-fetch";
@@ -24,6 +25,8 @@ export interface OpenAICompatibleOptions {
   effort?: ModelRequestOptions["reasoningEffort"];
   /** OpenAI 官方推理模型要求 max_completion_tokens。兼容服务继续用 max_tokens。 */
   completionTokenLimit?: boolean;
+  /** 静态判定（L0/L1/L2）得到的思考形态；未命中时为 "unknown"，交由运行时 L3 判断。 */
+  reasoningFormat?: ReasoningFormat | "unknown";
   /** 显示名 */
   label?: string;
 }
@@ -39,7 +42,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
     return {
       protocol: "openai-compatible" as const, model: this.o.model,
       temperature: this.o.effort ? undefined : req.temperature, maxOutputTokens: req.maxOutputTokens,
-      sendReasoning: !!this.o.sendReasoning, thinking: this.o.thinking, reasoningEffort: this.o.effort, includeUsage: true,
+      sendReasoning: !!this.o.sendReasoning, thinking: this.o.thinking, reasoningEffort: this.o.effort,
+      reasoningFormat: this.o.reasoningFormat, includeUsage: true,
     };
   }
 
@@ -92,7 +96,22 @@ export class OpenAICompatibleProvider implements LLMProvider {
       const choice = chunk.choices?.[0];
       if (!choice) continue;
       const d = choice.delta ?? {};
-      if (d.reasoning_content) yield { type: "reasoning", delta: d.reasoning_content };
+      // L1：聚合网关（如 OpenRouter）可能在 reasoning_details 中显式标明 summary vs text。
+      if (Array.isArray(d.reasoning_details) && d.reasoning_details.length) {
+        for (const item of d.reasoning_details) {
+          if (item.type === "reasoning.summary" && item.summary) {
+            yield { type: "reasoning", delta: item.summary, format: "summary" };
+          } else if (item.type === "reasoning.text" && item.text) {
+            yield { type: "reasoning", delta: item.text, format: "raw" };
+          }
+        }
+      } else {
+        const reasoningDelta = d.reasoning_content || d.reasoning;
+        if (reasoningDelta) {
+          const format = this.o.reasoningFormat && this.o.reasoningFormat !== "unknown" ? this.o.reasoningFormat : undefined;
+          yield format ? { type: "reasoning", delta: reasoningDelta, format } : { type: "reasoning", delta: reasoningDelta };
+        }
+      }
       if (d.content) yield { type: "text", delta: d.content };
       for (const [k, tc] of (d.tool_calls ?? []).entries()) {
         const idx = tc.index ?? k; // 有的服务（部分本地模型）不带 index
@@ -167,6 +186,8 @@ type OAChunk = {
     delta?: {
       content?: string | null;
       reasoning_content?: string | null;
+      reasoning?: string | null;
+      reasoning_details?: { type?: string; text?: string; summary?: string }[] | null;
       tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[];
     };
     finish_reason?: string | null;

@@ -28,6 +28,8 @@ export function QuickOpenModal(props: {
   outputs: OutputItem[];
   used: UsedItem[];
   threads: SubagentThread[];
+  /** 仅项目内对话提供独立线程搜索与切换入口。 */
+  threadsEnabled?: boolean;
   onOpenView(view: View, title?: string, turnId?: string): void;
   onOpenSubagent(task: { id: string; name: string }): void;
   onOpenSection(section: WorkbenchSection): void;
@@ -104,12 +106,12 @@ export function QuickOpenModal(props: {
       });
     }
 
-    for (const t of props.threads) {
+    if (props.threadsEnabled !== false) for (const t of props.threads) {
       if (kw && !t.name.toLowerCase().includes(kw)) continue;
       list.push({
         id: `sub:${t.id}`,
         label: t.name,
-        sub: t.awaitingApproval ? "子 Agent · 等待审批" : `子 Agent · ${subagentStatusLabels[t.status]}`,
+        sub: t.awaitingApproval ? "线程 · 等待审批" : `线程 · ${subagentStatusLabels[t.status]}`,
         icon: "subagent",
         run() {
           props.onOpenSubagent({ id: t.id, name: t.name });
@@ -136,7 +138,7 @@ export function QuickOpenModal(props: {
     if (!kw) {
       list.push(
         { id: "sec:outputs", label: "切换到「产出与文件」", sub: "工作台", icon: "section", run() { props.onOpenSection("outputs"); props.onClose(); } },
-        { id: "sec:agents", label: "切换到「子 Agent」", sub: "工作台", icon: "section", run() { props.onOpenSection("agents"); props.onClose(); } },
+        ...(props.threadsEnabled !== false ? [{ id: "sec:agents", label: "切换到「线程」", sub: "工作台", icon: "section" as const, run() { props.onOpenSection("agents"); props.onClose(); } }] : []),
         { id: "sec:activity", label: "切换到「执行追踪」", sub: "工作台", icon: "section", run() { props.onOpenSection("activity"); props.onClose(); } },
       );
     }
@@ -159,7 +161,7 @@ export function QuickOpenModal(props: {
           <input
             ref={inputRef}
             type="text"
-            placeholder="搜索产出物、子 Agent，或输入工作区路径 / https:// 网址…"
+            placeholder={props.threadsEnabled !== false ? "搜索产出物、线程，或输入工作区路径 / https:// 网址…" : "搜索产出物，或输入工作区路径 / https:// 网址…"}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {

@@ -35,10 +35,10 @@
 
 /* overflow-anchor: none —— 关掉浏览器的“滚动锚定”，避免展开代码边写边把页面拉走。 */
 .chat-scroll { flex: 1; overflow-y: auto; overflow-anchor: none; }
-.thread { max-width: max(var(--thread-w), min(100%, 480px)); margin: 0 auto; padding: 24px 24px 40px; display: flex; flex-direction: column; gap: 30px; font-size: var(--chat-fs); }
-.chat.has-turn-rail :is(.thread, .composer-wrap) { padding-left: 38px; }
+.thread { max-width: max(var(--thread-w), min(100%, 400px)); margin: 0 auto; padding: 24px 24px 40px; display: flex; flex-direction: column; gap: 30px; font-size: var(--chat-fs); }
+.chat.has-turn-rail .thread { padding-left: 38px; }
 @media (max-width: 640px) {
-  .chat.has-turn-rail :is(.thread, .composer-wrap) { padding-left: 16px; }
+  .chat.has-turn-rail .thread { padding-left: 16px; }
 }
 .turn { display: flex; flex-direction: column; gap: 14px; }
 
@@ -63,7 +63,7 @@
 .chat.is-empty .composer textarea { min-height: 64px; font-size: calc(var(--chat-fs) + 1px); scrollbar-width: none; }
 
 /* 输入框 */
-.composer-wrap { flex: none; padding: 0 24px 14px; max-width: max(var(--thread-w), min(100%, 480px)); width: 100%; margin: 0 auto; position: relative; }
+.composer-wrap { flex: none; padding: 0 24px 14px; max-width: max(var(--composer-w), min(100%, 400px)); width: 100%; min-width: 0; margin: 0 auto; position: relative; }
 .to-bottom {
   position: absolute; top: -42px; left: 50%; transform: translateX(-50%);
   width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
@@ -220,15 +220,15 @@
 .composer-wrap .composer { flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px 8px 8px 14px; }
 .composer-wrap .composer textarea { flex: 1 1 0; padding: 4px 0; min-height: 26px; }
 
-/* 右侧优先占用两边留白。中栏小于目标时，正文和输入框才随可用空间一起收窄。 */
-main.chat > .chat-scroll > .thread,
-main.chat > .composer-wrap { max-width: var(--chat-thread-target); }
+/* 正文按「窄/标准/宽」比例伸缩，输入框固定为 40% 目标宽度；中栏窄于目标时随可用空间自动收窄。 */
+main.chat > .chat-scroll > .thread { max-width: var(--chat-thread-target); }
+main.chat > .composer-wrap { max-width: var(--chat-composer-target); }
 
 /* 正文和输入区叠在同一行。只让卡片和按钮接收点击，两侧留白还能滚动和选中文字。 */
 .chat.composer-overlay { display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
-.composer-overlay > .chat-scroll, .composer-overlay > .composer-wrap { grid-area: 2 / 1; }
+.composer-overlay > .chat-scroll, .composer-overlay > .composer-scrim, .composer-overlay > .composer-wrap { grid-area: 2 / 1; }
 .chat.composer-overlay:has(> .chat-embedded-notice) { grid-template-rows: auto auto minmax(0, 1fr); }
-.composer-overlay:has(> .chat-embedded-notice) > :is(.chat-scroll, .composer-wrap) { grid-area: 3 / 1; }
+.composer-overlay:has(> .chat-embedded-notice) > :is(.chat-scroll, .composer-scrim, .composer-wrap) { grid-area: 3 / 1; }
 .chat-embedded-notice { border-bottom: 1px solid var(--edge); }
 .chat-embedded-notice > .panel-empty { margin: 0; padding: 6px 14px; }
 .composer-overlay > .chat-scroll {
@@ -236,9 +236,30 @@ main.chat > .composer-wrap { max-width: var(--chat-thread-target); }
   margin-bottom: var(--composer-footer-height, 0px);
   scroll-padding-bottom: var(--composer-overlap, 0px);
 }
-.composer-overlay > .chat-scroll > .thread { padding-bottom: calc(40px + var(--composer-overlap, 0px)); }
+.composer-overlay > .chat-scroll > .thread { padding-bottom: calc(36px + var(--composer-overlap, 0px)); }
 .composer-overlay > .composer-wrap { align-self: end; z-index: 2; pointer-events: none; }
 .composer-overlay > .composer-wrap > * { pointer-events: auto; }
+
+/* 底部无边界自然融合遮罩：全宽消除左右竖边，锚定输入框本体并用多段缓动曲线消除马赫带“方框感”，适配浅/深与自定义主题。 */
+.composer-overlay > .composer-scrim {
+  align-self: end;
+  width: 100%;
+  height: calc(var(--composer-scrim-height, 92px) + 24px);
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--surface) 0%, transparent) 0px,
+    color-mix(in srgb, var(--surface) 4%, transparent) 6px,
+    color-mix(in srgb, var(--surface) 14%, transparent) 12px,
+    color-mix(in srgb, var(--surface) 32%, transparent) 18px,
+    color-mix(in srgb, var(--surface) 58%, transparent) 24px,
+    color-mix(in srgb, var(--surface) 84%, transparent) 30px,
+    color-mix(in srgb, var(--surface) 96%, transparent) 34px,
+    var(--surface) 38px,
+    var(--surface) 100%
+  );
+}
 
 /* 主聊天把输入和工具栏放在同一块圆角底上，菜单通过 Portal 避开滚动区的裁剪。 */
 .chat .composer-wrap .prompt-composer {
@@ -585,10 +606,7 @@ button.att:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%,
   .hint { display: none; }
 }
 
-/* ============ 对话流子智能体分发卡片（类 Claude 风格，点击右侧打开运行页与产出物） ============ */
-.dispatch-stack {
-  display: flex; flex-direction: column; gap: 6px; margin-top: 8px; width: 100%;
-}
+/* ============ 项目主对话交付卡片与分工正文（已移除冗余的长条分发卡片，线程名改为正文内直接点击） ============ */
 .dispatch-card {
   display: flex; align-items: center; gap: 10px; width: 100%;
   padding: 9px 12px; border-radius: 12px; text-align: left;
@@ -606,18 +624,11 @@ button.att:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%,
 }
 .dispatch-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .dispatch-line { display: flex; align-items: baseline; gap: 5px; font-size: 13px; line-height: 1.4; min-width: 0; }
-.dispatch-brief { color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 58%; }
-.dispatch-sep { flex: none; color: var(--fg-3); font-size: 12px; }
 .dispatch-agent { flex: none; color: var(--fg); font-weight: 560; }
 .dispatch-outputs { font-size: 11.5px; color: var(--fg-3); }
-.dispatch-status {
-  flex: none; display: inline-flex; align-items: center; gap: 5px;
-  font-size: 11.5px; font-weight: 500; white-space: nowrap; color: var(--fg-2);
-}
-.dispatch-status i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.dispatch-status.tone-approval, .dispatch-status.tone-err { color: var(--danger); }
-.dispatch-status.tone-active { color: var(--fg); }
-.dispatch-status.tone-ok { color: var(--ok); }
-.dispatch-status.tone-warn { color: var(--warn); }
-.dispatch-status.tone-muted { color: var(--fg-3); }
 .dispatch-chev { flex: none; color: var(--fg-3); }
+.dispatch-brief-text { margin-top: 8px; }
+.deliverable-stack {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 10px; width: 100%;
+}
+.deliverable-card .dispatch-agent { font-weight: 560; color: var(--fg); }

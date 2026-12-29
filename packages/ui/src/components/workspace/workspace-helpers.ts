@@ -8,7 +8,19 @@ export const SIDEBAR_DEFAULT = 288;
 export const SIDEBAR_MIN = 200;
 export const SIDEBAR_MAX = 480;
 export const SIDEBAR_WIDTH_KEY = "a.sidebarW";
-export const CHAT_WIDTH_RATIO: Record<Settings["chatWidth"], number> = { narrow: 0.4, normal: 0.5, wide: 0.7 };
+export const CHAT_WIDTH_RATIO: Record<Settings["chatWidth"], number> = { narrow: 0.4, normal: 0.7, wide: 0.9 };
+export const CHAT_COMPOSER_RATIO = 0.4;
+export const CHAT_THREAD_MIN_WIDTH = 400;
+
+/** 计算对话正文的统一目标宽度：按档位比例缩放，同时保留最小可用阅读宽度。 */
+export function calcChatThreadTarget(chatReferenceWidth: number, chatWidth: Settings["chatWidth"]): number {
+  return Math.max(CHAT_THREAD_MIN_WIDTH, Math.round(chatReferenceWidth * CHAT_WIDTH_RATIO[chatWidth]));
+}
+
+/** 计算底部与首页输入框的固定目标宽度（始终按 40% 缩放，不随对话宽度设置变化，保底 400px）。 */
+export function calcChatComposerTarget(chatReferenceWidth: number): number {
+  return Math.max(CHAT_THREAD_MIN_WIDTH, Math.round(chatReferenceWidth * CHAT_COMPOSER_RATIO));
+}
 export const PANELS_KEY = "a.panels";
 export const noTools: Record<string, number> = {};
 
@@ -93,10 +105,11 @@ export function coalesce(evs: AgentEvent[]): AgentEvent[] {
     const last = out[out.length - 1];
     if (
       last &&
-      (e.type === "text" || e.type === "reasoning" || e.type === "tool_input") &&
+      (e.type === "text" || e.type === "reasoning" || e.type === "tool_input" || e.type === "reasoning_summary") &&
       last.type === e.type &&
       last.messageId === e.messageId &&
-      (e.type !== "tool_input" || (last.type === "tool_input" && last.index === e.index))
+      (e.type !== "tool_input" || (last.type === "tool_input" && last.index === e.index)) &&
+      (e.type !== "reasoning_summary" || (!e.replace && last.type === "reasoning_summary" && !last.replace))
     ) {
       out[out.length - 1] = { ...last, delta: last.delta + e.delta } as AgentEvent;
     } else if (e.type === "tool_output" && last?.type === "tool_output" && last.callId === e.callId && last.stream === e.stream) {

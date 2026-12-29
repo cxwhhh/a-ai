@@ -1,14 +1,15 @@
 import type { ChatMessage, LLMProvider, ToolCall, ToolSpec } from "../../llm/src/types";
 import { ModelStreamInterrupted, requireModelEnd } from "../../llm/src/stream";
+import { createReasoningSummarizer, FINALIZE_WAIT_MS } from "../../llm/src/reasoning-summary";
 import { inferStatus, type AgentEvent, type Artifact, type ErrorKind, type Session, type StoredMessage, type ToolStatus } from "../../protocol/src/lib/shared";
-import { addArtifact, addMessage, newId, replaceArtifact } from "../../storage/src/store";
+import { addArtifact, addMessage, newId, replaceArtifact, updateMessageReasoningSummary } from "../../storage/src/store";
 import { describeToolResult } from "../../storage/src/tool-results";
 import { searchHistory } from "../../storage/src/history";
 import { historyReaders } from "../../storage/src/history-index";
 import { audit } from "../../telemetry/src/audit";
 import { requestOperationApproval, type ApprovalNotice } from "../../permissions/src/approvals";
 import { DEFAULT_MODEL_CONTEXT_WINDOW, type Settings } from "../../protocol/src/lib/settings";
-import { DELEGATION_PROMPT, SYSTEM_PROMPT } from "../../system-prompt/src/prompt";
+import { DELEGATION_PROMPT, PROJECT_ORCHESTRATOR_PROMPT, SYSTEM_PROMPT } from "../../system-prompt/src/prompt";
 import { deferredCatalog, findTool, toolSpecs, toolsFor } from "../../tool-runtime/src/index";
 import type { ApprovalRequest, ToolRegistry } from "../../tool-runtime/src/types";
 import { FEEDBACK_TAG, limitFeedback, Verifier } from "../../verifier/src/verify";
@@ -59,6 +60,8 @@ const STEPS_PER_FIX = 2;
 /** 一组最多同时跑几个只读工具：模型一次发 20 个网页抓取时分几组跑，避免占满连接和内存（M1-03） */
 const MAX_PARALLEL = 6;
 const isDelegation = (name: string) => name === DELEGATE_SPEC.name || name === RECOVER_DELEGATION_SPEC.name || name === MANAGE_SPEC.name;
+// 项目总控台模式（仅 session.projectId 存在时启用）保留的轻量勘察与协作工具，杜绝主对话下场写脏活并显著减小 Prefill 体积。
+const PROJECT_ORCHESTRATOR_READONLY_TOOLS = new Set(["list_files", "glob", "grep", "read_file", "inspect_app", "current_time", "ask_user", "remember"]);
 // 这些工具的正文用于当前步骤的指令、交付或有界回读，沿用原协议。
 const inlineToolResults = new Set(["read_terminal", "write_stdin", "load_skill", "load_tools", "ask_user", "todo_write", ...historyReaders]);
 
@@ -126,6 +129,8 @@ async function* executeTurn(opts: {
   userId: string;
   /** 终端命令什么时候要用户确认（设置页“命令确认”） */
   commandApproval?: Settings["commandApproval"];
+  /** 运行期动态解析命令确认模式（优先线程覆盖 → 会话覆盖 → 全局设置）。 */
+  resolveCommandApproval?: (taskId?: string) => Settings["commandApproval"] | undefined;
   signal?: AbortSignal;
   /** 来自设置页：自定义系统提示词（空 = 用内置）和最大步数 */
   systemPrompt?: string;
@@ -156,16 +161,21 @@ async function* executeTurn(opts: {
   subagents?: SubagentOrchestrator;
   /** 按子 Agent 角色/维护任务解析专用模型，由应用入口从设置注入。 */
   resolveSubagentProvider?: import("../../subagent/subagent-recovery/src/runtime-types").ResearchContext["resolveProvider"];
+  /** 全局 CoT 压缩摘要配置（同时作用于主对话与派发的全部子线程）。 */
+  reasoningSummary?: { enabled: boolean; provider?: LLMProvider };
   /** 产品入口明确传入普通会话的设置或项目默认；底层直接调用仍可委派。 */
   multiAgent?: boolean;
+  /** 仅项目内对话启用「纯粹总控台 + 一等公民独立工作线程」模式；非项目普通对话保持原有行为不变。 */
+  projectOrchestrator?: boolean;
 }, parentDelegation: ParentDelegation, selection: ToolSelectionTracker): AsyncGenerator<AgentEvent, Extract<AgentEvent, { type: "done" }> | void> {
   const { provider, session, signal, trace } = opts;
   const subagents = delegationService(opts.subagents);
   const disabled: Record<string, string> = { ...opts.disabledTools };
   if (opts.multiAgent === false) disabled.delegate_tasks = "当前对话未开启多agent智能体模式";
+  const projectOrchestrator = Boolean(opts.projectOrchestrator && !disabled.delegate_tasks);
   const env = await envPrompt(opts.workspace).catch(() => "");
   const registry = opts.tools ?? { deferredCatalog, findTool, toolSpecs, toolsFor };
-  const catalog = registry.deferredCatalog(disabled);
+  const catalog = projectOrchestrator ? "" : registry.deferredCatalog(disabled);
   const interruptedInputId = opts.recovery?.interruptedInputId;
   const canRecoverDelegation = interruptedInputId && !disabled.delegate_tasks && !disabled.recover_subagent_tasks &&
     listRecoverableDelegations({ sessionId: session.id, userId: opts.userId }, interruptedInputId).length > 0;
@@ -174,7 +184,9 @@ async function* executeTurn(opts: {
       + (canRecoverDelegation ? "\n如果继续原分工，先调用 recover_subagent_tasks 查看上一轮实际结果、依赖和缺口。已完成的分支直接复用，仍需要的分支按原任务 ID 恢复。" : "")
     : "";
   const custom = opts.systemPrompt?.trim();
-  const prompt = (custom || SYSTEM_PROMPT) + (disabled.delegate_tasks ? "" : `\n\n子任务规则\n${DELEGATION_PROMPT}`);
+  const prompt = projectOrchestrator
+    ? (custom || PROJECT_ORCHESTRATOR_PROMPT)
+    : (custom || SYSTEM_PROMPT) + (disabled.delegate_tasks ? "" : `\n\n子任务规则\n${DELEGATION_PROMPT}`);
   const system = [prompt, opts.projectRules, catalog, env, opts.memory].filter(Boolean).join("\n\n") + disabledNote(disabled) + recoveryHint;
   /** 这一步发给模型的工具：每一步重新从历史里算（上一步刚调用了 load_tools，这一步就带上新加载的说明书） */
   const delegationSpecs = disabled.delegate_tasks ? [] : [
@@ -182,8 +194,11 @@ async function* executeTurn(opts: {
     ...(!disabled.manage_agents ? [MANAGE_SPEC] : []),
     ...(canRecoverDelegation ? [RECOVER_DELEGATION_SPEC] : []),
   ];
-  const toolsNow = (onSuggested: (name: string) => void) =>
-    [...registry.toolsFor(session.messages, disabled, onSuggested).filter(({ name }) => !isDelegation(name)), ...delegationSpecs];
+  const toolsNow = (onSuggested: (name: string) => void) => {
+    const base = registry.toolsFor(session.messages, disabled, onSuggested)
+      .filter(({ name }) => !isDelegation(name) && (!projectOrchestrator || PROJECT_ORCHESTRATOR_READONLY_TOOLS.has(name)));
+    return [...base, ...delegationSpecs];
+  };
   // 本轮的环境快照只取一次：同一轮的每一步都一样，请求前缀不变，缓存才能命中
   const snapshot = await turnEnv(opts.workspace).catch(() => "");
   const contextWindow = opts.contextWindow ?? DEFAULT_MODEL_CONTEXT_WINDOW;
@@ -211,6 +226,7 @@ async function* executeTurn(opts: {
   let checked = false; // 已经自检过
   let toolRuns = 0;
   const pending: Artifact[] = [];
+  const pendingSummaries: Promise<void>[] = [];
   const made = new Map<string, string>(); // 这一轮做出的产出物：“类型:标题” → id
   let awaitingUser = false;
   let interrupted = false;
@@ -236,9 +252,12 @@ async function* executeTurn(opts: {
     waitSignal = signal,
     onPending?: (notice: ApprovalNotice | undefined) => void,
     approvalPolicy?: ToolMeta["approvalPolicy"],
+    modeOverride?: Settings["commandApproval"],
   ) => requestOperationApproval({
     approvalPolicy,
-    userId: opts.userId, sessionId: session.id, tool, mode: opts.commandApproval, signal: waitSignal, request: req,
+    userId: opts.userId, sessionId: session.id, tool,
+    mode: modeOverride ?? opts.resolveCommandApproval?.() ?? opts.commandApproval,
+    signal: waitSignal, request: req,
     opened: (notice) => { onPending?.(notice); emit({ type: "approval", callId, ...notice }); },
     closed: (allowed) => { onPending?.(undefined); emit({ type: "approval_end", callId, allowed }); },
   });
@@ -252,6 +271,7 @@ async function* executeTurn(opts: {
       if (!ready) await new Promise<void>((resolve) => { wake = resolve; });
     }
     while (live.length) yield* live.splice(0);
+    while (pending.length) yield { type: "artifact", artifact: pending.shift()! };
     const summary = await result;
     if (summary.length && !signal?.aborted) yield* sendFeedback(session, {
       content: FEEDBACK_TAG + "以下异步子任务已结算，请据此整合结果与缺口。\n" + JSON.stringify(summary).slice(0, 16000),
@@ -295,8 +315,37 @@ async function* executeTurn(opts: {
       };
       const calls: ToolCall[] = [];
       let thinkStart = 0;
+      let observedRequestId: string | undefined;
+      let summarizer: ReturnType<typeof createReasoningSummarizer> | undefined;
+      let finalizePromise: Promise<void> | null = null;
       const endThinking = () => {
         if (thinkStart && assistant.reasoningMs === undefined) assistant.reasoningMs = Date.now() - thinkStart;
+      };
+      let assistantPersisted = false;
+      const triggerFinalizeThinking = () => {
+        endThinking();
+        if (!summarizer || finalizePromise) return;
+        const current = summarizer;
+        const reqId = observedRequestId;
+        const target = assistant;
+        finalizePromise = current.finish().then((res) => {
+          target.reasoningFormat = res.format;
+          target.reasoningSummarySource = res.source;
+          if (res.summary !== undefined) target.reasoningSummary = res.summary;
+          // 消息已落盘则就地静默回写 SQLite；未落盘则随随后的 addMessage 一并入库。
+          if (assistantPersisted) {
+            updateMessageReasoningSummary(session, target.id, res);
+          }
+          if (reqId) {
+            opts.conversationTrace?.recordReasoningSummary?.(reqId, {
+              summary: res.summary,
+              format: res.format,
+              source: res.source,
+            });
+          }
+          wake?.();
+        }).catch(() => {});
+        pendingSummaries.push(finalizePromise);
       };
 
       const suggested: string[] = [];
@@ -320,11 +369,39 @@ async function* executeTurn(opts: {
       const rawEstimate = estimateRequest(messages, stepTools);
       const estimatedInput = calibratedRequestTokens(messages, stepTools, inputScale);
       const remainingWindow = Math.max(256, contextWindow - estimatedInput);
-      const providerDefaultOutput = provider.requestOptions?.({ messages, tools: stepTools, signal })?.maxOutputTokens;
+      const reqOptionsForStep = provider.requestOptions?.({ messages, tools: stepTools, signal });
+      const providerDefaultOutput = reqOptionsForStep?.maxOutputTokens;
       // 当剩余窗口空间比模型默认输出上限更紧（或窗口本身较小且贴近硬上限）时，收紧 maxOutputTokens 防止 input + max_tokens 超窗报 400
       const maxOutputTokens = providerDefaultOutput !== undefined
         ? (remainingWindow < providerDefaultOutput ? remainingWindow : undefined)
         : (remainingWindow < reservedOutput * 2 ? remainingWindow : undefined);
+
+      summarizer = createReasoningSummarizer({
+        enabled: opts.reasoningSummary?.enabled !== false,
+        provider: opts.reasoningSummary?.provider,
+        formatHint: reqOptionsForStep?.reasoningFormat,
+        cacheKey: provider.connectionId && reqOptionsForStep?.model ? `${provider.connectionId}:${reqOptionsForStep.model}` : provider.id,
+        signal,
+        onRawStart: () => {
+          assistant.reasoningFormat = "raw";
+          live.push({ type: "reasoning_summary", messageId: assistant.id, createdAt: t0, delta: "", format: "raw" });
+          wake?.();
+        },
+        onSummary: ({ delta, replace, format }) => {
+          assistant.reasoningFormat = format;
+          assistant.reasoningSummary = replace ? delta : (assistant.reasoningSummary ?? "") + delta;
+          live.push({ type: "reasoning_summary", messageId: assistant.id, createdAt: t0, delta, replace, format });
+          wake?.();
+        },
+        onPassthrough: (delta, format) => {
+          assistant.reasoningFormat = format;
+          live.push({ type: "reasoning", messageId: assistant.id, createdAt: t0, delta });
+          wake?.();
+        },
+        onUsage: (u) => {
+          logUsage(opts.userId, session.id, "reasoning_summary", u, Date.now());
+        },
+      });
 
       try {
         trace?.emit({
@@ -364,6 +441,7 @@ async function* executeTurn(opts: {
           },
         });
         if (observed?.id) {
+          observedRequestId = observed.id;
           selection.requestId = observed.id;
           selection.offered(stepTools?.map(t => t.name) ?? [], suggested);
         }
@@ -372,15 +450,15 @@ async function* executeTurn(opts: {
           if (chunk.type === "done") finishReason = chunk.finishReason;
           if (chunk.type === "reasoning") {
             if (!thinkStart) thinkStart = Date.now();
+            // 原文始终完整写入 assistant.reasoning，供同轮工具调用协议回传与轨迹审计。
             assistant.reasoning = (assistant.reasoning ?? "") + chunk.delta;
-            yield {
-              type: "reasoning",
-              messageId: assistant.id,
-              createdAt: t0,
-              delta: chunk.delta
-            };
+            summarizer.push(chunk.delta, chunk.format);
+            while (live.length) yield* live.splice(0);
           } else if (chunk.type === "text") {
-            endThinking();
+            if (thinkStart && !finalizePromise) {
+              triggerFinalizeThinking();
+              while (live.length) yield* live.splice(0);
+            } else endThinking();
             assistant.content += chunk.delta;
             yield {
               type: "text",
@@ -389,7 +467,10 @@ async function* executeTurn(opts: {
               delta: chunk.delta
             };
           } else if (chunk.type === "tool_call_delta") {
-            endThinking();
+            if (thinkStart && !finalizePromise) {
+              triggerFinalizeThinking();
+              while (live.length) yield* live.splice(0);
+            } else endThinking();
             yield {
               type: "tool_input",
               messageId: assistant.id,
@@ -399,7 +480,10 @@ async function* executeTurn(opts: {
               delta: chunk.delta
             };
           } else if (chunk.type === "tool_call") {
-            endThinking();
+            if (thinkStart && !finalizePromise) {
+              triggerFinalizeThinking();
+              while (live.length) yield* live.splice(0);
+            } else endThinking();
             calls.push({
               ...chunk.call,
               arguments: normalizeArgs(chunk.call.arguments)
@@ -411,7 +495,8 @@ async function* executeTurn(opts: {
           }
         }
       } catch (e) {
-        endThinking();
+        triggerFinalizeThinking();
+        while (live.length) yield* live.splice(0);
         assistant.durationMs = Date.now() - t0;
         // 中途停止或出错：API 不会再发来用量，但已经生成的部分照样计费，所以按字数估算一个。
         // 已经生成的文字也存下来（以前点“停止”会把这一步整个丢掉，用量统计也跟着漏掉）
@@ -434,6 +519,7 @@ async function* executeTurn(opts: {
         };
         if (assistant.content || assistant.reasoning) {
           addMessage(session, assistant);
+          assistantPersisted = true;
           yield {
             type: "assistant_end",
             message: assistant
@@ -447,7 +533,8 @@ async function* executeTurn(opts: {
         return;
       }
 
-      endThinking();
+      triggerFinalizeThinking();
+      while (live.length) yield* live.splice(0);
       assistant.durationMs = Date.now() - t0;
       if (assistant.usage && !assistant.usage.estimated && assistant.usage.inputTokens > 0) {
         inputScale = calibrationFactor(rawEstimate, assistant.usage.inputTokens, inputScale);
@@ -458,6 +545,7 @@ async function* executeTurn(opts: {
       if (calls.length && !lastStep && finishReason !== "length") assistant.toolCalls = calls;
       // 先保存调用声明，执行结果再用 callId 配对。进程退出时可能只留下声明，工具副作用需另行核对。
       addMessage(session, assistant);
+      assistantPersisted = true;
       trace?.emit({
         kind: "model-result",
         detail: {
@@ -503,9 +591,9 @@ async function* executeTurn(opts: {
           budget++;
           continue;
         }
-        // 先看代码有没有运行通过；通过了，做过规划的任务再对照要求自检一次
+        // 先看代码有没有运行通过；非项目普通对话做过规划的任务再对照要求自检一次；项目总控台跳过无条件自检，由工作线程确定性校验兜底。
         let fb = lastStep ? null : verifier.check();
-        if (!fb && !lastStep && planned && !checked && toolRuns > 0) {
+        if (!fb && !lastStep && !projectOrchestrator && planned && !checked && toolRuns > 0) {
           checked = true;
           fb = selfCheck();
         }
@@ -550,6 +638,7 @@ async function* executeTurn(opts: {
         made,
         emit,
         confirm,
+        resolveCommandApproval: opts.resolveCommandApproval,
         subagents,
         checkpointFileWrite: execution && ((callId, path, before, expected) => {
           const owner = subagents.activeWriteOwner({ sessionId: session.id, userId: opts.userId }, path);
@@ -570,7 +659,7 @@ async function* executeTurn(opts: {
         disabled,
         provider
       };
-      const batches = toBatches(calls, registry);
+      const batches = toBatches(calls, registry, projectOrchestrator);
       /** 这一步里失败的有副作用操作：后面的操作可能依赖它（例如写文件失败后再运行这个文件），一律跳过 */
       let failed: ToolCall | null = null;
       for (let b = 0; b < batches.length; b++) {
@@ -617,7 +706,10 @@ async function* executeTurn(opts: {
               projectRules: opts.projectRules,
               origin: { ...subagentOrigin, parentCallId: `${assistant.id}:${call.id}` },
               resolveProvider: opts.resolveSubagentProvider,
+              reasoningSummary: opts.reasoningSummary,
               trace: opts.conversationTrace && { recorder: opts.conversationTrace, step: step + 1 },
+              projectWorker: projectOrchestrator,
+              depth: 0,
             })
             : execTool(call, session, ctx);
           track(call, exec.then((r) => guard.after(call, r)));
@@ -632,8 +724,8 @@ async function* executeTurn(opts: {
           }
           for (const { call, result } of completed.splice(0)) {
             running--;
-            if (signal?.aborted) markStopped(call, result, registry);
-            if (result.status !== "ok" && result.status !== "running" && !isReadOnly(call, registry)) failed ??= call;
+            if (signal?.aborted) markStopped(call, result, registry, projectOrchestrator);
+            if (result.status !== "ok" && result.status !== "running" && !isReadOnly(call, registry, projectOrchestrator)) failed ??= call;
             verifier.observe(call, result, result.artifactId ? session.artifacts.find(a => a.id === result.artifactId)?.file : undefined);
             selection.observe(call.name, result);
             progress.observe(call, result);
@@ -673,6 +765,20 @@ async function* executeTurn(opts: {
     }
   }
 
+  // 整轮结束前仅对仍在途的异步思考摘要做短宽限等待（工具期间已完成的为 0ms），用户停止时跳过。
+  if (pendingSummaries.length && !signal?.aborted) {
+    let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.allSettled(pendingSummaries),
+      new Promise<void>((resolve) => {
+        graceTimer = setTimeout(resolve, FINALIZE_WAIT_MS);
+        graceTimer.unref?.();
+      }),
+    ]);
+    if (graceTimer) clearTimeout(graceTimer);
+  }
+  while (live.length) yield* live.splice(0);
+  while (pending.length) yield { type: "artifact", artifact: pending.shift()! };
   return {
     type: "done",
     ...(awaitingUser ? { awaitingUser } : {}),
@@ -949,7 +1055,7 @@ const fmtK = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)
  * 例：[read, read, write, read] → [[read, read], [write], [read]]
  * 保留原顺序，所以“先写文件再运行”这类有依赖的调用不会乱。
  */
-function toBatches(calls: ToolCall[], registry: ToolRegistry): ToolCall[][] {
+function toBatches(calls: ToolCall[], registry: ToolRegistry, projectOrchestrator = false): ToolCall[][] {
   const batches: ToolCall[][] = [];
   let first: ToolCall[] = [];
   let extra: ToolCall[] = [];
@@ -962,7 +1068,7 @@ function toBatches(calls: ToolCall[], registry: ToolRegistry): ToolCall[][] {
     ordinary = 0;
   };
   for (const call of calls) {
-    if (!isReadOnly(call, registry)) {
+    if (!isReadOnly(call, registry, projectOrchestrator)) {
       flush();
       batches.push([call]);
     } else if (isDelegation(call.name) || ordinary++ < MAX_PARALLEL) first.push(call);
@@ -985,7 +1091,8 @@ interface ExecCtx {
   made: Map<string, string>;
   emit(e: AgentEvent): void;
   confirm(callId: string, tool: string, req: ApprovalRequest, signal?: AbortSignal, onPending?: (notice: ApprovalNotice | undefined) => void,
-    approvalPolicy?: ToolMeta["approvalPolicy"]): Promise<boolean>;
+    approvalPolicy?: ToolMeta["approvalPolicy"], modeOverride?: Settings["commandApproval"]): Promise<boolean>;
+  resolveCommandApproval?(taskId?: string): Settings["commandApproval"] | undefined;
   checkpointFileWrite?(callId: string, path: string, before: string | null, expected: string): void;
   subagents?: SubagentOrchestrator;
   disabled: Record<string, string>;
@@ -994,7 +1101,7 @@ interface ExecCtx {
 
 /** 委派结果沿用主工具消息格式；实时进度归属发起委派的工具调用。 */
 async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session, options: Pick<Parameters<typeof runSubagentTool>[1],
-  "orchestrator" | "parent" | "origin" | "trace" | "contextWindow" | "projectRules" | "interruptedInputId" | "resolveProvider">): Promise<StoredMessage> {
+  "orchestrator" | "parent" | "origin" | "trace" | "contextWindow" | "projectRules" | "interruptedInputId" | "resolveProvider" | "reasoningSummary" | "projectWorker" | "depth">): Promise<StoredMessage> {
   const startedAt = Date.now();
   const artifactIds: string[] = [];
   const r = await runSubagentTool(call, {
@@ -1002,6 +1109,7 @@ async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session,
     provider: ctx.provider,
     userId: ctx.userId,
     sessionId: ctx.sessionId,
+    inputId: ctx.inputId,
     projectId: session.projectId,
     workspace: ctx.workspace,
     signal: ctx.signal,
@@ -1014,7 +1122,8 @@ async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session,
       return art;
     },
     confirm: (task, childCall, req, signal, onPending, approvalPolicy) => ctx.confirm(`${call.id}:${task.id}:${childCall.id}`, `child:${childCall.name}`,
-      { ...req, reason: `子任务「${subagentName(task.contract)}」 · ${req.reason}` }, signal, onPending, approvalPolicy),
+      { ...req, reason: `子任务「${subagentName(task.contract)}」 · ${req.reason}` }, signal, onPending, approvalPolicy,
+      ctx.resolveCommandApproval?.(task.id) ?? task.contract.commandApproval),
     onOutput: (text) => ctx.emit({
       type: "tool_output",
       callId: call.id,
@@ -1028,13 +1137,19 @@ async function executeDelegation(call: ToolCall, ctx: ExecCtx, session: Session,
       delta: `子任务 ${record.id} ${failed ? "无法保存终态" : `已结算（${record.status}）`}\n`
     }),
   });
+  const mergedArtifactIds = [
+    ...new Set([
+      ...artifactIds,
+      ...("artifactIds" in r && Array.isArray(r.artifactIds) ? r.artifactIds : []),
+    ]),
+  ];
   return {
     id: newId("m"),
     role: "tool",
     toolCallId: call.id,
     content: r.content,
     ...("writtenPaths" in r && r.writtenPaths?.length ? { outputFiles: [...new Set(r.writtenPaths)] } : {}),
-    ...(artifactIds.length === 1 ? { artifactId: artifactIds[0] } : {}),
+    ...(mergedArtifactIds.length ? { artifactId: mergedArtifactIds[0], artifactIds: mergedArtifactIds } : {}),
     isError: r.isError,
     status: r.status,
     ...(r.isError ? { errorKind: ("errorKind" in r ? r.errorKind : undefined) ?? "tool" as const } : {}),
@@ -1097,15 +1212,22 @@ function errorResult(call: ToolCall, content: string, errorKind: ErrorKind = "to
 }
 
 /** 只读工具（可以并行的那些）：停止或失败都不会改坏东西 */
-function isReadOnly(call: ToolCall, registry: ToolRegistry) {
+function isReadOnly(call: ToolCall, registry: ToolRegistry, projectOrchestrator = false) {
   if (call.name === MANAGE_SPEC.name) return false;
   if (call.name === DELEGATE_SPEC.name) {
     const parsed = parseToolArgs(call.arguments);
-    if (parsed.ok) {
-      const list = Array.isArray(parsed.args.tasks) ? parsed.args.tasks : Array.isArray(parsed.args.assignments) ? parsed.args.assignments : [];
-      if (list.some((item) => item?.access === "workspace" || item?.role === "implementation" || (Array.isArray(item?.writeScope) && item.writeScope.length > 0) || (Array.isArray(item?.writePaths) && item.writePaths.length > 0))) {
-        return false;
-      }
+    if (!parsed.ok) return !projectOrchestrator;
+    const list = Array.isArray(parsed.args.tasks) ? parsed.args.tasks : Array.isArray(parsed.args.assignments) ? parsed.args.assignments : [];
+    if (projectOrchestrator) {
+      // 项目总控台模式下省略 access 默认为 workspace（可写），仅显式全为 readonly 且无 writeScope 时才视为只读。
+      return list.length > 0 && list.every((item) =>
+        item?.access === "readonly" &&
+        !(Array.isArray(item?.writeScope) && item.writeScope.length > 0) &&
+        !(Array.isArray(item?.writePaths) && item.writePaths.length > 0)
+      );
+    }
+    if (list.some((item) => item?.access === "workspace" || item?.role === "implementation" || (Array.isArray(item?.writeScope) && item.writeScope.length > 0) || (Array.isArray(item?.writePaths) && item.writePaths.length > 0))) {
+      return false;
     }
   }
   if (call.name === "research") {
@@ -1125,9 +1247,9 @@ function isReadOnly(call: ToolCall, registry: ToolRegistry) {
  * 只读操作 → 已取消；写文件、跑命令 → 结果不确定（可能已经改了一部分），提醒先检查，不能当成“没执行”直接重做。
  * 停止前就已经成功的结果保持成功。
  */
-function markStopped(call: ToolCall, r: StoredMessage, registry: ToolRegistry) {
+function markStopped(call: ToolCall, r: StoredMessage, registry: ToolRegistry, projectOrchestrator = false) {
   if (r.status === "ok") return;
-  if (isReadOnly(call, registry)) {
+  if (isReadOnly(call, registry, projectOrchestrator)) {
     r.status = "cancelled";
     return;
   }

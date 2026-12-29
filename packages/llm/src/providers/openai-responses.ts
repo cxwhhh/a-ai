@@ -49,6 +49,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
   requestOptions(req: ChatRequest): ModelRequestOptions {
     return {
       protocol: "openai-responses", model: this.o.model, reasoningEffort: this.o.effort,
+      reasoningFormat: "summary",
       maxOutputTokens: req.maxOutputTokens, includeUsage: true,
     };
   }
@@ -87,7 +88,7 @@ export class OpenAIResponsesProvider implements LLMProvider {
       if (event.type === "response.output_text.delta" || event.type === "response.refusal.delta") {
         if (event.delta) yield { type: "text", delta: event.delta };
       } else if (event.type === "response.reasoning_summary_text.delta") {
-        if (event.delta) yield { type: "reasoning", delta: event.delta };
+        if (event.delta) yield { type: "reasoning", delta: event.delta, format: "summary" };
       } else if (event.type === "response.output_item.added" && event.item?.type === "function_call" && event.output_index !== undefined) {
         toolSlots.set(event.output_index, { name: event.item.name, index: toolSlots.size });
       } else if (event.type === "response.output_item.done" && event.item?.type === "reasoning" &&

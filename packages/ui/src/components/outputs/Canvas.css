@@ -22,6 +22,12 @@
 .viewer-crumb-seg {
   display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto;
 }
+.viewer-crumb-link {
+  min-width: 0; height: 26px; padding: 0 3px; margin: 0 -3px; border-radius: 5px;
+  font: inherit; color: inherit; background: transparent; cursor: pointer;
+}
+.viewer-crumb-link:hover { color: var(--fg); background: var(--hover); }
+.viewer-crumb-link:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .viewer-crumb-sep { flex: none; opacity: 0.6; }
 .viewer-crumb-file {
   display: inline-flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 auto;

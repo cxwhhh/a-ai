@@ -159,6 +159,33 @@ test("file-chips 识别文件名、跳过代码/链接节点并按对话上下�
   assert.deepEqual(resolveFileName("./unknown.txt", msgs, artifacts), { type: "file", path: "unknown.txt" });
 });
 
+test("文件名解析优先采用子任务回传和成功写入路径，保留显式目录并避开同名歧义", () => {
+  const path = "src/js/03-log-generator.js";
+  const messages = [
+    { role: "tool", content: "", outputFiles: [path] },
+    { role: "assistant", toolCalls: [{ id: "read", name: "read_file", arguments: '{"path":"baseline/03-log-generator.js"}' }] },
+  ];
+  const open = (name) => resolveFileName(name, messages, []).path;
+  assert.equal(open("03-log-generator.js"), path);
+  assert.equal(open("/workspace/src/js/03-log-generator.js"), path);
+  assert.equal(open("baseline/03-log-generator.js"), "baseline/03-log-generator.js");
+  assert.equal(open("./03-log-generator.js"), "03-log-generator.js");
+  assert.equal(open("/workspace/03-log-generator.js"), "03-log-generator.js");
+  assert.equal(open(".\\03-log-generator.js"), "03-log-generator.js");
+  messages.push({ role: "tool", content: "", outputFiles: ["app/03-log-generator.js"] });
+  assert.equal(open("03-log-generator.js"), "03-log-generator.js");
+});
+
+test("已卸载的编辑结果保留工作区路径和行号，变更与文件名解析指向同一文件", () => {
+  const messages = [
+    { role: "assistant", toolCalls: [{ id: "edit", name: "edit_file", arguments: '{"path":"old/a.js","old_string":"x","new_string":"y"}' }] },
+    { role: "tool", status: "ok", toolCallId: "edit", content: "已卸载", toolResult: { fields: { path: "/workspace/src/a.js", line: 7 } } },
+  ];
+  assert.equal(resolveFileName("a.js", messages, []).path, "src/a.js");
+  assert.equal(fileChanges(messages, "src/a.js")[0].startLine, 7);
+  assert.equal(fileChanges(messages, "old/a.js").length, 0);
+});
+
 test("highlight 正确映射语言、转义纯文本及超长代码并闭合跨行 span", () => {
   assert.equal(langOf("packages/ui/App.tsx"), "typescript");
   assert.equal(langOf("run.py"), "python");

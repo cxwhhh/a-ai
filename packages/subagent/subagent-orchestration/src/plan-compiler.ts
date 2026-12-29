@@ -1,4 +1,5 @@
 import { parseTaskContract, SubagentRequestError, type TaskContract } from "../../subagent-contract/src/task-contract";
+import type { SubagentAccess } from "../../subagent-contract/src/role-budget";
 
 /** 单次分工计划允许的最大子任务数（与中断恢复上限保持一致）。 */
 export const MAX_DELEGATION_ASSIGNMENTS = 40;
@@ -23,7 +24,7 @@ export interface CompiledPlan {
  * - dependsOn 同时接受同批任务 id 与本轮已派发的异步 taskId；
  * - 只做必要校验、DAG 环检测与拓扑排序，彻底移除 factKeys / channel / feedbackTo / startWhen / fallbackKey。
  */
-export function parseDelegationPlan(raw: Record<string, unknown>): CompiledPlan {
+export function parseDelegationPlan(raw: Record<string, unknown>, options?: { defaultAccess?: SubagentAccess }): CompiledPlan {
   for (const key of Object.keys(raw)) {
     if (!["objective", "tasks", "assignments", "dispatch", "purpose", "reason", "synthesis"].includes(key)) {
       throw new SubagentRequestError(`未知分工计划字段：${key}`);
@@ -64,7 +65,7 @@ export function parseDelegationPlan(raw: Record<string, unknown>): CompiledPlan 
     if (allDeps.length > 16) {
       throw new SubagentRequestError(`子任务「${key}」直接依赖最多 16 项`);
     }
-    return { key, deps: allDeps, contract: parseTaskContract(rest) };
+    return { key, deps: allDeps, contract: parseTaskContract(rest, options) };
   });
 
   const byKey = new Map<string, number>();
@@ -116,9 +117,14 @@ export function parseDelegationPlan(raw: Record<string, unknown>): CompiledPlan 
 }
 
 export class PlanCompiler {
-  static compile<T>(input: Record<string, unknown>, disabled: Record<string, string>, resolve: (id: string) => T) {
+  static compile<T>(
+    input: Record<string, unknown>,
+    disabled: Record<string, string>,
+    resolve: (id: string) => T,
+    options?: { defaultAccess?: SubagentAccess },
+  ) {
     if (disabled.delegate_tasks) throw new SubagentRequestError("当前运行已禁用任务分工", 403);
-    const plan = parseDelegationPlan(input);
+    const plan = parseDelegationPlan(input, options);
     if (plan.dispatch === "async" && disabled.manage_agents) {
       throw new SubagentRequestError("异步任务管理已禁用", 403);
     }

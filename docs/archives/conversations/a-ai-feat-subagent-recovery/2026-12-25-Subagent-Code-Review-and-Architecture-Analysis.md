@@ -20,7 +20,7 @@
 
 **审查结论**
 
-当前分支已经把计划校验、任务调度、模型并发控制和执行状态持久化分开。旧入口 [SubagentOrchestrator](../../packages/subagent/subagent-orchestration/src/orchestrator.ts) 继承 `WorkflowEngine`，保留对外类名。继续排查编排问题时，首先要分清三个决定。
+当前分支已经把计划校验、任务调度、模型并发控制和执行状态持久化分开。旧入口 [SubagentOrchestrator](../../../../packages/subagent/subagent-orchestration/src/orchestrator.ts) 继承 `WorkflowEngine`，保留对外类名。继续排查编排问题时，首先要分清三个决定。
 
 | 决定 | 谁负责 | 判断依据 |
 | --- | --- | --- |
@@ -50,7 +50,7 @@
 
 ### 父轮等待条件与返回含义
 
-[TaskBoard](../../packages/subagent/subagent-orchestration/src/task-board.ts) 将等待条件和执行状态分开。`manage_agents` 的一次等待最长 120 秒，超过该次等待期限不等于子任务已超时。
+[TaskBoard](../../../../packages/subagent/subagent-orchestration/src/task-board.ts) 将等待条件和执行状态分开。`manage_agents` 的一次等待最长 120 秒，超过该次等待期限不等于子任务已超时。
 
 | 等待模式 | 唤醒条件 | 容易误读的地方 |
 | --- | --- | --- |
@@ -68,13 +68,13 @@
 
 | 环节 | 主要源码入口 | 需要保持的约束 |
 | --- | --- | --- |
-| 接收委派 | [tool-adapter.ts](../../packages/subagent/subagent-orchestration/src/tool-adapter.ts) 的 `runSubagentTool` | 解析工具参数，区分批量派发、等待、管理和中断恢复 |
-| 编译计划 | [plan-compiler.ts](../../packages/subagent/subagent-orchestration/src/plan-compiler.ts) 的 `PlanCompiler.compile`、`parseDelegationPlan` | 校验任务键、事实归属、依赖和角色。单批最多 40 项，直接依赖合计最多 8 个。按上游在前的顺序登记 |
-| 批次准入 | [workflow-engine.ts](../../packages/subagent/subagent-orchestration/src/workflow-engine.ts) 的 `startPlan`、`registerAssignments`、`admit` | 同一数据库事务检查上下文、写入范围、去重和目标预算。任一分工被拒则整批撤销，提交后才启动模型 |
-| 调度和领取 | [task-scheduler.ts](../../packages/subagent/subagent-orchestration/src/task-scheduler.ts) 的 `queueAfter`、`launch` | 订阅直接依赖，重新规划时撤销旧等待。领取成功后按角色绑定模型和执行上下文 |
-| 容量与执行 | [capacity.ts](../../packages/subagent/subagent-orchestration/src/capacity.ts) 与 [child-runner.ts](../../packages/subagent/subagent-child/src/child-runner.ts) | 每次请求领取额度；流结束后释放。判断超时、取消、退避和补证，再进入结算 |
-| 验收和交接 | [result-contract.ts](../../packages/subagent/subagent-contract/src/result-contract.ts) 与 [dependency-context.ts](../../packages/subagent/subagent-orchestration/src/dependency-context.ts) | 核对事实键、证据编号、原文引用和验收项。下游沿用自身权限 |
-| 保存与恢复 | [ownership-claim.ts](../../packages/subagent/subagent-recovery/src/ownership-claim.ts) 与 [workflow-store.ts](../../packages/subagent/subagent-recovery/src/workflow-store.ts) | 持久化任务、事件、尝试、输入摘要与正式输出。接管时重新检查归属、权限、写入风险和剩余额度 |
+| 接收委派 | [tool-adapter.ts](../../../../packages/subagent/subagent-orchestration/src/tool-adapter.ts) 的 `runSubagentTool` | 解析工具参数，区分批量派发、等待、管理和中断恢复 |
+| 编译计划 | [plan-compiler.ts](../../../../packages/subagent/subagent-orchestration/src/plan-compiler.ts) 的 `PlanCompiler.compile`、`parseDelegationPlan` | 校验任务键、事实归属、依赖和角色。单批最多 40 项，直接依赖合计最多 8 个。按上游在前的顺序登记 |
+| 批次准入 | [workflow-engine.ts](../../../../packages/subagent/subagent-orchestration/src/workflow-engine.ts) 的 `startPlan`、`registerAssignments`、`admit` | 同一数据库事务检查上下文、写入范围、去重和目标预算。任一分工被拒则整批撤销，提交后才启动模型 |
+| 调度和领取 | [task-scheduler.ts](../../../../packages/subagent/subagent-orchestration/src/task-scheduler.ts) 的 `queueAfter`、`launch` | 订阅直接依赖，重新规划时撤销旧等待。领取成功后按角色绑定模型和执行上下文 |
+| 容量与执行 | [capacity.ts](../../../../packages/subagent/subagent-orchestration/src/capacity.ts) 与 [child-runner.ts](../../../../packages/subagent/subagent-child/src/child-runner.ts) | 每次请求领取额度；流结束后释放。判断超时、取消、退避和补证，再进入结算 |
+| 验收和交接 | [result-contract.ts](../../../../packages/subagent/subagent-contract/src/result-contract.ts) 与 [dependency-context.ts](../../../../packages/subagent/subagent-orchestration/src/dependency-context.ts) | 核对事实键、证据编号、原文引用和验收项。下游沿用自身权限 |
+| 保存与恢复 | [ownership-claim.ts](../../../../packages/subagent/subagent-recovery/src/ownership-claim.ts) 与 [workflow-store.ts](../../../../packages/subagent/subagent-recovery/src/workflow-store.ts) | 持久化任务、事件、尝试、输入摘要与正式输出。接管时重新检查归属、权限、写入风险和剩余额度 |
 
 ### 目标、工作流、任务和尝试的身份
 
@@ -90,7 +90,7 @@
 
 ### 状态机与旧任务状态如何对应
 
-[TaskMachine](../../packages/subagent/subagent-contract/src/task-machine.ts) 定义状态转换规则。它接收事件、时刻、版本和执行代次，返回下一份状态快照。数据库读写及执行器副作用由工作流存储层处理。
+[TaskMachine](../../../../packages/subagent/subagent-contract/src/task-machine.ts) 定义状态转换规则。它接收事件、时刻、版本和执行代次，返回下一份状态快照。数据库读写及执行器副作用由工作流存储层处理。
 
 | 状态组 | 状态 | 诊断问题 |
 | --- | --- | --- |
@@ -114,20 +114,20 @@
 | P1-5 | 工作流状态只写不读 | 列表和详情已返回工作流视图，前端可区分等待、退避、核验与停止。自动退避及人工写入核对已接通。聊天可继续与执行器安全暂停是两项不同能力 |
 | P1-6 | 跨批目标与重试标识分裂 | 工作区新增目标和逻辑任务标识。跨批依赖仍通过父轮任务板解析。原地接管与手动重试保留不同存储方式 |
 | P1-7 | 全量检查点和历史增长 | 流式检查点已按 2.5 秒节流，首次进展与关键边界可立即保存。仍会序列化完整快照。已有终态事件和计划历史裁剪，正式输出不在该裁剪范围 |
-| P2-8 | 维护调用在排队时耗尽超时 | [child-maintenance.ts](../../packages/subagent/subagent-child/src/child-maintenance.ts) 将复核、压缩时限分别设为 30 秒、45 秒。绑定容量队列时从取得槽位后计时，任务总时限继续生效 |
+| P2-8 | 维护调用在排队时耗尽超时 | [child-maintenance.ts](../../../../packages/subagent/subagent-child/src/child-maintenance.ts) 将复核、压缩时限分别设为 30 秒、45 秒。绑定容量队列时从取得槽位后计时，任务总时限继续生效 |
 | P2-9 | 生成文件被误计为已验证 | 命令前后比较变更计数。若本次调用写出新文件，不推进已验证版本。命令是否真正覆盖业务要求仍需验收 |
-| P2-10 | 角色强制共享模型、缺少实测 | [模型解析器](../../packages/llm/src/index.ts) 支持按配置为角色和维护请求解析模型。已具备两套评测集。当前补丁尚无新一轮真实模型成绩 |
+| P2-10 | 角色强制共享模型、缺少实测 | [模型解析器](../../../../packages/llm/src/index.ts) 支持按配置为角色和维护请求解析模型。已具备两套评测集。当前补丁尚无新一轮真实模型成绩 |
 | P3-11 | 高频轮询与协作可视化不足 | 工作流事件支持 `workflowId`、`taskId` 和 `after` 增量查询。活动对话和任务列表仍分别约 650 毫秒、1.5 秒刷新。依赖图、信箱和统一增量视图仍可拓展 |
 
 ## 5. V3.1–V3.5 已实现的范围与设计取舍
 
 ### V3.1 可验证的执行顺序与容量
 
-[评测检查器](../../evals/checks.mjs) 同时检查任务声明和实际执行事件。SR02、ST03 需要已完成的分析到审阅直接依赖，上游最后一次 `accepted` 必须早于下游第一次 `claim`。`seq` 只在工作流内部递增，评测使用同一 SQLite 事件表的行号比较插入先后。缺少事件时无法证明顺序。
+[评测检查器](../../../../evals/checks.mjs) 同时检查任务声明和实际执行事件。SR02、ST03 需要已完成的分析到审阅直接依赖，上游最后一次 `accepted` 必须早于下游第一次 `claim`。`seq` 只在工作流内部递增，评测使用同一 SQLite 事件表的行号比较插入先后。缺少事件时无法证明顺序。
 
 ST06 要求同批六个独立分析分支都有普通推理采样，连接峰值和最大有效上限均为 3，确实出现排队，且没有超额领取。应使用单连接专用实例，避免其他会话的在途请求影响峰值。该检查可识别六个任务逐个串行完成的情况，不能单凭一次通过证明所有调度顺序都公平。
 
-[评测脚本](../../evals/run.mjs) 保留原父会话 Token 指标，另外统计父推理、子推理、压缩与收尾复核的请求和用量。Token 是模型处理文本的计量单位。缺失回执单列，估算值标记来源。重试前若已收到内容但没有回执，本地预算会估算扣减，轨迹报告仍将该次回执记为缺失。
+[评测脚本](../../../../evals/run.mjs) 保留原父会话 Token 指标，另外统计父推理、子推理、压缩与收尾复核的请求和用量。Token 是模型处理文本的计量单位。缺失回执单列，估算值标记来源。重试前若已收到内容但没有回执，本地预算会估算扣减，轨迹报告仍将该次回执记为缺失。
 
 ### V3.2 跨批身份与恢复
 
@@ -141,7 +141,7 @@ ST06 要求同批六个独立分析分支都有普通推理采样，连接峰值
 
 ### V3.4 同父轮重复委派检测
 
-[ParentDelegation](../../packages/subagent/subagent-orchestration/src/delegation-policy.ts) 先检查事实归属，再对有事实键、无频道、无依赖的独立只读分工比较任务说明、计划、验收、资源范围和工具。更换任务键或事实键仍可能命中原分工。拒绝信息提供原任务 ID 和状态，父 Agent 可以回读结果。当前检测依靠明确字段的一致性，无法可靠识别同义改写。
+[ParentDelegation](../../../../packages/subagent/subagent-orchestration/src/delegation-policy.ts) 先检查事实归属，再对有事实键、无频道、无依赖的独立只读分工比较任务说明、计划、验收、资源范围和工具。更换任务键或事实键仍可能命中原分工。拒绝信息提供原任务 ID 和状态，父 Agent 可以回读结果。当前检测依靠明确字段的一致性，无法可靠识别同义改写。
 
 ### V3.5 事实级依赖与分级验收
 
@@ -183,20 +183,20 @@ ST06 要求同批六个独立分析分支都有普通推理采样，连接峰值
 | ST04 | 75% | 解释中出现旧候选值和重复分派需要分别判定 |
 | ST06 | 91% | 六路均未超时，其中一路输出额外事实，只有五路完整成功 |
 
-历史结果合计 **6/9 完整通过，0 超时**。随后 [Chat Completions 适配器](../../packages/llm/src/providers/openai-compatible.ts) 与 [Responses 适配器](../../packages/llm/src/providers/openai-responses.ts) 在回放时用 `replayArguments` 将无法解析的参数替换为合法空对象，保留调用标识、错误回执和存储原文。工具实际执行仍须通过参数校验。ST04 改按裁决字段与分支数量评分，ST06 保留越界事实过滤，并增加实际并发验证。
+历史结果合计 **6/9 完整通过，0 超时**。随后 [Chat Completions 适配器](../../../../packages/llm/src/providers/openai-compatible.ts) 与 [Responses 适配器](../../../../packages/llm/src/providers/openai-responses.ts) 在回放时用 `replayArguments` 将无法解析的参数替换为合法空对象，保留调用标识、错误回执和存储原文。工具实际执行仍须通过参数校验。ST04 改按裁决字段与分支数量评分，ST06 保留越界事实过滤，并增加实际并发验证。
 
 ## 7. 验证证据与下一步
 
-**上一轮本地验证**见[更新日志](../更新日志.md)和[测试索引](../reference/subagent-tests.md)。首次全仓回归通过 462/464，暴露旧分叉恢复误判及极短退避在登记前过期的问题。修复后定向测试通过 59/59，最终全仓通过 **465/465**，静态依赖检查、vendor 与全仓类型检查、评测脚本语法检查、生产构建均通过。行为测试使用受控模型夹具和实际 SQLite 存储，未连接真实模型。本次仅归档，未重新执行这些测试。
+**上一轮本地验证**见[更新日志](../../../journal/更新日志.md)和[测试索引](../../../reference/subagent-tests.md)。首次全仓回归通过 462/464，暴露旧分叉恢复误判及极短退避在登记前过期的问题。修复后定向测试通过 59/59，最终全仓通过 **465/465**，静态依赖检查、vendor 与全仓类型检查、评测脚本语法检查、生产构建均通过。行为测试使用受控模型夹具和实际 SQLite 存储，未连接真实模型。本次仅归档，未重新执行这些测试。
 
 | 后续建议 | 验收依据 |
 | --- | --- |
-| 优先复测真实模型 | 在专用实例串行运行[日常基准](../../evals/subagent-real.json)和[对抗集](../../evals/subagent-stress.json)，提供匹配的 `--trace-db`。分别报告超时、完整通过率、请求用量覆盖率、依赖事件与排队峰值 |
+| 优先复测真实模型 | 在专用实例串行运行[日常基准](../../../../evals/subagent-real.json)和[对抗集](../../../../evals/subagent-stress.json)，提供匹配的 `--trace-db`。分别报告超时、完整通过率、请求用量覆盖率、依赖事件与排队峰值 |
 | 统一恢复预览与实际领取判断 | 对同一份纯漏报上游，分别验证普通派发、单任务重试和整组中断恢复。当前整组恢复仍保守检查上游整体状态，应明确各入口的适用条件 |
 | 补齐后台恢复通知和安全暂停 | 让用户知道哪些分支被延后、原因是什么、哪些需人工核对。验证暂停时释放资源，恢复后旧尝试不能写回，写入不重复执行 |
 | 降低轮询与存储开销 | 按工作流事件游标增量读取，测量长任务时的快照大小、数据库写入耗时和前端请求量，再确定裁剪策略 |
 
-进一步查阅[核心架构](../architecture/subagent-11-core.md)、[状态机](../architecture/subagent-12-state.md)、[任务规划](../architecture/subagent-13-planning.md)、[字段字典](../reference/subagent.md)及[架构决策](../adr/subagent-core-v2.md)。历史文档中的目标设计若与当前运行路径不同，以本文标注的源码基线与对应测试为准。
+进一步查阅[核心架构](../../../architecture/subagent-11-core.md)、[状态机](../../../architecture/subagent-12-state.md)、[任务规划](../../../architecture/subagent-13-planning.md)、[字段字典](../../../reference/subagent.md)及[架构决策](../../../adr/subagent-core-v2.md)。历史文档中的目标设计若与当前运行路径不同，以本文标注的源码基线与对应测试为准。
 
 ---
 

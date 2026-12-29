@@ -4,15 +4,16 @@ import type { LLMProvider } from "../../../llm/src/types";
 import type { ApprovalNotice } from "../../../permissions/src/approvals";
 import { runSubagentTask } from "../../subagent-child/src/child-runner";
 import { emptyProgress, stopReason, TaskWatchdog } from "../../subagent-contract/src/progress-blockers";
-import { SubagentRequestError } from "../../subagent-contract/src/task-contract";
+import { SubagentRequestError, taskReadScope } from "../../subagent-contract/src/task-contract";
 import type { capabilityScope } from "../../subagent-guardrails/src/capability-scope";
 import type { selectContext } from "../../subagent-guardrails/src/context-boundary";
 import { getSubagentTask, settleTask, startQueuedTask, subagentName, type FileWriteVerification, type TaskRecord } from "../../subagent-recovery/src/ownership-claim";
 import { inspectWorkflowTask, leaseFor, park } from "../../subagent-recovery/src/workflow-store";
 import { abortable, type ChildChat, type ResearchContext, type RunningTask } from "../../subagent-recovery/src/runtime-types";
-import type { ParentDelegation } from "./delegation-policy";
+import { ParentDelegation } from "./delegation-policy";
 import type { ChildCapacity } from "./capacity";
 import { dependencyIssue, withDependencyContext } from "./dependency-context";
+import type { WorkflowEngine } from "./workflow-engine";
 
 type Prepared = {
   record: TaskRecord;
@@ -35,6 +36,7 @@ export class TaskScheduler {
     private readonly pendingApprovals: Map<string, ApprovalNotice>,
     private readonly capacity: ChildCapacity,
     private readonly acquireWriteLock?: (taskId: string, taskName: string, owner: ResearchContext, filePath: string, includeDescendants?: boolean) => () => void,
+    private readonly orchestrator?: WorkflowEngine,
   ) {}
 
   queueAfter(prepared: Prepared, upstream: Assignment[], ctx: ResearchContext, parent: ParentDelegation) {
@@ -140,6 +142,7 @@ export class TaskScheduler {
     const historyLength = chat.messages.length;
     const effectiveCtx: ResearchContext = {
       ...ctx,
+      inputId: ctx.inputId ?? record.inputId,
       ...(prepared.provider ? { provider: prepared.provider } : {}),
       ...(prepared.contextWindow !== undefined ? { contextWindow: prepared.contextWindow } : {}),
     };
@@ -157,19 +160,61 @@ export class TaskScheduler {
       limited.acquireWriteLock = (filePath, includeDescendants) =>
         this.acquireWriteLock!(record.id, taskName, ctx, filePath, includeDescendants);
     }
+    // 仅项目一级工作线程注入极克制的二级派生入口；二级子任务结束后随本线程一同清理，并严格继承/收窄父权限边界。
+    const childParent = scope.canDelegate ? new ParentDelegation(Math.max(1, duration)) : undefined;
+    if (childParent) {
+      const parentReadScope = taskReadScope(record.contract) ?? ctx.parentScope?.readScope;
+      const parentHosts = record.contract.hosts ?? ctx.parentScope?.hosts;
+      const inheritedParentScope = {
+        access: scope.access === "workspace" ? "workspace" as const : "readonly" as const,
+        ...(scope.writeScopeLabels.length > 0 ? { writeScope: [...scope.writeScopeLabels] } : {}),
+        ...(parentReadScope?.length ? { readScope: [...parentReadScope] } : {}),
+        ...(parentHosts !== undefined ? { hosts: [...parentHosts] } : {}),
+      };
+      limited.drainDelegations = () => childParent.board.drain();
+      limited.runDelegation = async (call, callSignal, parentCallId) => {
+        const { runSubagentTool } = await import("./tool-adapter");
+        const mergedSignal = callSignal !== signal ? AbortSignal.any([signal, callSignal]) : signal;
+        const result = await runSubagentTool(call, {
+          ...effectiveCtx,
+          runDelegation: undefined,
+          drainDelegations: undefined,
+          signal: mergedSignal,
+          projectWorker: true,
+          depth: (ctx.depth ?? 0) + 1,
+          parentTaskId: record.id,
+          parentScope: inheritedParentScope,
+          origin: { runId: record.runId, inputId: record.inputId, parentCallId },
+          parent: childParent,
+          orchestrator: this.orchestrator,
+        });
+        return {
+          content: result.content,
+          isError: result.isError,
+          status: result.status,
+          ...("errorKind" in result && result.errorKind ? { errorKind: result.errorKind } : {}),
+        };
+      };
+    }
 
-    const finished = runSubagentTask({
-      record, lease, ctx: limited, scope, inherited, extraRules, signal, watchdog,
-      chat, pendingApprovals: this.pendingApprovals, prior, followup, verifiedWrites,
-    }).finally(() => {
-      clearTimeout(timeout);
-      watchdog.close();
-      this.running.delete(record.id);
-    });
+    const finished = (async () => {
+      try {
+        return await runSubagentTask({
+          record, lease, ctx: limited, scope, inherited, extraRules, signal, watchdog,
+          chat, pendingApprovals: this.pendingApprovals, prior, followup, verifiedWrites,
+        });
+      } finally {
+        clearTimeout(timeout);
+        watchdog.close();
+        try { await childParent?.close(); }
+        finally { this.running.delete(record.id); }
+      }
+    })();
     this.running.set(record.id, {
       sessionId: ctx.sessionId,
       userId: ctx.userId,
       name: taskName,
+      parentTaskId: ctx.parentTaskId,
       stop,
       finished,
       writePaths: scope.writablePaths,

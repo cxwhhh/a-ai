@@ -1,4 +1,5 @@
 import type { StoredMessage, ToolStatus } from "../../../../protocol/src/lib/shared";
+import { displayReasoning } from "../../../../protocol/src/lib/reasoning";
 import { PLAN_MARK } from "../../../../protocol/src/plan";
 import type { ToolCall } from "../../../../llm/src/types";
 
@@ -134,9 +135,13 @@ export function currentPhase(
   const modelLive = a && a.durationMs === undefined;
   const draft = modelLive ? a.drafts?.filter(Boolean).at(-1) : undefined;
   if (draft?.name) return toolPhrase(draft.name, draft.arguments);
-  if (modelLive && a.reasoning && !a.content) return thoughtLine(a.reasoning, true);
+  if (modelLive && !a.content) {
+    if (a.reasoningSummary?.trim()) return thoughtLine(a.reasoningSummary, true);
+    if (a.reasoningFormat === "raw" && a.reasoningSummarySource !== "passthrough") return "正在提炼思考要点…";
+    if (a.reasoning) return thoughtLine(a.reasoning, true);
+  }
 
-  const lastThought = [...assistants].reverse().find((x) => x.reasoning?.trim())?.reasoning;
+  const lastThought = [...assistants].reverse().map((x) => displayReasoning(x)).find((t) => t.trim());
   if (lastThought) return thoughtLine(lastThought, true);
   return modelLive && a.content ? "正在回答" : "正在思考";
 }

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { api } from "../../lib/client";
 import { PRESETS, inferModelVendor, isMasked, openAIReasoningProtocol, type Connection, type ModelEntry, type ModelVendorId } from "../../../../protocol/src/lib/settings";
 import { MODEL_REASONING_EFFORTS } from "../../../../protocol/src/lib/reasoning-effort";
+import { REASONING_MODES } from "../../../../protocol/src/lib/reasoning";
 import { ICheck, IChevron, IPencil, IPlus, IX } from "../shared/Icons";
 import { VendorIcon } from "../shared/VendorIcon";
 import { InlineConfirm, SETTINGS_EFFORT_LABEL, SettingsSwitch } from "./SettingsPrimitives";
@@ -191,7 +192,7 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
     set({ models: has(id) ? c.models.filter((m) => m.id !== id) : [...c.models.filter((m) => m.id.trim()), { id, contextWindow: defCtx }] });
 
   const validationError = need(c) || (c.maxConcurrency !== undefined &&
-    (!Number.isInteger(c.maxConcurrency) || c.maxConcurrency < 1 || c.maxConcurrency > 64) ? "子 Agent 并发上限须为 1 至 64 的整数" : "");
+    (!Number.isInteger(c.maxConcurrency) || c.maxConcurrency < 1 || c.maxConcurrency > 64) ? "并发上限（Subagent / 线程）须为 1 至 64 的整数" : "");
 
   return (
     <div className="cx-form">
@@ -315,10 +316,10 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
             )}
             <div className="cx-opt">
               <div>
-                <div className="cx-opt-label">子 Agent 并发上限</div>
+                <div className="cx-opt-label">并发上限（Subagent / 线程）</div>
                 <div className="form-note">此连接的所有模型共享，留空默认 6。实际并发受服务端额度限制。</div>
               </div>
-              <input className="set-input num" aria-label="子 Agent 并发上限" type="number" min={1} max={64}
+              <input className="set-input num" aria-label="并发上限（Subagent / 线程）" type="number" min={1} max={64}
                 placeholder="默认" value={c.maxConcurrency ?? ""}
                 onChange={(e) => set({ maxConcurrency: e.target.value === "" ? undefined : Number(e.target.value) })} />
             </div>
@@ -353,6 +354,25 @@ function ConnForm(props: { value: Connection; isNew?: boolean; onCancel(): void;
               </div>
               <SettingsSwitch ariaLabel="回传思考" checked={c.sendReasoning} onChange={(sendReasoning) => set({ sendReasoning })} />
             </div>
+            )}
+            {c.preset !== "anthropic" && c.models.some((m) => m.id.trim()) && (
+              <div className="cx-fetched">
+                <div className="cx-opt-label">思考输出形态</div>
+                <div className="form-note">默认自动识别（聚合网关按模型 ID 与响应特征判断）。遇到别名模型可手动锁定，防止二次压缩。</div>
+                {c.models.map((m, i) => m.id.trim() && (
+                  <div key={i} className="cx-models cx-reasoning-row" role="group" aria-label={`${m.id} 的思考输出形态`}>
+                    <span className="cx-ctx mono">{m.id}</span>
+                    {REASONING_MODES.map((mode) => {
+                      const active = (m.reasoningMode ?? "auto") === mode;
+                      const label = mode === "auto" ? "自动" : mode === "raw" ? "原始思维链" : "已是摘要";
+                      return <button key={mode} type="button" className={`cx-model${active ? " on" : ""}`} aria-pressed={active}
+                        onClick={() => setModel(i, { reasoningMode: mode === "auto" ? undefined : mode })}>
+                        {label}
+                      </button>;
+                    })}
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         )}

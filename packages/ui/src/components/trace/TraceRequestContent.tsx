@@ -209,13 +209,23 @@ export function TraceRequestContent({ tab, record, row, onOpen }: { tab: Request
       <TraceSchema schema={tool} />
     </RequestDisclosure>) : <TraceNotice>本次请求没有提供工具</TraceNotice>;
   }
-  if (!response?.blocks.length) return <TraceNotice>{record.outcome === null ? "请求尚未收尾" : "这次请求没有返回可展示内容"}</TraceNotice>;
-  return response.blocks.map((block, index) => (
-    <TraceSection key={index} title={block.kind === "tool-call" ? `工具调用 · ${block.call.name}`
-      : block.kind === "tool-draft" ? `工具参数片段 · ${block.name}` : block.kind === "reasoning" ? "思考" : "正文"}>
-      {block.kind === "tool-call" ? <TraceToolArguments raw={block.call.arguments} tool={block.call.name} />
-        : block.kind === "tool-draft" ? <pre className="trace-payload">{block.text}</pre>
-        : <TraceMarkdown text={block.text} compact={block.kind === "reasoning"} />}
-    </TraceSection>
-  ));
+  if (!response?.blocks.length && !response?.reasoningSummary) return <TraceNotice>{record.outcome === null ? "请求尚未收尾" : "这次请求没有返回可展示内容"}</TraceNotice>;
+  const summarySource = response.reasoningSummarySource === "model" ? "模型提炼"
+    : response.reasoningSummarySource === "heuristic" ? "本地降级" : response.reasoningSummarySource === "passthrough" ? "原生摘要" : "";
+  return <>
+    {response.reasoningSummary && (
+      <TraceSection title={summarySource ? `思考摘要 · ${summarySource}` : "思考摘要"}>
+        <TraceMarkdown text={response.reasoningSummary} compact />
+      </TraceSection>
+    )}
+    {response.blocks.map((block, index) => (
+      <TraceSection key={index} title={block.kind === "tool-call" ? `工具调用 · ${block.call.name}`
+        : block.kind === "tool-draft" ? `工具参数片段 · ${block.name}`
+        : block.kind === "reasoning" ? (response.reasoningSummary ? "原始思维链" : "思考") : "正文"}>
+        {block.kind === "tool-call" ? <TraceToolArguments raw={block.call.arguments} tool={block.call.name} />
+          : block.kind === "tool-draft" ? <pre className="trace-payload">{block.text}</pre>
+          : <TraceMarkdown text={block.text} compact={block.kind === "reasoning"} />}
+      </TraceSection>
+    ))}
+  </>;
 }

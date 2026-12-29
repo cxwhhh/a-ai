@@ -76,12 +76,12 @@ export const createNewTab = (id = `newtab:${Date.now()}:${++seqCounter}`): Workb
   title: "新标签页",
 });
 
-/** 创建尚未落库的草稿子 Agent 页签，发送首条消息后通过 UPDATE_TAB 晋升为真实线程页签。 */
+/** 创建尚未落库的草稿线程页签（仅项目内可用），发送首条消息后通过 UPDATE_TAB 晋升为真实线程页签。 */
 export const createDraftSubagentTab = (id = `subagent:draft:${Date.now()}:${++seqCounter}`): WorkbenchTab => ({
   id,
   kind: "subagent",
-  task: { id: "", name: "新子 Agent" },
-  title: "新子 Agent",
+  task: { id: "", name: "新线程" },
+  title: "新线程",
 });
 
 export function createBrowserTab(url: string, id = `browser:${Date.now()}:${++seqCounter}`): WorkbenchTab {
@@ -110,7 +110,7 @@ export function singletonTab(kind: "changes" | "files" | "sources" | "outputs" |
     case "sources": return { id: "sources", kind: "sources", title: "引用源" };
     case "outputs": return { id: "outputs", kind: "outputs", title: "产出物" };
     case "terminal": return { id: "terminal", kind: "terminal", title: "终端" };
-    case "agents": return { id: "agents", kind: "agents", title: "子 Agent" };
+    case "agents": return { id: "agents", kind: "agents", title: "线程" };
   }
 }
 
@@ -149,7 +149,8 @@ export type WorkbenchAction =
   | { type: "GO_BACK" }
   | { type: "CLOSE_WORKBENCH" }
   | { type: "SET_QUICK_OPEN"; open: boolean; fromSubagent?: boolean }
-  | { type: "RESTORE_SESSION"; persisted?: PersistedWorkbench; legacy?: { view: View | null; list: boolean }; validArtifactIds?: ReadonlySet<string>; resolveTitle?: (view: View) => string }
+  | { type: "RESTORE_SESSION"; persisted?: PersistedWorkbench; legacy?: { view: View | null; list: boolean }; validArtifactIds?: ReadonlySet<string>; resolveTitle?: (view: View) => string; allowThreads?: boolean }
+  | { type: "PURGE_THREAD_TABS" }
   | { type: "RESET_SESSION" };
 
 function sectionForTab(tab: WorkbenchTab): WorkbenchSection {
@@ -246,6 +247,9 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         ? currentTab.id
         : undefined;
       const { tabs, tabCache } = upsertTab(state.tabs, action.tab, state.tabCache, replaceId);
+      // 在预览中切换文件或点击上级目录时，让新页签继续显示文件树。
+      const carryTree = action.tab.kind === "file" && currentTab && state.tabCache[currentTab.id]?.treeOpen
+        && tabCache[action.tab.id]?.treeOpen === undefined;
       const shouldPush = action.pushNav !== false && !replaceId && state.open && state.activeTabId !== action.tab.id;
       const navStack = shouldPush
         ? pushNavEntry(state.navStack, { section: state.activeSection, activeTabId: state.activeTabId })
@@ -258,7 +262,7 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
         activeTabId: action.tab.id,
         navStack: replaceId ? state.navStack.filter((e) => e.activeTabId !== replaceId) : navStack,
         quickOpen: false,
-        tabCache,
+        tabCache: carryTree ? { ...tabCache, [action.tab.id]: { ...tabCache[action.tab.id], treeOpen: true } } : tabCache,
       };
     }
     case "UPDATE_TAB": {
@@ -369,20 +373,47 @@ export function workbenchReducer(state: RightWorkbenchState, action: WorkbenchAc
       const owner = action.open && action.fromSubagent && state.tabs.find(tab => tab.id === state.activeTabId && tab.kind === "subagent");
       return { ...state, quickOpen: owner ? { subagentTabId: owner.id } : action.open };
     }
+    case "PURGE_THREAD_TABS": {
+      const tabs = state.tabs.filter((tab) => tab.kind !== "agents" && tab.kind !== "subagent");
+      if (tabs.length === state.tabs.length && state.activeSection !== "agents") return state;
+      const tabCache = { ...state.tabCache };
+      for (const tab of state.tabs) {
+        if (tab.kind === "agents" || tab.kind === "subagent") delete tabCache[tab.id];
+      }
+      const validIds = new Set(tabs.map((tab) => tab.id));
+      const navStack = state.navStack.filter((entry) => entry.section !== "agents" && (entry.activeTabId === null || validIds.has(entry.activeTabId)));
+      const activeTabId = state.activeTabId && validIds.has(state.activeTabId)
+        ? state.activeTabId
+        : (tabs.length ? tabs[tabs.length - 1].id : null);
+      return {
+        ...state,
+        open: state.open && tabs.length > 0,
+        maximized: state.open && tabs.length > 0 ? state.maximized : false,
+        activeSection: state.activeSection === "agents" ? "outputs" : state.activeSection,
+        tabs,
+        activeTabId,
+        navStack,
+        quickOpen: typeof state.quickOpen === "object" && !validIds.has(state.quickOpen.subagentTabId) ? false : state.quickOpen,
+        tabCache,
+      };
+    }
     case "RESTORE_SESSION": {
       const valid = action.validArtifactIds;
+      const allowThreads = action.allowThreads !== false;
       if (action.persisted) {
         const tabs = action.persisted.tabs
           .filter((tab) => tab.kind !== "artifact" || !valid || valid.has(tab.artifactId))
+          .filter((tab) => allowThreads || (tab.kind !== "agents" && tab.kind !== "subagent"))
           .slice(-MAX_TABS);
         const validTabIds = new Set(tabs.map((tab) => tab.id));
         const activeTabId = action.persisted.activeTabId && validTabIds.has(action.persisted.activeTabId)
           ? action.persisted.activeTabId
           : (tabs.length ? tabs[tabs.length - 1].id : null);
+        const rawSection = action.persisted.activeSection ?? "outputs";
         return {
           open: Boolean(action.persisted.open && (tabs.length > 0 || activeTabId !== null)),
           maximized: Boolean(action.persisted.maximized),
-          activeSection: action.persisted.activeSection ?? "outputs",
+          activeSection: !allowThreads && rawSection === "agents" ? "outputs" : rawSection,
           tabs,
           activeTabId,
           navStack: [],

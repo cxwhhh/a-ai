@@ -10,9 +10,10 @@ import { Sidebar, type SessionRunStatus } from "../sidebar/Sidebar";
 import { ChatPane, type ConversationView } from "../chat/ChatPane";
 import { IDocOutline, IPanelRight } from "../shared/Icons";
 import { collectOutputs, type View } from "../../../../protocol/src/lib/outputs";
-import { DEFAULT_SETTINGS, currentOption, reasoningOptions, type Settings } from "../../../../protocol/src/lib/settings";
+import { DEFAULT_SETTINGS, currentOption, reasoningOptions, type CommandApprovalMode, type Settings } from "../../../../protocol/src/lib/settings";
 import type { AgentEventScope, AgentModelSelection, ReasoningEffort } from "../../../../protocol/src/agent-events";
 import { ContextRing, ModelSelector } from "../chat/ComposerBar";
+import { PermissionPicker, permissionOverrideForPick } from "../shared/PermissionPicker";
 import { joinAttachments, type PendingAttachment } from "../../../../protocol/src/lib/attachments";
 import { SettingsModal } from "../settings/SettingsModal";
 import { ProjectModal } from "../project/ProjectModal";
@@ -71,6 +72,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   const runId = runView?.scope?.runId ?? null;
   const running = runView?.running ?? noTools;
   const [draftModel, setDraftModel] = useState<AgentModelSelection>();
+  const [draftCommandApproval, setDraftCommandApproval] = useState<CommandApprovalMode | null | undefined>();
   const [modelBusyIds, setModelBusyIds] = useState<string[]>([]);
   const [logView, setLogView] = useState<{ sessionId?: string } | null>(null);
   const [queue, setQueue] = useState<AgentQueueSnapshot | null>(null);
@@ -105,7 +107,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     setScrollToTurn({ id: turnId, seq: ++scrollSeq.current });
   }, []);
   const openSubagent = useCallback((task: { id: string; name: string }) => {
-    if (viewKey.current !== curRef.current.id) return;
+    if (viewKey.current !== curRef.current.id || !curRef.current.projectId) return;
     dispatchWorkbench({
       type: "OPEN_TAB",
       tab: { id: tabIdForSubagent(task.id), kind: "subagent", task, title: task.name },
@@ -118,6 +120,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     });
   }, []);
   const openModule = useCallback((kind: "agents" | "changes" | "terminal" | "files" | "outputs" | "sources" | "browser") => {
+    if (kind === "agents" && !curRef.current.projectId) return;
     if (kind === "browser") {
       dispatchWorkbench({ type: "OPEN_TAB", tab: createBrowserTab("") });
       return;
@@ -162,6 +165,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     startResize,
     resizing,
     chatThreadTarget,
+    chatComposerTarget,
   } = useWorkspaceLayout({
     page,
     curId: cur.id,
@@ -325,6 +329,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     setQueue(null);
     setLoadingId(null);
     setDraftModel(undefined);
+    setDraftCommandApproval(undefined);
     setPage("chat");
     setConversationView("chat");
     setCur({ ...emptySession(), ...(projectId ? { projectId } : {}) });
@@ -395,6 +400,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     const pid = projectId ?? undefined;
     setSessions((l) => l.map((s) => (s.id === sessionId ? { ...s, projectId: pid } : s)));
     setCur((c) => c.id === sessionId ? { ...c, projectId: pid } : c);
+    setLibraryVersion((v) => v + 1);
   }
 
   /** 选了文件：先在输入框里显示“上传中”的卡片，每个文件单独上传，哪个失败只标红那一个 */
@@ -485,7 +491,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       setSessionRunStatus(id, undefined, "completed");
       if (effectiveView === "trace" || effectiveView === "stats") setTraceScopeVersion((version) => version + 1);
       setConversationView(effectiveView);
-      if (nextView === "subagents") dispatchWorkbench({ type: "OPEN_SECTION", section: "agents" });
+      if (nextView === "subagents" && curRef.current.projectId) openModule("agents");
       if (target) openView(target);
       return;
     }
@@ -503,6 +509,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     attachmentSession.current = null;
     setConversationView(effectiveView);
     setDraftModel(undefined);
+    setDraftCommandApproval(undefined);
     if (run) showRun(run);
     else {
       setCur(s);
@@ -516,13 +523,13 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       ? v.path.split("/").pop() || v.path
       : s.artifacts.find((a) => a.id === v.id)?.title ?? "产出物";
     if (target) {
-      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, validArtifactIds, resolveTitle });
+      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, validArtifactIds, resolveTitle, allowThreads: Boolean(s.projectId) });
       dispatchWorkbench({ type: "OPEN_TAB", tab: tabFromView(target, resolveTitle(target)), pushNav: false });
-    } else if (nextView === "subagents") {
-      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, validArtifactIds, resolveTitle });
-      dispatchWorkbench({ type: "OPEN_SECTION", section: "agents" });
+    } else if (nextView === "subagents" && s.projectId) {
+      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, validArtifactIds, resolveTitle, allowThreads: true });
+      dispatchWorkbench({ type: "OPEN_TAB", tab: singletonTab("agents"), pushNav: false });
     } else {
-      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, legacy: p, validArtifactIds, resolveTitle });
+      dispatchWorkbench({ type: "RESTORE_SESSION", persisted: p?.workbench, legacy: p, validArtifactIds, resolveTitle, allowThreads: Boolean(s.projectId) });
     }
     if (effectiveView === "chat") setTimeout(() => inputRef.current?.focus());
     if (!run) void reconnect(s);
@@ -544,6 +551,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     run?.controller.abort();
     setSessions((l) => l.filter((s) => s.id !== id));
     setSessionRunStatus(id);
+    setLibraryVersion((v) => v + 1);
     if (viewKey.current === id) newChat();
   }
 
@@ -612,6 +620,23 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           const msgs = c.messages.slice();
           const base: StoredMessage = i < 0 ? { id: e.messageId, role: "assistant", content: "", createdAt: e.createdAt } : msgs[i];
           const next = { ...base, [field]: (base[field] ?? "") + e.delta };
+          if (i < 0) msgs.push(next);
+          else msgs[i] = next;
+          return { ...c, messages: msgs };
+        });
+        break;
+      }
+      case "reasoning_summary": {
+        // 压缩后的思考摘要增量（或步末降级整段替换），不覆盖 reasoning 原文。
+        update((c) => {
+          const i = c.messages.findIndex((m) => m.id === e.messageId);
+          const msgs = c.messages.slice();
+          const base: StoredMessage = i < 0 ? { id: e.messageId, role: "assistant", content: "", createdAt: e.createdAt } : msgs[i];
+          const next: StoredMessage = {
+            ...base,
+            reasoningSummary: e.replace ? e.delta : (base.reasoningSummary ?? "") + e.delta,
+            ...(e.format ? { reasoningFormat: e.format } : {}),
+          };
           if (i < 0) msgs.push(next);
           else msgs[i] = next;
           return { ...c, messages: msgs };
@@ -712,7 +737,8 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     await track(run, original, (onEvent) => streamChat(
       { sessionId: requestSessionId || undefined, revision: original.id && !queuedId ? original.revision : undefined, message: queuedId ? undefined : text, queuedId, truncateFrom: truncate,
         projectId: original.id ? undefined : original.projectId, modelSelection: original.id ? undefined : draftModel,
-        multiAgent: original.id || original.projectId ? undefined : original.multiAgent },
+        multiAgent: original.id || original.projectId ? undefined : original.multiAgent,
+        commandApproval: original.id ? undefined : (draftCommandApproval ?? undefined) },
       onEvent, run.controller.signal,
     ));
   }
@@ -724,7 +750,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     const completed = new Set(session.messages.map((message) => message.id));
     const run: ChatRun = { key: session.id, scope, session, controller: new AbortController(), queue: null, running: {}, live: createLiveStore(), error: null };
     await track(run, session, (onEvent) => subscribeRun(scope.runId, (event) => {
-      if ((event.type === "text" || event.type === "reasoning" || event.type === "tool_input") && completed.has(event.messageId)) return;
+      if ((event.type === "text" || event.type === "reasoning" || event.type === "reasoning_summary" || event.type === "tool_input") && completed.has(event.messageId)) return;
       onEvent(event);
     }, run.controller.signal));
   }
@@ -857,7 +883,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   }, [newChat, stop]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const isArchived = !!(cur.archivedAt || projects.some((p) => p.id === cur.projectId && p.archivedAt));
-  const multiAgent = true;
+  const multiAgent = Boolean(cur.projectId) || cur.multiAgent !== false;
   const selection = cur.modelSelection ?? (!cur.id ? draftModel : undefined) ?? { model: settings.currentModel, effort: settings.reasoningEffort };
   const chatSettings = { ...settings, currentModel: selection.model, reasoningEffort: selection.effort };
   const modelOption = currentOption(chatSettings);
@@ -896,35 +922,119 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
     return { ...collected, outputs: collected.outputs.filter(({ key }) => !unavailable.has(key)) };
   }, [cur.messages, cur.artifacts, cur.unavailableOutputKeys]);
 
-  // 会话级统一子 Agent Store：单条自适应同步循环，向顶栏徽标、ApprovalDock 与工作台同时提供一致快照。
+  // 独立工作线程仅在项目内可用；普通对话调用的 Subagent 属于工具生命周期，不在右侧工作台暴露。
+  const hasProjectThreads = Boolean(cur.projectId);
   const subagentSession = useSubagentSession(cur.id, {
-    enabled: Boolean(cur.id) && (multiAgent || activeTab?.kind === "agents" || activeTab?.kind === "subagent"),
-    active: workbenchVisible && (activeTab?.kind === "agents" || activeTab?.kind === "subagent"),
+    enabled: Boolean(cur.id) && hasProjectThreads,
+    active: hasProjectThreads && workbenchVisible && (activeTab?.kind === "agents" || activeTab?.kind === "subagent"),
     streaming,
   });
+  const projectThreads = hasProjectThreads ? subagentSession.threads : [];
+  // 独立线程写盘时主对话消息数可能不变。只跟踪执行进度，避免每段思考都刷新目录。
+  const threadFileRevision = projectThreads.map((t) => `${t.id}:${t.status}:${t.metrics?.toolCalls ?? 0}`).join(",");
+
+  // 若会话从项目移出或项目被删除，立即清理工作台残留的独立线程标签页。
+  useEffect(() => {
+    if (!hasProjectThreads && workbench.tabs.some((t) => t.kind === "agents" || t.kind === "subagent")) {
+      dispatchWorkbench({ type: "PURGE_THREAD_TABS" });
+    }
+  }, [hasProjectThreads, workbench.tabs]);
 
   const sessionContext = useMemo(() => buildSessionContext({
     messages: cur.messages,
     artifacts: cur.artifacts,
     outputs,
     used,
-    subagentsCount: subagentSession.threads.length,
-  }), [cur.messages, cur.artifacts, outputs, used, subagentSession.threads.length]);
+    subagentsCount: projectThreads.length,
+  }), [cur.messages, cur.artifacts, outputs, used, projectThreads.length]);
 
-  const extraApprovals = useMemo(() => subagentSession.pendingApprovals.map((item) => ({
+  const extraApprovals = useMemo(() => (hasProjectThreads ? subagentSession.pendingApprovals : []).map((item) => ({
     sourceLabel: item.taskName,
     approval: item.approval,
     onJump: () => openSubagent({ id: item.taskId, name: item.taskName }),
-  })), [subagentSession.pendingApprovals, openSubagent]);
+  })), [hasProjectThreads, subagentSession.pendingApprovals, openSubagent]);
 
-  // 流式运行推进或结束时触发一次温和刷新，及时同步父轮委派的子任务。
+  const syncedTerminalTasks = useRef(new Set<string>());
+  const artifactRefreshInflight = useRef(new Set<string>());
+  const refreshSessionArtifacts = useCallback((sid: string) => {
+    if (!sid || artifactRefreshInflight.current.has(sid)) return;
+    artifactRefreshInflight.current.add(sid);
+    void api.get(sid).then((fresh) => {
+      if (!fresh) return;
+      if (viewKey.current === sid) {
+        setCur((current) => {
+          if (current.id !== sid) return current;
+          const existing = new Map(current.artifacts.map((a) => [a.id, a]));
+          let changed = false;
+          for (const art of fresh.artifacts) {
+            const prev = existing.get(art.id);
+            if (!prev || prev.content !== art.content || prev.workspaceApp?.revision !== art.workspaceApp?.revision) {
+              existing.set(art.id, art);
+              changed = true;
+            }
+          }
+          return changed ? { ...current, artifacts: [...existing.values()] } : current;
+        });
+      }
+      setLibraryVersion((v) => v + 1);
+    }).catch(() => {}).finally(() => {
+      artifactRefreshInflight.current.delete(sid);
+    });
+  }, [setCur]);
+
+  const sessionApprovalOverride = cur.id ? cur.commandApproval : (draftCommandApproval ?? undefined);
+  const effectiveCommandApproval = sessionApprovalOverride ?? settings.commandApproval;
+  const pickCommandApproval = async (mode: CommandApprovalMode) => {
+    if (isArchived) return;
+    const nextOverride = permissionOverrideForPick(mode, settings.commandApproval);
+    const sessionId = curRef.current.id;
+    if (!sessionId) {
+      setDraftCommandApproval(nextOverride);
+      return;
+    }
+    const prevOverride = curRef.current.commandApproval;
+    const applyLocal = (val: CommandApprovalMode | undefined) => {
+      setCur((c) => (c.id === sessionId ? { ...c, commandApproval: val } : c));
+      setSessions((l) => l.map((s) => (s.id === sessionId ? { ...s, commandApproval: val } : s)));
+      const run = runs.current.get(sessionId);
+      if (run) run.session = { ...run.session, commandApproval: val };
+    };
+    applyLocal(nextOverride ?? undefined);
+    try {
+      await api.setCommandApproval(sessionId, nextOverride);
+    } catch (err) {
+      applyLocal(prevOverride);
+      if (viewKey.current === sessionId) setError(err instanceof Error ? err.message : "无法保存命令权限模式");
+    }
+  };
+
+  // 仅依赖稳定的 syncSubagentTask 引用：useSubagentSession 每次渲染都会返回新包装对象，
+  // 若把整个 subagentSession 放进 deps，会导致详情页轮询 useEffect 反复取消并死循环重拉。
+  const syncSubagentTask = subagentSession.syncTask;
+  const handleSyncSubagentTask = useCallback((record: import("../../../../subagent/subagent-recovery/src/ownership-claim").TaskRecord) => {
+    syncSubagentTask(record);
+    const sid = curRef.current.id;
+    if (!sid || record.sessionId !== sid) return;
+    const known = new Set(curRef.current.artifacts.map((a) => a.id));
+    const hasMissingArtifact = Boolean(record.result?.artifactIds?.some((aid) => !known.has(aid)));
+    const terminalWithOutputs = record.status !== "running" && record.status !== "queued" &&
+      Boolean(record.result?.writtenPaths?.length || record.result?.artifactIds?.length) &&
+      !syncedTerminalTasks.current.has(record.id);
+    if (terminalWithOutputs) syncedTerminalTasks.current.add(record.id);
+    if (hasMissingArtifact || terminalWithOutputs) refreshSessionArtifacts(sid);
+  }, [syncSubagentTask, refreshSessionArtifacts]);
+
+  // 流式运行推进或结束时触发一次温和刷新，及时同步项目内的独立工作线程。
   const prevStreaming = useRef(streaming);
   useEffect(() => {
-    if (prevStreaming.current && !streaming && cur.id) subagentSession.refresh();
+    if (hasProjectThreads && prevStreaming.current && !streaming && cur.id) subagentSession.refresh();
     prevStreaming.current = streaming;
-  }, [streaming, cur.id, subagentSession.refresh]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hasProjectThreads, streaming, cur.id, subagentSession.refresh]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // 同一文件重复打开会复用页签，仍需重新读盘，特别是第一次点击早于写入完成时。
+  const [fileOpenRevision, bumpFileOpenRevision] = useReducer((revision: number) => revision + 1, 0);
   const openView = useCallback((v: View, title?: string, turnId?: string) => {
+    if (v.type === "file") bumpFileOpenRevision();
     const resolvedTitle = title ?? (v.type === "file"
       ? v.path.split("/").pop() || v.path
       : curRef.current.artifacts.find((a) => a.id === v.id)?.title ?? "产出物");
@@ -997,6 +1107,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       style={{
         "--side-w": `${displayedSidebarWidth}px`,
         "--chat-thread-target": `${chatThreadTarget}px`,
+        "--chat-composer-target": `${chatComposerTarget}px`,
         "--canvas-w": `${rightWidth}px`,
       } as React.CSSProperties}
     >
@@ -1044,9 +1155,10 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           traceScopeVersion={traceScopeVersion}
           onConversationView={setConversationView}
           title={cur.title}
-          subagentThreads={subagentSession.threads}
-          onOpenSubagent={openSubagent}
-          onOpenAgentsPanel={() => dispatchWorkbench({ type: "OPEN_SECTION", section: "agents" })}
+          subagentThreads={projectThreads}
+          isProject={hasProjectThreads}
+          onOpenSubagent={hasProjectThreads ? openSubagent : undefined}
+          onOpenAgentsPanel={hasProjectThreads ? () => openModule("agents") : undefined}
           projectName={activeProject?.name}
           projectIcon={activeProject?.icon}
           onProjectIcon={activeProject ? (icon: string) => setProjectIcon(activeProject.id, icon) : undefined}
@@ -1069,6 +1181,15 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           onApprovalResolved={subagentSession.refresh}
           scrollToTurn={scrollToTurn}
           sendKey={settings.sendKey}
+          permissionSelector={
+            <PermissionPicker
+              scope="conversation"
+              value={effectiveCommandApproval}
+              inherited={settings.commandApproval}
+              disabled={isArchived}
+              onChange={(mode) => void pickCommandApproval(mode)}
+            />
+          }
           modelSelector={
             <ModelSelector
               settings={chatSettings}
@@ -1115,8 +1236,8 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           onToggleLeft={expandLeft}
           onToggleRight={() => toggleWorkbench("outputs")}
           dockControl={(() => {
-            const alertCount = subagentSession.pendingApprovals.length;
-            const badgeCount = alertCount || sessionContext.changes.files.length || outputs.length || subagentSession.activeCount;
+            const alertCount = hasProjectThreads ? subagentSession.pendingApprovals.length : 0;
+            const badgeCount = alertCount || sessionContext.changes.files.length || outputs.length || (hasProjectThreads ? subagentSession.activeCount : 0);
             return (
               <div className="dock-strip" role="group" aria-label="右侧工作台">
                 <div className="out-wrap">
@@ -1141,7 +1262,8 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
                     sessionId={cur.id}
                     context={sessionContext}
                     outputs={outputs}
-                    threads={subagentSession.threads}
+                    threads={projectThreads}
+                    threadsEnabled={hasProjectThreads}
                     onOpenChanges={() => openModule("changes")}
                     onOpenFiles={() => openModule("files")}
                     onOpenSources={() => openModule("sources")}
@@ -1194,10 +1316,13 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
             used={used}
             archived={isArchived}
             multiAgent={multiAgent}
-            refreshKey={`${cur.messages.length}:${attachments.filter((item) => item.path).length}`}
+            threadsEnabled={hasProjectThreads}
+            refreshKey={`${fileOpenRevision}:${cur.messages.length}:${attachments.filter((item) => item.path).length}:${threadFileRevision}`}
             sendKey={settings.sendKey}
             modKey={modKey}
             settings={settings}
+            chatSettings={chatSettings}
+            sessionCommandApproval={sessionApprovalOverride}
             onUpdateSubagentModel={(next) => {
               const prev = settings.subagentModels ?? {};
               const updated = next ? { ...prev, default: next } : (() => {
@@ -1213,16 +1338,16 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
               onOpenSettings: setSettingsTab,
             }}
             subagents={{
-              threads: subagentSession.threads,
+              threads: projectThreads,
               loading: subagentSession.loading,
               loadingOlder: subagentSession.loadingOlder,
               hasMore: subagentSession.hasMore,
               error: subagentSession.error,
-              activeCount: subagentSession.activeCount,
-              approvalCount: subagentSession.pendingApprovals.length,
+              activeCount: hasProjectThreads ? subagentSession.activeCount : 0,
+              approvalCount: hasProjectThreads ? subagentSession.pendingApprovals.length : 0,
               refresh: subagentSession.refresh,
               loadOlder: () => void subagentSession.loadOlder(),
-              syncTask: subagentSession.syncTask,
+              syncTask: handleSyncSubagentTask,
             }}
             onNewTab={() => dispatchWorkbench({ type: "OPEN_NEW_TAB" })}
             onSelectTab={(tabId) => dispatchWorkbench({ type: "SELECT_TAB", tabId })}
@@ -1231,7 +1356,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
             onOpenModule={openModule}
             onOpenView={openView}
             onOpenSubagent={openSubagent}
-            onNewSubagent={() => dispatchWorkbench({ type: "OPEN_TAB", tab: createDraftSubagentTab() })}
+            onNewSubagent={() => { if (hasProjectThreads) dispatchWorkbench({ type: "OPEN_TAB", tab: createDraftSubagentTab() }); }}
             onOpenBrowser={openBrowserUrl}
             onSearchWeb={openBrowserSearch}
             onLinkedViewChange={(tabId, view) => dispatchWorkbench({ type: "SET_LINKED_VIEW", tabId, view })}
@@ -1248,12 +1373,17 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
         fileSessionId={cur.id || draftFileSession}
         outputs={outputs}
         used={used}
-        threads={subagentSession.threads}
+        threads={projectThreads}
+        threadsEnabled={hasProjectThreads}
         onOpenView={typeof workbench.quickOpen === "object" && workbench.quickOpen.subagentTabId === activeTab?.id
           ? (view) => dispatchWorkbench({ type: "SET_LINKED_VIEW", tabId: activeTab.id, view })
           : openView}
         onOpenSubagent={openSubagent}
-        onOpenSection={(section) => dispatchWorkbench({ type: "OPEN_SECTION", section })}
+        onOpenSection={(section) => {
+          if (section === "agents") openModule("agents");
+          else if (section === "activity") openModule("changes");
+          else openModule("outputs");
+        }}
         onClose={() => dispatchWorkbench({ type: "SET_QUICK_OPEN", open: false })}
       />
       {logView && <AgentLogModal key={logView.sessionId ?? "all"} sessionId={logView.sessionId} onClose={() => setLogView(null)} />}

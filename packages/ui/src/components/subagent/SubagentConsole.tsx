@@ -184,7 +184,7 @@ export function SubagentConsole(props: {
   }
 
   return (
-    <section className="subagent-console" aria-label="子 Agent 管理">
+    <section className="subagent-console" aria-label="线程管理">
       <header className="sc-head">
         <div className="sc-head-title">
           {view === "threads" ? (
@@ -195,15 +195,15 @@ export function SubagentConsole(props: {
               <IChevron width={15} height={15} />
             </button>
           )}
-          <h2 className="ellipsis">{view === "files" ? "文件管理" : view === "stats" ? "统计数据" : "子 Agent 管理"}</h2>
+          <h2 className="ellipsis">{view === "files" ? "文件管理" : view === "stats" ? "统计数据" : "线程管理"}</h2>
           {view === "threads" && <span className="sc-count-pill tnum">{threads.length}</span>}
         </div>
         <div className="sc-head-actions">
           <button
             type="button"
             className="icon-btn"
-            title="刷新子 Agent 状态"
-            aria-label="刷新子 Agent 状态"
+            title="刷新线程状态"
+            aria-label="刷新线程状态"
             onClick={() => { setDismissedLoadError(""); props.onRefresh(); setTreeRev((n) => n + 1); }}
           >
             <IRetry width={14} height={14} />
@@ -218,7 +218,7 @@ export function SubagentConsole(props: {
             onClick={() => setView(view === "stats" ? "threads" : "stats")}>
             <IChart width={15} height={15} />
           </button>
-          <button type="button" className="icon-btn" title="新建子 Agent" aria-label="新建子 Agent"
+          <button type="button" className="icon-btn" title="新建线程" aria-label="新建线程"
             disabled={!enabled || archived}
             onClick={props.onCreateSubagent}
           >
@@ -233,7 +233,7 @@ export function SubagentConsole(props: {
             onClick={() => props.onSelect({ id: firstApproval.id, name: firstApproval.name })}>
             <i aria-hidden />
             <span className="ellipsis">
-              {approvalCount > 1 ? `${approvalCount} 个子 Agent 正在等待审批` : `「${firstApproval.name}」等待审批`}
+              {approvalCount > 1 ? `${approvalCount} 个线程正在等待审批` : `「${firstApproval.name}」等待审批`}
             </span>
             <b>去处理</b>
           </button>
@@ -250,9 +250,9 @@ export function SubagentConsole(props: {
         )}
 
         {view === "stats" ? (
-          <section className="sc-stats" aria-label="子 Agent 统计数据">
+          <section className="sc-stats" aria-label="线程统计数据">
             <div className="sc-stat-card">
-              <span className="sc-stat-label">子 Agent 总数</span>
+              <span className="sc-stat-label">线程总数</span>
               <strong className="sc-stat-value tnum">{stats.total}</strong>
               <span className="sc-stat-sub tnum">{stats.runningCount} 运行中 · {stats.completedCount} 已完成</span>
             </div>
@@ -323,14 +323,14 @@ export function SubagentConsole(props: {
             </div>
           </section>
         ) : (
-          <section aria-label="子 Agent 列表">
+          <section aria-label="线程列表">
             {!threads.length ? (
               <div className="sc-welcome">
                 <span className="sc-welcome-ico"><IThreads width={20} height={20} aria-hidden /></span>
-                <p className="sc-welcome-title">暂无子 Agent 任务</p>
+                <p className="sc-welcome-title">暂无工作线程</p>
                 <p className="sc-welcome-sub">
-                  {props.loading ? "正在读取子 Agent…"
-                    : "可点击右上角「+」直接发起独立对话，或在主对话中自动协同分派"}
+                  {props.loading ? "正在读取线程…"
+                    : "可点击右上角「+」直接发起独立线程，或在项目主对话中自动协同分派"}
                 </p>
               </div>
             ) : (
@@ -341,12 +341,17 @@ export function SubagentConsole(props: {
                   const active = isActive(task.status);
                   const canRetry = enabled && !archived && !active && task.status !== "completed";
                   const busy = busyId === task.id;
+                  const nested = (task.depth ?? 0) > 0;
                   return (
-                    <li key={task.id} className={cx("subagent-thread-open sc-item", `tone-${tone}`)}>
+                    <li key={task.id} className={cx("subagent-thread-open sc-item", nested && "is-nested", `tone-${tone}`)}>
                       <button type="button" className="subagent-thread-entry-head sc-item-main" title={task.name}
                         onClick={() => props.onSelect({ id: task.id, name: task.name })}>
                         <ThreadName task={task} />
                         <span className="sc-item-meta">
+                          {nested && <>
+                            <span className="sc-nested-tag">二级 Subagent</span>
+                            <span className="sc-meta-sep">·</span>
+                          </>}
                           <span>{subagentRoleLabels[task.role] ?? task.role}</span>
                           <span className="sc-meta-sep">·</span>
                           <span className="tnum">{task.estimated ? "~" : ""}{fmtCompactTokens(task.tokens)} tok</span>

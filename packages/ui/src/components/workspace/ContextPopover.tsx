@@ -42,6 +42,8 @@ export function ContextPopover(props: {
   context: SessionContextSummary;
   outputs: OutputItem[];
   threads: SubagentThread[];
+  /** 仅项目内对话启用独立线程区块；常规对话隐藏该区块。 */
+  threadsEnabled?: boolean;
   onOpenChanges(): void;
   onOpenFiles(): void;
   onOpenSources(): void;
@@ -233,18 +235,19 @@ export function ContextPopover(props: {
         </button>
       </section>
 
-      {/* Section 2: Subagents */}
+      {/* Section 2: 独立工作线程（仅项目内可用） */}
+      {props.threadsEnabled !== false && (
       <section className="wb-ctx-group">
         <div className="wb-ctx-group-head">
           <span className="wb-ctx-head-title">
-            <span>Subagents</span>
+            <span>线程</span>
             <span className="wb-ctx-pill tnum">{threads.length}</span>
           </span>
           <button
             type="button"
             className="icon-btn wb-ctx-head-act"
-            title="管理子 Agent"
-            aria-label="管理子 Agent"
+            title="管理线程"
+            aria-label="管理线程"
             onClick={closeAnd(props.onOpenAgents)}
           >
             <IPlus width={13} height={13} />
@@ -253,7 +256,7 @@ export function ContextPopover(props: {
 
         {threads.length === 0 ? (
           <button type="button" className="wb-ctx-empty-row" onClick={closeAnd(props.onOpenAgents)}>
-            暂无子 Agent
+            暂无线程
           </button>
         ) : (
           <>
@@ -300,6 +303,7 @@ export function ContextPopover(props: {
           </>
         )}
       </section>
+      )}
 
       {/* Section 3: Background Tasks */}
       <section className="wb-ctx-group">

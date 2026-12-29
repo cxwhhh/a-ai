@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Artifact, StoredMessage } from "../../../../protocol/src/lib/shared";
 import { joinAttachments, type PendingAttachment } from "../../../../protocol/src/lib/attachments";
-import type { Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
+import type { CommandApprovalMode, Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
 import type { View } from "../../../../protocol/src/lib/outputs";
 import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
 import type { TaskRecord } from "../../../../subagent/subagent-recovery/src/ownership-claim";
@@ -14,6 +14,7 @@ import { cx } from "../../utils/cx";
 import { ChatPane, type ComposerMenu } from "../chat/ChatPane";
 import { Canvas } from "../outputs/Canvas";
 import { ModelSelector } from "../shared/ModelPicker";
+import { PermissionPicker, permissionOverrideForPick } from "../shared/PermissionPicker";
 import { IconPicker } from "../sidebar/IconPicker";
 import { IChevron, IFile, IX } from "../shared/Icons";
 import { formatSubagentStatus } from "./SubagentTasks";
@@ -47,6 +48,8 @@ export function SubagentConversation(props: {
   canResume: boolean;
   artifacts: Artifact[];
   settings: Settings;
+  chatSettings?: Settings;
+  sessionCommandApproval?: CommandApprovalMode;
   onUpdateSubagentModel(next: SubagentModelSelection | null): void;
   onManageModels(): void;
   composerMenu: ComposerMenu;
@@ -60,13 +63,35 @@ export function SubagentConversation(props: {
   onClose(): void;
 }) {
   const { sessionId, selected, sendKey, modKey, archived, canResume, artifacts, settings, linkedView, onLinkedViewChange } = props;
-  const subDefault = settings.subagentModels?.default;
-  const pickerSettings: Settings = useMemo(() => (
-    subDefault ? { ...settings, currentModel: subDefault.model, reasoningEffort: subDefault.effort } : settings
-  ), [settings, subDefault]);
+  const baseSettings = props.chatSettings ?? settings;
   const [task, setTask] = useState<TaskRecord>();
   const [attemptId, setAttemptId] = useState(selected.id);
   const isDraft = !attemptId;
+  // 每个独立线程维护自身的模型覆写，不再写入全局 settings.subagentModels.default 以免串改其他线程与普通对话。
+  const [localModel, setLocalModel] = useState<SubagentModelSelection | null | undefined>(undefined);
+  const [localApproval, setLocalApproval] = useState<CommandApprovalMode | null | undefined>(undefined);
+  useEffect(() => {
+    setLocalModel(undefined);
+    setLocalApproval(undefined);
+  }, [selected.id]);
+  const inheritedApproval: CommandApprovalMode = props.sessionCommandApproval ?? settings.commandApproval;
+  const inheritedApprovalLabel = props.sessionCommandApproval ? "跟随主对话" : "来自设置";
+  const effectiveApproval: CommandApprovalMode = localApproval === undefined
+    ? (task?.contract.commandApproval ?? inheritedApproval)
+    : (localApproval ?? inheritedApproval);
+  const effectiveOverride: SubagentModelSelection | null = useMemo(() => {
+    if (localModel !== undefined) return localModel;
+    if (!isDraft && task?.contract.modelOverride?.model) {
+      return {
+        model: task.contract.modelOverride.model,
+        effort: task.contract.modelOverride.effort ?? "default",
+      };
+    }
+    return null;
+  }, [localModel, isDraft, task]);
+  const pickerSettings: Settings = useMemo(() => (
+    effectiveOverride ? { ...baseSettings, currentModel: effectiveOverride.model, reasoningEffort: effectiveOverride.effort } : baseSettings
+  ), [baseSettings, effectiveOverride]);
   const [fileEditable, setFileEditable] = useState<boolean | null>(null);
   const [detachedPath, setDetachedPath] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -89,7 +114,11 @@ export function SubagentConversation(props: {
 
   const verification = task?.revisionVerification;
   const verificationPath = verification?.path;
-  const writeVerifications = !verification && task?.writeVerifications?.length ? task.writeVerifications : undefined;
+  // 顶部核验区仅保留真实异常或保护锁定场景；正常 matches-expected 由消息流内 TurnFileChanges 展示，避免重复刷屏。
+  const abnormalRevision = verification && verification.status !== "matches-expected" ? verification : undefined;
+  const abnormalWrites = !verification && task?.writeVerifications?.length
+    ? task.writeVerifications.filter((item) => item.status !== "matches-expected" && (task.writeReviewPending || item.status !== "matches-before"))
+    : [];
 
   const messages = useMemo(() => {
     const items = [...(task?.messages ?? []), ...(task?.pendingMessages ?? [])];
@@ -113,6 +142,9 @@ export function SubagentConversation(props: {
   }, [linkedView, onLinkedViewChange]);
 
   const { onSyncTask } = props;
+  // 通过 ref 持有最新回写回调，避免父组件重渲染产生新函数引用时打断轮询并立刻重拉。
+  const onSyncTaskRef = useRef(onSyncTask);
+  onSyncTaskRef.current = onSyncTask;
   useEffect(() => {
     if (!sessionId || !attemptId) return;
     const controller = new AbortController();
@@ -122,18 +154,18 @@ export function SubagentConversation(props: {
         const { task: current } = await api.subagentConversation(sessionId, attemptId, controller.signal);
         if (controller.signal.aborted) return;
         setTask((previous) => current.messages || previous?.id !== current.id ? current : { ...current, messages: previous.messages });
-        onSyncTask?.(current);
+        onSyncTaskRef.current?.(current);
         setLoadError(null);
         if (current.status === "running" || current.status === "queued") timer = setTimeout(refresh, 900);
       } catch (err) {
         if (controller.signal.aborted) return;
-        setLoadError(err instanceof Error ? err.message : "无法读取子 Agent 对话");
+        setLoadError(err instanceof Error ? err.message : "无法读取线程对话");
         timer = setTimeout(refresh, 2000);
       }
     }
     void refresh();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [sessionId, attemptId, onSyncTask]);
+  }, [sessionId, attemptId]);
 
   useLayoutEffect(() => {
     if (!canSend || !focusAfterResume.current) return;
@@ -212,9 +244,10 @@ export function SubagentConversation(props: {
         const created = await api.submitSubagentTask(sid, {
           task: payload,
           access: "workspace",
-          ...(subDefault ? { modelOverride: { model: subDefault.model, effort: subDefault.effort } } : {}),
+          ...(effectiveOverride ? { modelOverride: { model: effectiveOverride.model, effort: effectiveOverride.effort } } : {}),
+          ...(localApproval ? { commandApproval: localApproval } : {}),
         });
-        const nextName = created.contract.name || (text || readyPaths[0]?.split("/").pop() || "新子 Agent").slice(0, 24);
+        const nextName = created.contract.name || (text || readyPaths[0]?.split("/").pop() || "新线程").slice(0, 24);
         onSyncTask?.(created);
         props.onRefreshSubagents?.();
         setDraft("");
@@ -232,7 +265,8 @@ export function SubagentConversation(props: {
           continueTaskId: attemptId,
           message: payload,
           path: revisionPath,
-          modelOverride: subDefault ? { model: subDefault.model, effort: subDefault.effort } : null,
+          modelOverride: effectiveOverride ? { model: effectiveOverride.model, effort: effectiveOverride.effort } : null,
+          ...(localApproval !== undefined ? { commandApproval: localApproval } : {}),
         });
         openAttempt(next, payload);
       }
@@ -240,6 +274,33 @@ export function SubagentConversation(props: {
       setAttachments([]);
     } catch (err) { setError(err instanceof Error ? err.message : "无法发送消息"); }
     finally { setSending(false); }
+  }
+
+  async function pickApproval(mode: CommandApprovalMode) {
+    if (archived) return;
+    const override = permissionOverrideForPick(mode, inheritedApproval);
+    const prev = localApproval;
+    setLocalApproval(override);
+    if (isDraft || !sessionId || !attemptId) return;
+    setError(null);
+    try {
+      const { task: updated } = await api.setSubagentCommandApproval(sessionId, attemptId, override);
+      setTask((current) => {
+        if (current?.id !== attemptId) return current;
+        const next = {
+          ...current,
+          ...updated,
+          messages: current.messages,
+          revisionVerification: current.revisionVerification,
+          writeVerifications: current.writeVerifications,
+        };
+        onSyncTaskRef.current?.(next);
+        return next;
+      });
+    } catch (err) {
+      setLocalApproval(prev);
+      setError(err instanceof Error ? err.message : "无法保存线程命令权限");
+    }
   }
 
   async function acknowledgeWrites() {
@@ -286,24 +347,9 @@ export function SubagentConversation(props: {
           return next;
         });
       }
-    } catch (err) { setError(err instanceof Error ? err.message : "无法切换子 Agent 对话状态"); }
+    } catch (err) { setError(err instanceof Error ? err.message : "无法切换线程对话状态"); }
     finally { setSending(false); }
   }
-
-  const changedPaths = useMemo(() => {
-    const set = new Set<string>();
-    for (const p of task?.result?.writtenPaths ?? []) set.add(p);
-    for (const p of task?.writeAttempts ?? []) set.add(p);
-    for (const v of task?.writeVerifications ?? []) set.add(v.path);
-    if (verificationPath) set.add(verificationPath);
-    return [...set];
-  }, [task, verificationPath]);
-
-  const deliverableArtifacts = useMemo(() => {
-    const ids = new Set(task?.result?.artifactIds ?? []);
-    if (!ids.size) return [];
-    return artifacts.filter((a) => ids.has(a.id));
-  }, [task, artifacts]);
 
   const tone = task ? statusTone(task.status, Boolean(task.pendingApproval)) : "muted";
   const statusLabel = isDraft ? "待启动" : task ? formatSubagentStatus(task.status, task.workflow, Boolean(task.pendingApproval)) : "读取中";
@@ -318,7 +364,7 @@ export function SubagentConversation(props: {
     <>
       {task && !task.chatActive && !running && task.status !== "queued" && canResume && (
         <div className="subagent-paused-bar" role="status">
-          <span>该子 Agent 对话已暂停</span>
+          <span>该线程对话已暂停</span>
           {canRetryInThread && (
             <button type="button" className="subagent-inline-btn" disabled={sending} onClick={() => void recoverTask()}>
               {task.status === "interrupted" ? "恢复任务" : "重试任务"}
@@ -339,33 +385,14 @@ export function SubagentConversation(props: {
           </button>
         </div>
       )}
-      {(deliverableArtifacts.length > 0 || changedPaths.length > 0) && (
-        <div className="subagent-deliverables-bar" role="region" aria-label="智能体产出物">
-          {deliverableArtifacts.map((art) => (
-            <button key={art.id} type="button" className="subagent-deliverable-chip"
-              onClick={() => openArtifact(art.id)} title={`预览产出：${art.title}`}>
-              <IFile width={12} height={12} aria-hidden />
-              <span className="ellipsis">{art.title}</span>
-              <small>{art.kind === "html" ? "网页" : "产物"}</small>
-            </button>
-          ))}
-          {changedPaths.slice(0, 8).map((filePath) => (
-            <button key={filePath} type="button" className="subagent-deliverable-chip"
-              onClick={() => openFile(filePath)} title={`查看文件：${filePath}`}>
-              <IFile width={12} height={12} aria-hidden />
-              <code className="mono ellipsis">{filePath.split(/[/\\]/).pop()}</code>
-            </button>
-          ))}
-        </div>
-      )}
     </>
   );
 
   const renderDetailPane = (inSpotlight: boolean) => (
-    <section className="subagent-detail" aria-label={`子 Agent 对话：${selected.name}`}>
+    <section className="subagent-detail" aria-label={`线程对话：${selected.name}`}>
       <header className={props.embeddedInTab && !inSpotlight ? "subagent-detail-subbar" : "subagent-detail-bar"}>
         {!props.embeddedInTab && !inSpotlight && (
-          <button type="button" className="icon-btn subagent-crumb-back" onClick={props.onBack} title="返回子 Agent 列表" aria-label="返回子 Agent 列表">
+          <button type="button" className="icon-btn subagent-crumb-back" onClick={props.onBack} title="返回线程列表" aria-label="返回线程列表">
             <IChevron width={14} height={14} aria-hidden />
           </button>
         )}
@@ -405,28 +432,35 @@ export function SubagentConversation(props: {
               ended: !canSend,
               approval: task?.pendingApproval,
               composerTop,
-              welcomeTitle: isDraft ? "新子 Agent" : undefined,
+              welcomeTitle: isDraft ? "新线程" : undefined,
               welcomeSub: isDraft ? "可独立选择模型与思考强度，发送首条消息立即启动" : undefined,
               allowAttach: true,
-              placeholder: isDraft ? "输入任务，发送后立即启动子 Agent…"
-                : task && !task.chatActive ? "恢复对话后即可继续发送消息"
-                : running ? "给子 Agent 补充说明…"
+              placeholder: isDraft ? "输入任务，发送后立即启动线程…"
+                : task && !task.chatActive ? "恢复线程对话后即可继续发送消息"
+                : running ? "给线程补充说明…"
                 : loadingFile ? "正在读取所选文件…"
-                : revisionPath ? `告诉子 Agent 如何调整 ${revisionPath.split("/").pop()}…`
-                : "给子 Agent 发消息…",
-              notice: verification || writeVerifications || task?.writeReviewPending || liveStatus ? (
+                : revisionPath ? `告诉线程如何调整 ${revisionPath.split("/").pop()}…`
+                : "给线程发消息…",
+              notice: abnormalRevision || abnormalWrites.length > 0 || task?.writeReviewPending || liveStatus ? (
                 <div className="panel-empty" role="status">
                   {liveStatus && <div>当前状态：{statusLabel}{task.workflow && task.workflow.epoch > 0 ? `（第 ${task.workflow.epoch} 代）` : ""}</div>}
-                  {verification && <div>
-                    {revisionStatus[verification.status]}{" "}
+                  {abnormalRevision && <div>
+                    {revisionStatus[abnormalRevision.status]}{" "}
                     {verificationPath && <button type="button" className="btn ghost" onClick={() => openFile(verificationPath)}>打开文件</button>}
                   </div>}
-                  {writeVerifications?.map((item) => (
-                    <div key={item.path}>
-                      <code>{item.path}</code> · {revisionStatus[item.status]}{" "}
-                      <button type="button" className="btn ghost" onClick={() => openFile(item.path)}>打开文件</button>
-                    </div>
-                  ))}
+                  {abnormalWrites.length > 0 && (
+                    <details className="subagent-write-alert">
+                      <summary>{abnormalWrites.length} 个写入文件需要核对</summary>
+                      <div className="subagent-write-alert-list">
+                        {abnormalWrites.map((item) => (
+                          <div key={item.path}>
+                            <code>{item.path}</code> · {revisionStatus[item.status]}{" "}
+                            <button type="button" className="btn ghost" onClick={() => openFile(item.path)}>打开文件</button>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
                   {task?.writeReviewPending && <div>
                     中断后文件写入处于保护锁定状态，核对磁盘文件后可解除锁定。{" "}
                     {!archived && <button type="button" className="btn ghost" disabled={sending} onClick={() => void acknowledgeWrites()}>
@@ -455,18 +489,28 @@ export function SubagentConversation(props: {
             inputRef={inputRef}
             sendKey={sendKey}
             modKey={modKey}
+            permissionSelector={
+              <PermissionPicker
+                scope="thread"
+                value={effectiveApproval}
+                inherited={inheritedApproval}
+                inheritedLabel={inheritedApprovalLabel}
+                disabled={archived}
+                onChange={(mode) => void pickApproval(mode)}
+              />
+            }
             modelSelector={
               <ModelSelector
                 settings={pickerSettings}
                 modelDisabled={archived || !canResume}
                 followMain={{
-                  active: !subDefault,
-                  onSelect: () => props.onUpdateSubagentModel(null),
+                  active: !effectiveOverride,
+                  onSelect: () => setLocalModel(null),
                 }}
-                onPickModel={(model) => props.onUpdateSubagentModel({ model, effort: "default" })}
+                onPickModel={(model) => setLocalModel({ model, effort: "default" })}
                 onPickEffort={(effort) => {
-                  const model = subDefault?.model ?? settings.currentModel;
-                  props.onUpdateSubagentModel({ model, effort });
+                  const model = effectiveOverride?.model ?? baseSettings.currentModel;
+                  setLocalModel({ model, effort });
                 }}
                 onManage={props.onManageModels}
               />

@@ -72,6 +72,7 @@ async function manage(args: Record<string, unknown>, ctx: DelegationContext, ser
   return {
     ...ok,
     writtenPaths: receipts.flatMap((r) => r.writtenPaths ?? []),
+    artifactIds: [...new Set(receipts.flatMap((r) => r.artifactIds ?? []))],
     content: delegationJson("当前异步任务状态如下。", { outcome, results: receipts }),
   };
 }
@@ -151,6 +152,7 @@ export async function runSubagentTool(call: ToolCall, ctx: DelegationContext) {
         status: cancelled ? "cancelled" as const : "ok" as const,
         isError: !!cancelled,
         writtenPaths: results.flatMap(({ writtenPaths }) => writtenPaths ?? []),
+        artifactIds: [...new Set(results.flatMap(({ artifactIds }) => artifactIds ?? []))],
         content: delegationJson("恢复执行已结算，请汇总结果并标注仍有的缺口。", { results }),
       };
     }
@@ -194,6 +196,7 @@ export async function runSubagentTool(call: ToolCall, ctx: DelegationContext) {
         isError: status !== "ok",
         content,
         writtenPaths: results.flatMap(({ writtenPaths }) => writtenPaths ?? []),
+        artifactIds: [...new Set(results.flatMap(({ artifactIds }) => artifactIds ?? []))],
       };
     }
 

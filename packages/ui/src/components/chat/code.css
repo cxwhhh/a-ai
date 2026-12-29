@@ -115,6 +115,44 @@
 .file-chip.link:hover { text-decoration: underline 1px; background: color-mix(in srgb, var(--file-chip-bg) 70%, var(--file-chip-fg) 12%); }
 .file-chip.link:focus-visible { outline: 2px solid color-mix(in srgb, var(--file-chip-fg) 50%, transparent); outline-offset: 1px; }
 
+/* 项目主对话正文里的可点击线程名称：沿用正文默认字体，搭配极简状态圆点，避免下方冗余长条卡片 */
+.thread-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 0 7px; margin: 0 2px; border-radius: 6px;
+  line-height: 1.5; vertical-align: baseline;
+  color: var(--fg); background: var(--soft); border: 1px solid var(--edge);
+  font-weight: inherit; transition: background 0.15s, border-color 0.15s;
+}
+.thread-chip.link { cursor: pointer; text-underline-offset: 3px; }
+.thread-chip.link:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--fg) 22%, var(--edge));
+  text-decoration: underline 1px;
+}
+.thread-chip.link:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 40%, transparent); outline-offset: 1px; }
+.thread-chip-dot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--fg-3);
+}
+.thread-chip[data-status="running"] .thread-chip-dot {
+  background: var(--accent);
+  animation: thread-chip-pulse 1.4s ease-in-out infinite;
+}
+.thread-chip[data-status="completed"] .thread-chip-dot { background: var(--ok); }
+.thread-chip[data-status="partial"] .thread-chip-dot,
+.thread-chip[data-status="blocked"] .thread-chip-dot { background: var(--warn); }
+.thread-chip[data-status="failed"] .thread-chip-dot,
+.thread-chip[data-status="timed-out"] .thread-chip-dot,
+.thread-chip[data-status="interrupted"] .thread-chip-dot,
+.thread-chip[data-status="approval"] .thread-chip-dot { background: var(--danger); }
+@keyframes thread-chip-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thread-chip[data-status="running"] .thread-chip-dot { animation: none; }
+}
+
 /* 回答里的代码块：外层一张卡片（浅底、细边、10px 圆角），顶部一条标题栏放语言和复制按钮 */
 .md .cb { margin: 0 0 12px; border: 1px solid var(--edge); border-radius: 10px; background: var(--soft); overflow: hidden; }
 .md .cb pre { margin: 0; border: 0; border-radius: 0; background: transparent; padding: 4px 14px 12px; }

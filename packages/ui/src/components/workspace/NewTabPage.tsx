@@ -39,6 +39,8 @@ export function NewTabPage(props: {
   context: SessionContextSummary;
   outputs: OutputItem[];
   threads: SubagentThread[];
+  /** 仅项目内对话展示独立线程入口；常规对话隐藏线程卡片与检索项。 */
+  threadsEnabled?: boolean;
   onOpenModule(kind: "agents" | "changes" | "terminal" | "files" | "outputs" | "sources" | "browser"): void;
   onOpenView(view: View, title?: string, turnId?: string): void;
   onOpenSubagent(task: { id: string; name: string }): void;
@@ -103,12 +105,12 @@ export function NewTabPage(props: {
       });
     }
 
-    for (const t of props.threads) {
+    if (props.threadsEnabled !== false) for (const t of props.threads) {
       if (!t.name.toLowerCase().includes(kw)) continue;
       list.push({
         id: `sub:${t.id}`,
         label: t.name,
-        sub: `子 Agent · ${t.awaitingApproval ? "待审批" : subagentStatusLabels[t.status]}`,
+        sub: `线程 · ${t.awaitingApproval ? "待审批" : subagentStatusLabels[t.status]}`,
         icon: "subagent",
         run: () => props.onOpenSubagent({ id: t.id, name: t.name }),
       });
@@ -149,12 +151,12 @@ export function NewTabPage(props: {
     meta?: string;
     icon: React.ReactNode;
   }[] = [
-    {
-      kind: "agents",
-      label: "Side chat",
+    ...(props.threadsEnabled !== false ? [{
+      kind: "agents" as const,
+      label: "线程",
       meta: threads.length > 0 ? `${threads.length}` : undefined,
       icon: <IThreads width={16} height={16} aria-hidden />,
-    },
+    }] : []),
     {
       kind: "changes",
       label: "Changes",

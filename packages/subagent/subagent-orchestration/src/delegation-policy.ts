@@ -2,10 +2,10 @@ import { SubagentRequestError, taskWriteScope, type TaskContract } from "../../s
 import { MAX_TASK_TIMEOUT_MS, budgetLimits, normalizeAccess } from "../../subagent-contract/src/role-budget";
 import { TaskBoard } from "./task-board";
 
-/** V2 极简准入：只守递归深度（depth=0）与禁用开关，不再做静态 4 角色工具封杀。 */
-export function admitDelegation(task: TaskContract, disabled: Record<string, string>, contextWindow: number, depth = 0) {
+/** V2 极简准入：默认仅允许一层委派（maxDepth=0）；项目一等公民工作线程允许 maxDepth=1（最多二级派生）。 */
+export function admitDelegation(task: TaskContract, disabled: Record<string, string>, contextWindow: number, depth = 0, maxDepth = 0) {
   if (disabled.delegate_tasks) throw new SubagentRequestError("当前运行已禁用子 Agent", 403);
-  if (depth !== 0) throw new SubagentRequestError("子 Agent 无权再次委派", 403);
+  if (depth > maxDepth) throw new SubagentRequestError("子 Agent 无权再次委派", 403);
   const access = task.access ?? normalizeAccess(task.role, Boolean(taskWriteScope(task)?.length));
   return {
     access,

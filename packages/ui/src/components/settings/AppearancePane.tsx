@@ -161,7 +161,7 @@ export function AppearancePane(props: {
           />
         </Row>
 
-        <Row label="对话宽度" hint="调整对话内容占工作区的比例">
+        <Row label="对话宽度" hint="调整对话内容占工作区的比例（窄 40% · 标准 70% · 宽 90%，输入框固定 40%）">
           <Seg
             ariaLabel="对话宽度"
             value={s.chatWidth}

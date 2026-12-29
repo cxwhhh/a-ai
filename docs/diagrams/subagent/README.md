@@ -266,3 +266,38 @@ flowchart LR
   style B stroke-dasharray:5 3
   style F stroke-dasharray:5 3
 ```
+
+### 2026-12-29 · 运行中输入与子任务输出的界面路径（c68739c 工作区，已实现）
+
+```mermaid
+flowchart LR
+  subgraph A["Stage I · 输入框"]
+    I[主对话或线程] --> C{运行中且无草稿和附件}
+    C -->|是| T[停止按钮]
+    C -->|否| S[提交按钮]
+    Q[canSend] -.控制可用性.-> S
+  end
+  subgraph B["Stage II · 文件打开与刷新"]
+    O[子任务 outputFiles 和工具回执] -.-> P[resolveFileName]
+    P --> W[Workspace.openView]
+    W --> V[Canvas]
+    V -->|父目录| W
+    R[刷新键] -.-> F[文件树与正文 useFile]
+    V --> F
+    F -->|路径不存在且无快照| H[可用时显示历史改动]
+  end
+  classDef input fill:#475569,color:#fff
+  classDef logic fill:#4F46E5,color:#fff
+  classDef guard fill:#D97706,color:#fff
+  classDef run fill:#0D9488,color:#fff
+  classDef output fill:#7C3AED,color:#fff
+  classDef error fill:#E11D48,color:#fff
+  class I,O,R input
+  class P,W logic
+  class C,Q guard
+  class S,T,F run
+  class V output
+  class H error
+  style A stroke-dasharray:5 3
+  style B stroke-dasharray:5 3
+```

@@ -602,7 +602,7 @@
   /* 对话排版预览：对齐原型的暖陶土用户气泡 + 卡片助手气泡 + 代码预览语法着彩 */
   .set-preview, .set-code-preview { margin: 0; padding: 14px; background: var(--set-well); border: 1px solid var(--edge); border-radius: 12px; }
   .set-preview-thread {
-    max-width: 84%;
+    max-width: 82%;
     margin: 0 auto;
     font-size: 13.5px;
     display: flex;
@@ -610,7 +610,7 @@
     gap: 8px;
     transition: max-width 0.3s cubic-bezier(0.22, 1, 0.36, 1), font-size 0.24s ease;
   }
-  .set-preview-thread[data-width="narrow"] { max-width: 68%; }
+  .set-preview-thread[data-width="narrow"] { max-width: 60%; }
   .set-preview-thread[data-width="wide"] { max-width: 100%; }
   .set-preview-thread[data-fs="small"] { font-size: 12.5px; }
   .set-preview-thread[data-fs="large"] { font-size: 15px; }

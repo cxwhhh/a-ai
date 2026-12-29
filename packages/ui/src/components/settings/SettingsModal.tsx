@@ -2,7 +2,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../../lib/client";
 import { useDebouncedSave } from "../../lib/debounced-save";
-import { currentOption, DEFAULT_SETTINGS, MODEL_VENDORS, modelOptions, reasoningOptions, SUBAGENT_MODEL_TIERS, type ModelVendorId, type Settings, type SubagentModelTier } from "../../../../protocol/src/lib/settings";
+import { currentOption, DEFAULT_SETTINGS, MODEL_VENDORS, modelOptions, reasoningOptions, resolveReasoningSummaryModel, SUBAGENT_MODEL_TIERS, type ModelVendorId, type Settings, type SubagentModelTier } from "../../../../protocol/src/lib/settings";
+import type { ReasoningSummaryEffort } from "../../../../protocol/src/lib/reasoning";
 import type { ToolInfo, UserMemory } from "../../../../protocol/src/lib/shared";
 import { Avatar, type SettingsTab } from "../sidebar/UserMenu";
 import { VendorIcon } from "../shared/VendorIcon";
@@ -316,8 +317,12 @@ export function SettingsModal(props: {
                     <DefaultModelRows settings={s} update={update} portalContainer={modalLayer} />
                   </Section>
 
-                  <Section title="子 Agent 模型与思考强度" hint="与主对话模型完全独立，可主用 Gemini、子 Agent 用 ChatGPT 等异构组合。留空默认跟随主对话模型。">
+                  <Section title="Subagent 与项目线程模型" hint="作用于常规对话 Subagent 与项目独立工作线程，与主对话模型完全独立；留空默认跟随主对话模型。">
                     <SubagentModelRows settings={s} update={update} portalContainer={modalLayer} />
+                  </Section>
+
+                  <Section title="原始思维链压缩摘要" hint="仅压缩 DeepSeek 等输出原始思维链（CoT）的模型；Claude、OpenAI Responses 等自带摘要的模型自动透传，绝不二次压缩。作用于普通对话、项目主控台与全部独立子线程。">
+                    <ReasoningSummaryRows settings={s} update={update} portalContainer={modalLayer} />
                   </Section>
 
                   <Section title="对话列表显示厂商" hint="关闭某个厂商开关后，该厂商的模型将不会出现在聊天输入框的模型选择列表中；不会删除已保存的服务连接。">
@@ -433,7 +438,7 @@ export function SettingsModal(props: {
                     <dt>数据与恢复</dt>
                     <dd>SQLite 保存账号、会话、设置和事件。工作区的内置写入、编辑工具记录检查点，续聊时可核验上次写入。Docker 使用 <code>a-ai-data</code> 数据卷。<br /><code>packages/storage/</code> · <code>packages/session/session-recovery/</code></dd>
                     <dt>学习笔记</dt>
-                    <dd><code>docs/学习笔记.md</code></dd>
+                    <dd><code>docs/journal/学习笔记.md</code></dd>
                   </dl></Section>
                 </div>
               )}
@@ -697,6 +702,89 @@ function SubagentModelRows({ settings: s, update, portalContainer }: { settings:
       </div>;
     })}
   </>;
+}
+
+/** 复用 SubagentModelRows / DefaultModelRows 交互原语，让用户自主指定 CoT 压缩小模型及其思考档位。 */
+function ReasoningSummaryRows({ settings: s, update, portalContainer }: {
+  settings: Settings;
+  update: (patch: Partial<Settings>, debounce?: number) => void;
+  portalContainer: SettingsMenuPortal;
+}) {
+  const cfg = s.reasoningSummary ?? { enabled: true };
+  const groups = new Map<string, { value: string; label: string; detail?: string }[]>();
+  for (const model of modelOptions(s)) {
+    if (model.value === "mock") continue;
+    const options = groups.get(model.group) ?? [];
+    options.push({ value: model.value, label: model.label, detail: model.modelId !== model.label ? model.modelId : undefined });
+    groups.set(model.group, options);
+  }
+  const groupedOptions = [
+    { options: [{ value: "", label: "自动回退（维护摘要档 → 轻量档 → 本地降级）" }] },
+    ...[...groups].map(([label, options]) => ({ label, options })),
+  ];
+  const currentValue = cfg.model ?? "";
+  const selectedModel = currentValue ? modelOptions(s).find((opt) => opt.value === currentValue) : undefined;
+  const selectedLabel = currentValue ? (selectedModel?.label ?? `已删除或不可用 (${currentValue})`) : "自动回退（维护摘要档 → 轻量档 → 本地降级）";
+  const supportedEfforts = currentValue ? reasoningOptions(s, currentValue) : [];
+  const effortChoices: { value: ReasoningSummaryEffort; label: string }[] = [
+    { value: "disabled", label: "关闭思考（推荐）" },
+    ...supportedEfforts.map((value) => ({ value, label: SETTINGS_EFFORT_LABEL[value] })),
+  ];
+  const resolvedEffort = currentValue ? resolveReasoningSummaryModel({
+    connections: s.connections,
+    subagentModels: s.subagentModels,
+    reasoningSummary: { ...cfg, enabled: true, model: currentValue },
+  })?.effort : undefined;
+  const activeEffort: ReasoningSummaryEffort = cfg.effort ?? resolvedEffort ?? "default";
+  const activeEffortLabel = effortChoices.find((item) => item.value === activeEffort)?.label ?? "默认";
+  return (
+    <>
+      <Row label="启用思考摘要压缩" hint="原文仍完整保留在数据库与轨迹面板中，供同轮协议回传和审计排错">
+        <SettingsSwitch
+          ariaLabel="启用思考摘要压缩"
+          checked={cfg.enabled}
+          onChange={(enabled) => update({ reasoningSummary: { ...cfg, enabled } })}
+        />
+      </Row>
+      {cfg.enabled && (
+        <>
+          <Row label="CoT 压缩模型" hint="建议配置低延迟小参数模型（如 deepseek-chat / mini / flash-lite），留空自动回退">
+            <SettingsChoice
+              name="CoT 压缩模型"
+              value={currentValue}
+              text={selectedLabel}
+              portalContainer={portalContainer}
+              groups={groupedOptions}
+              onChange={(value) => update({
+                reasoningSummary: {
+                  ...cfg,
+                  model: value || undefined,
+                  effort: undefined,
+                },
+              })}
+            />
+          </Row>
+          {currentValue && (
+            <Row label="压缩模型思考档位" hint="摘要属于低推理压缩任务，能关闭思考优先关闭；强制推理模型可选低（low）">
+              <SettingsChoice
+                name="压缩模型思考档位"
+                value={activeEffort}
+                text={activeEffortLabel}
+                portalContainer={portalContainer}
+                groups={[{ options: effortChoices }]}
+                onChange={(value) => update({
+                  reasoningSummary: {
+                    ...cfg,
+                    effort: value as ReasoningSummaryEffort,
+                  },
+                })}
+              />
+            </Row>
+          )}
+        </>
+      )}
+    </>
+  );
 }
 
 function ShortcutCard({ title, shortcuts }: { title: string; shortcuts: [string, string][] }) {

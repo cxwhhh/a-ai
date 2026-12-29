@@ -2,7 +2,7 @@
 
 > 2026-12-24（日本） · `feat/subagent-recovery` · `adfd6e1` 加本轮工作区修改。异步协作见[图 09](../diagrams/subagent/09-async-delegation.svg)。历史行号与外链保留原提交基线。
 
-2026-12-13 第五轮首次全仓验证为 285 项。补入无效补证反例后，16 个子 Agent 测试文件共 128 项通过，全仓 286 项通过。执行命令和环境边界见[更新日志](../更新日志.md)。
+2026-12-13 第五轮首次全仓验证为 285 项。补入无效补证反例后，16 个子 Agent 测试文件共 128 项通过，全仓 286 项通过。执行命令和环境边界见[更新日志](../journal/更新日志.md)。
 
 | 模块 | 测试文件 | 建议核对范围 |
 |---|---|---|
@@ -184,3 +184,9 @@ node evals/run.mjs --cases evals/subagent-stress.json --base "$A_EVAL_BASE" \
 ## 2026-12-28 · 子对话菜单及管理提示（e006e16 工作区）
 
 `packages/ui/test/ui-logic.test.mjs` 在工作台导航用例检查子页签打开快速选择器时记录来源且页签数不变，关闭后普通打开不沿用来源。一次性 Chromium 夹具挂载 RightWorkbench，使用受控的重试、上传和菜单回调。覆盖 914px 深色和 345px 浅色、错误关闭与重现、相同加载错误隐藏、跨视图、新错误提示、键盘关闭、五项菜单、上传目标、草稿、归档禁用及聚焦弹窗。另以 390px 高度验证附件上传后快速重开菜单的位置。未向真实服务提交附件或操作用户任务。
+
+## 2026-12-29 · 运行期间补充消息与工作区导航（c68739c 工作区）
+
+- `packages/ui/test/ui-logic.test.mjs` 通过 React 静态渲染检查 ChatPane 的按钮数量、无障碍名称及禁用状态，覆盖空白、补充文字、仅附件、队列未就绪、空闲和嵌入线程。workbenchReducer 用例覆盖新目录继承文件树、重访时保留收起选择。
+- `packages/ui/test/ui-lib.test.mjs` 覆盖子任务 outputFiles、同名候选、显式根路径、反斜线和工具正文卸载后按回执定位路径及行号。执行 `node --experimental-strip-types --test packages/ui/test/*.test.mjs`，52/52 通过。
+- 一次性 Chrome 实测使用独立账号与 Mock。真实执行 write_file、edit_file 后点文件名，点击及键盘打开父目录，暂移测试文件查看历史差异，恢复后刷新并重选。主输入框检查停止、排队和清空，排队 POST 200，主动停止前无停止请求。子线程按钮由静态渲染覆盖，未执行真实模型对话。

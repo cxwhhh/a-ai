@@ -131,13 +131,13 @@ flowchart LR
 3. `subagent-orchestration` 处理依赖与派发。普通批次通过 `delegation-inbox.ts` 按完成先后接收结果，再按输入顺序返回。异步任务可通过 `manage_agents` 观察进度。两个检查任务都结束后，依赖它们的修改任务仍须满足依赖条件和写入权限。
 4. `subagent-recovery` 处理恢复判定。后台任务启动接管前要核对期限、会话归属、模型和工具等条件。发生过写入或命令执行时，必须先核实副作用，避免重复执行。
 
-进一步阅读[子 Agent 架构](architecture/subagent.md)与[测试索引](reference/subagent-tests.md)。
+进一步阅读[子 Agent 架构](../architecture/subagent.md)与[测试索引](../reference/subagent-tests.md)。
 
 ### 4. 工具体系（`packages/tool-runtime` + `packages/tools`）
 `packages/tool-runtime/src/index.ts` 中 `RAW` 列出 35 个工具，再加上 `makeLoadTools` 创建的 `load_tools`。其中 13 个工具列在 `DEFERRED`。每次请求还需结合授权与加载状态，主循环也可能额外提供 `research`、`delegate_tasks`、`manage_agents` 或 `recover_subagent_tasks`。
 - **统一校验**。`prepare()`（`validate.ts`）为工具添加用途说明和参数检查。只读工具可以有限纠正输入，涉及副作用的工具采用更严格的校验。
 - **按需加载**。`packages/tool-runtime/src/load-tools.ts` 提供加载入口。例如制作 PPT 时，模型先从目录选择 `write_document`，后续请求才带上完整参数说明。终端管理中的 `list_terminals`、`stop_terminal`、`write_stdin` 也按需加载。
-- **执行环境**。文档读写和图表生成可独立于 Docker 使用，SQL 查询使用独立 Node 进程。持久模式的 Bash、Python 和环境探测共享入口目录。Docker 临时后台终端仅属于本轮 `RunScope`，输入需确认 `input_ready` 和审批。轮次结束会取消活动进程，保留的日志只能回读。参见[终端运行时架构](architecture/terminal-runtime.md)和[接口与测试索引](reference/terminal-runtime.md)。
+- **执行环境**。文档读写和图表生成可独立于 Docker 使用，SQL 查询使用独立 Node 进程。持久模式的 Bash、Python 和环境探测共享入口目录。Docker 临时后台终端仅属于本轮 `RunScope`，输入需确认 `input_ready` 和审批。轮次结束会取消活动进程，保留的日志只能回读。参见[终端运行时架构](../architecture/terminal-runtime.md)和[接口与测试索引](../reference/terminal-runtime.md)。
 
 ### 5. 上下文工程、长期记忆与自学习技能
 - **上下文引擎**。重点阅读 `packages/context-engine/src/` 中的 `context.ts`、`summary.ts` 与 `working-state.ts`。原始历史保存在数据库，发给模型的内容按本步预算生成。
@@ -238,4 +238,4 @@ docker compose up -d --build a-ai
 - **重启服务**。注册表中的活体实例、未持久化的排队正文、调度器帧和审批回调随进程结束。`bootstrap.ts` 的 `restoreBackground()` 只接管满足条件的后台子任务。
 - **继续中断的委派**。先用 `recover_subagent_tasks` 核对已有结果和缺口，再决定哪些分支需要继续。文件写入与外部命令需要分别核实执行结果。
 
-更多设计背景见 [Harness 改进路线图](Harness改进路线图.md) 和 [长时间自主运行方案](a-ai-main/2026-12-24-Long-Running-Autonomous-Agent.md)。判断某项能力是否可用时，优先查看对应入口、测试与实际部署配置。
+更多设计背景见 [Harness 改进路线图](harness-roadmap.md) 和 [长时间自主运行方案](../archives/conversations/a-ai-main/2026-12-24-Long-Running-Autonomous-Agent.md)。判断某项能力是否可用时，优先查看对应入口、测试与实际部署配置。

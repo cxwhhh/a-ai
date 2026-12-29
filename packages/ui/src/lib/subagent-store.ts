@@ -129,26 +129,52 @@ export function useSubagentSession(sessionId: string, options: { enabled: boolea
   }, [sessionId, cursor, loadingOlder]);
 
   // 详情页更新任务状态后即时回写到 Master 列表，避免等待下一轮拉取产生瞬时不一致。
+  // 若待回写字段与列表当前项完全一致，返回原数组引用，避免无意义触发整页重渲染。
   const syncTask = useCallback((record: TaskRecord) => {
     if (record.sessionId !== sessionRef.current) return;
-    const patch = (item: SubagentThread): SubagentThread => {
-      if (item.id !== record.id) return item;
-      return {
-        ...item,
-        status: record.status,
-        chatActive: record.chatActive,
-        updatedAt: record.updatedAt,
-        tokens: record.progress.inputTokens + record.progress.outputTokens,
-        estimated: record.progress.estimated,
-        awaitingApproval: Boolean(record.pendingApproval),
-        pendingApproval: record.pendingApproval,
-        // 操作回执可能省略工作流视图，详情刷新时再用完整快照替换。
-        workflow: record.workflow ?? item.workflow,
-        writeReviewPending: record.writeReviewPending ?? item.writeReviewPending,
-      };
+    const sameValue = (a: unknown, b: unknown) => (
+      a === b || (a != null && b != null && JSON.stringify(a) === JSON.stringify(b))
+    );
+    const applyPatch = (items: SubagentThread[]): SubagentThread[] => {
+      let changed = false;
+      const next = items.map((item) => {
+        if (item.id !== record.id) return item;
+        const tokens = record.progress.inputTokens + record.progress.outputTokens;
+        const awaitingApproval = Boolean(record.pendingApproval);
+        const workflow = record.workflow ?? item.workflow;
+        const writeReviewPending = record.writeReviewPending ?? item.writeReviewPending;
+        if (
+          item.status === record.status &&
+          item.chatActive === record.chatActive &&
+          item.updatedAt === record.updatedAt &&
+          item.tokens === tokens &&
+          item.estimated === record.progress.estimated &&
+          item.awaitingApproval === awaitingApproval &&
+          sameValue(item.pendingApproval, record.pendingApproval) &&
+          sameValue(item.workflow, workflow) &&
+          sameValue(item.writeReviewPending, writeReviewPending)
+        ) {
+          return item;
+        }
+        changed = true;
+        return {
+          ...item,
+          status: record.status,
+          chatActive: record.chatActive,
+          updatedAt: record.updatedAt,
+          tokens,
+          estimated: record.progress.estimated,
+          awaitingApproval,
+          pendingApproval: record.pendingApproval,
+          // 操作回执可能省略工作流视图，详情刷新时再用完整快照替换。
+          workflow,
+          writeReviewPending,
+        };
+      });
+      return changed ? next : items;
     };
-    setRecent((items) => items.some((item) => item.id === record.id) ? items.map(patch) : items);
-    setOlder((items) => items.some((item) => item.id === record.id) ? items.map(patch) : items);
+    setRecent(applyPatch);
+    setOlder(applyPatch);
   }, []);
 
   const activeCount = useMemo(() => threads.filter((item) => isActiveStatus(item.status)).length, [threads]);

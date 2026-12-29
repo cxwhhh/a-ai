@@ -106,3 +106,46 @@ ChildCapacity 为每个编排器持有一个请求队列。模型流开始迭代
 - `write-lock.ts` 新增运行时动态写锁 `acquireChildWrite`（配合 `RunningTask.activeWriteLocks` 释放），子任务在执行写入操作时按实际目标路径动态加锁互斥，保留「独占写入」语义并兼容既有静态批次预检。
 - `task-board.ts`、`task-scheduler.ts`、`workflow-engine.ts` 与 `plan-compiler.ts` 精简为支持 `dispatch: "all" | "async"`、DAG `dependsOn`、目录/文件级 `writeScope`/`readScope`、内联 `context` 与 `modelTier`（`default` / `fast` / `strong` / `maintenance`）。
 - `makeSubagentResolver`（`packages/llm/src/index.ts`）按 `resolveSubagentModel` 解析结果透传 `reasoningEffort: resolved.effort`，支持主/子异构模型与思考强度组合。
+
+## 2026-12-29 · 项目内「总控台 + 一等公民独立工作线程」双轨隔离
+
+本次改造严格限定在 **项目内对话（`Boolean(session.projectId)`）** 生效，非项目普通对话保留原有 `SYSTEM_PROMPT`、`DELEGATION_PROMPT`、`【规划】`、`selfCheck`、全工具面、默认 `readonly` 与 `depth=0` 限制不变。
+
+1. **项目总控台纯化（`projectOrchestrator === true`）**：
+   - `packages/application/chat/src/index.ts` 按 `Boolean(project)` 传入 `projectOrchestrator`，轮末后台 `reflect` / `learnSkills` 仅在用户显式配置了 `settings.subagentModels.maintenance` 时走维护模型，未配置时严格沿用当前 `provider`（绝不擅自降低用户思考强度）。
+   - `packages/agent-loop/src/run.ts` 将总控台系统提示词切换为 `PROJECT_ORCHESTRATOR_PROMPT`（不注入无关延迟写工具目录），工具面收紧至 `PROJECT_ORCHESTRATOR_READONLY_TOOLS` + `delegate_tasks` / `manage_agents`（必要时 `recover_subagent_tasks`），从机制上杜绝主对话下场写脏活并显著减小主控台每轮 Prefill 体积。
+   - 取消项目总控台交付前的无条件 `selfCheck()` 拦截；要求在调用 `delegate_tasks` 的同一步输出自然中文分工说明。
+2. **项目工作线程平权与二级派生边界（`projectWorker === true`）**：
+   - `WorkflowEngine` 在 `ctx.projectWorker === true` 时以 `defaultAccess: "workspace"` 编译与解析子任务契约，并放宽 `admitDelegation` 深度上限至 `maxDepth = 1`（主对话 `0` → 一级工作线程 `1` → 二级子任务 `2`，再往下严格拒绝 403）。
+   - `capabilityScope` 在项目工作线程模式下仅屏蔽 `PROJECT_WORKER_BLOCKED_TOOLS`，放通终端管理、长日志与大结果回读以及 `load_tools` 按需延迟加载（`toolsFor(history)` 动态注入新加载工具，减少初始 Prefill 体积）。
+   - `TaskScheduler.launch` 仅为 `scope.canDelegate`（`depth=0` 入参创建的一级工作线程）构建局部 `childParent = new ParentDelegation(...)` 并注入 `runDelegation` 回调（内部动态导入 `tool-adapter.ts` 保持模块拓扑无环）；一级工作线程的 `finally` 先 `await childParent.close()` 再释放 `running` 记录，避免二级子任务沦为孤儿任务。
+   - 项目工作线程系统提示词移除“3 步以上先调 `todo_write`”的强制引导，减少每个线程的空转轮次。
+3. **项目主界面渐进披露（仅 `Boolean(props.projectName) && !props.embedded`）**：
+   - `executeDelegation` 将整批产生的所有 `artifactIds` 一并写入 `tool` 消息（保留 `artifactId` 为首项向后兼容）。
+   - `ChatPane.tsx` 配合 `dispatch-match.ts` 的 `extractDelegationBriefs` 与 `extractTurnDeliverables`，在项目主对话中将派发步骤的自然分工说明外显在工作线程卡片上方（并通过 `Trace` 的 `hiddenSayIds` 去重），并将本轮最终产物渲染为极简可点击预览卡片。
+
+### 补充：Subagent 与线程边界隔离（2026-12-29）
+
+- **概念区分**：普通对话中的 `delegate_tasks` 属于工具型 **Subagent**（结果留在 `Working...` / `Trace` 内，不进入右侧线程方框）；只有项目内会话（`Boolean(session.projectId)`）才启用具有独立生命周期、独立模型选择与右侧方框界面的 **线程**。
+- **服务端门禁**：`apps/server/src/routes/api/sessions/[id]/agent/subagents/route.ts` 在 `GET ?threads=1/active` 中对非项目会话直接返回空列表，在 `POST` / `PATCH` / `DELETE` 中对非项目会话先于任务存在性查询返回 `403`（`独立工作线程仅在项目内可用，普通对话请直接调用 Subagent`）；项目会话 `POST` 自动装配 `inputId`、`projectWorker: true`、`depth: 0`。
+- **前端隔离与正名**：`Workspace.tsx` 以 `hasProjectThreads = Boolean(cur.projectId)` 统一门控 `useSubagentSession` 轮询、`openSubagent`、`openModule("agents")`、`extraApprovals` 与顶栏徽标；`workbench-fsm.ts` 新增 `RESTORE_SESSION.allowThreads` 与 `PURGE_THREAD_TABS`；`ContextPopover`、`NewTabPage`、`QuickOpenModal`、`RightWorkbench`、`ChatPane`、`SubagentConsole`、`SubagentConversation` 统一隐藏非项目线程入口并将项目内文案正名为「线程 / 工作线程」。
+
+### 补充：P1/P2 审查修复（2026-12-29）
+
+- **项目线程可写续聊**：`WorkflowEngine.prepare` 与 `child-prompt.ts` 对 `projectWorker && followup && !revisionFile && wasWriter` 保留 `access: "workspace"`、原 `writeScope` 与完整 `tools`；非项目普通子 Agent 续聊仍收敛为只读。
+- **总控台中断与并发安全**：`agent-loop/src/run.ts` 的 `isReadOnly` / `toBatches` / `markStopped` 在 `projectOrchestrator` 下将省略 `access` 的 `delegate_tasks` 视为默认可写（仅显式全 `readonly` 无 `writeScope` 才可并行且 abort 标 `cancelled`）。
+- **终端串行与池扩容**：`child-runner.ts` 将 `write_stdin` / `stop_terminal` 纳入 `hasSerial`；`terminal-runtime/src/manager.ts` 按 `ctx.projectId` 扩容后台终端上限至活跃 `6` / 总池 `16`（非项目维持 `2` / `8`）。
+- **二级异步收尾与列表层级**：`child-runner.ts` 在返回 `completed` 前通过 `drainDelegations` 补收未等待的二级异步任务并合并产物；`SubagentConsole` 对 `depth > 0` 展示缩进与「二级 Subagent」标记。
+- **会话开关与跳转修复**：`application/chat/src/index.ts` 非项目会话恢复遵循 `s.multiAgent !== false`；`Sidebar` 仅项目会话显示「线程」菜单；`Workspace` 将 `OPEN_SECTION` 失效跳转全部改为真实页签打开（`openModule("agents")` / `OPEN_TAB`）。
+
+### 补充：二级派生写锁/权限收窄、异步产物回执与产出物库多源聚合（2026-12-29）
+
+- **祖先静态写锁豁免（防自死锁）**：`TaskScheduler.launch` 在运行表与二级上下文透传 `parentTaskId`；`WriteLockCoordinator.acquireChildWrite` 与 `checkBatchWrites` 沿 `parentTaskId` 向上回溯（带 `visited` 防环），豁免直系祖先的静态 `writePaths` 声明，但仍保持与平级任务及运行期 `dynamicLocks` 的互斥。
+- **二级派生权限边界收窄（防越权逃逸）**：`TaskScheduler.launch` 构造 `parentScope` 下传给二级派生；`WorkflowEngine.prepare` 禁止 `readonly` 父任务派生 `workspace` 子任务，并对 `writeScope` / `readScope` / `hosts` 执行继承与严格子集校验，越界直接抛 `403`。
+- **异步收口与产物全链路回执**：`child-runner.ts` 将 `drainDelegations` 提取为幂等函数，在正常 `completed` 与非中止异常/预算退出路径均触发补收；若存在非 `completed` 的二级异步任务，记录 `unresolved` 并将主线程降级为 `partial`。`tool-adapter.ts` 的 `manage()`、`recover_subagent_tasks`、`delegate_tasks` 统一透出 `artifactIds`；`agent-loop/src/run.ts` 在 `executeDelegation` 合并去重 `artifactIds`，并在 `collectOutstanding()` 与 `executeTurn` 返回 `done` 前冲刷 `pending` 产物事件。
+- **产出物库多源聚合与并发安全落库**：`packages/storage/src/store.ts` 新增 `appendSessionArtifact`（事务内原子递增 `history_revision`，供独立线程路由绕开旧内存快照 `HistoryConflict`）与 `listSessionSubagentWrittenFiles`；`listFileOutputSessions` 扩充覆盖 `download_file`/`make_chart`/`archive`、`tool.outputFiles` 及 `subagent_tasks.writtenPaths`；`GET /api/artifacts` 按归一化路径去重并排除已通过 `artifacts.backingFile` 展示的副本。
+
+### 补充：项目主对话移除长条分发卡片，改为正文行内可点击线程名称（2026-12-29）
+
+- 原 `DelegationDispatchCards` 在分工说明正文下方再叠一层横向长条卡片，造成线程名称重复显示且正文中的线程名本身不可点击。
+- 现已移除 `DelegationDispatchCards` 及其独占样式，改由 `extractTurnThreadRefs` 提取本轮及历史线程映射，经 `createRehypeThreadChips`（HAST 插件，按名称长度降序防止短前缀抢占长名，跳过 `pre`/`code`/`a`/`.file-chip`）在 `Markdown` 渲染阶段将分工说明 `briefs` 与最终回答 `answer` 中的线程名直接转换为带 6px 状态小圆点的行内可点击芯片（`.thread-chip.link`）；点击后优先直达对应线程页签，若流式阶段尚未分配 `taskId` 则回退打开工作线程列表。底部 `ProjectDeliverableCards` 与 `TurnFileChanges` 保持不变，普通对话零改动。

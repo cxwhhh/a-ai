@@ -237,9 +237,12 @@ function rowSummary(row: TraceRow) {
   return text.length > 160 ? `${text.slice(0, 160)}…` : text || "助手输出";
 }
 
+const reasoningSourceLabel = (source?: TraceRow["reasoningSummarySource"]) =>
+  source === "model" ? "模型提炼" : source === "heuristic" ? "本地降级" : source === "passthrough" ? "原生摘要" : "";
+
 /** 主模型回复已有独立记录。子请求等没有独立回复行的记录在请求下显示已保存的回复。 */
 function TraceRowContent({ row, summary, showResponse, showPayload }: { row: TraceRow; summary: string; showResponse: boolean; showPayload: boolean }) {
-  const reasoning = row.reasoning ?? (showResponse ? row.preview?.reasoning : undefined);
+  const reasoning = row.reasoningSummary ?? row.reasoning ?? (showResponse ? (row.preview?.reasoningSummary ?? row.preview?.reasoning) : undefined);
   const response = showResponse ? row.preview?.text : undefined;
   const hasMainSummary = row.kind !== "model" || row.traceId || !reasoning || row.body?.trim();
   const plain = (value: string) => value.slice(0, 640).replace(/\s+/g, " ").trim();
@@ -288,8 +291,18 @@ function TraceTiming({ row }: { row: TraceRow }) {
 }
 
 function TraceMessage({ row, preview }: { row: TraceRow; preview?: boolean }) {
+  const hasSeparateSummary = Boolean(row.reasoningSummary?.trim() && row.reasoning?.trim() && row.reasoningSummary.trim() !== row.reasoning.trim());
+  const sourceLabel = reasoningSourceLabel(row.reasoningSummarySource);
   return <>
-    {row.reasoning && <TraceThinking text={row.reasoning} />}
+    {hasSeparateSummary ? <>
+      <TraceSection title={sourceLabel ? `思考摘要 · ${sourceLabel}` : "思考摘要"}>
+        <TraceMarkdown text={row.reasoningSummary!} />
+      </TraceSection>
+      <details className="trace-raw-reasoning">
+        <summary>原始思维链</summary>
+        <TraceThinking text={row.reasoning!} />
+      </details>
+    </> : (row.reasoningSummary || row.reasoning) && <TraceThinking text={row.reasoningSummary || row.reasoning!} />}
     {row.body && <TraceMarkdown text={row.body} preview={preview} />}
     {!!row.paths?.length && <ul className="trace-attachments">
       {row.paths.map((path) => <li key={path}><code>{path}</code></li>)}
@@ -418,7 +431,8 @@ function TraceDetails({ sessionId, row, schema, related, onOpenRecord, onClose }
         </>}
         {activeTab === "预览" && <TraceMessage row={row} />}
         {activeTab === "原始内容" && <>
-          {row.reasoning && <TraceSource text={row.reasoning} label="思考" />}
+          {row.reasoningSummary && <TraceSource text={row.reasoningSummary} label="思考摘要" />}
+          {row.reasoning && <TraceSource text={row.reasoning} label={row.reasoningSummary ? "原始思维链" : "思考"} />}
           {row.body && <TraceSource text={row.body} label={row.kind === "input" ? "用户消息" : "助手消息"} />}
           {!!row.paths?.length && <TraceSource text={row.paths.join("\n")} label="文件与目录" />}
         </>}

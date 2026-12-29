@@ -46,12 +46,16 @@ export const loadSkill: Tool<{ name: string }> = {
       successes: 0,
       builtin: true
     }))];
-    // 先精确匹配，再忽略大小写和空格，最后互相包含（模型偶尔会少写或多写几个字）
+    // 先精确匹配，再忽略大小写和空格，再查别名（如 web-design → 网页设计），最后互相包含（模型偶尔会少写或多写几个字）
     const norm = (s: string) => s.replace(/\s+/g, "").toLowerCase();
+    const wantNorm = norm(want);
+    const hasAlias = (x: (typeof all)[number], exact: boolean) =>
+      "aliases" in x && Array.isArray(x.aliases) && x.aliases.some((a) => (exact ? a === want : norm(a) === wantNorm));
     const s =
       all.find((x) => x.name === want) ??
-      all.find((x) => norm(x.name) === norm(want)) ??
-      all.find((x) => norm(x.name).includes(norm(want)) || norm(want).includes(norm(x.name)));
+      all.find((x) => norm(x.name) === wantNorm) ??
+      all.find((x) => hasAlias(x, true) || hasAlias(x, false)) ??
+      all.find((x) => norm(x.name).includes(wantNorm) || wantNorm.includes(norm(x.name)));
     if (!want || !s) throw new Error(`没有叫「${want}」的技能。已启用的技能：${all.map((x) => x.name).join("、")}。都对不上就不用技能，按常规方法做`);
     const stats = s.uses ? `，用过 ${s.uses} 次，顺利 ${s.successes} 次` : "";
     return {

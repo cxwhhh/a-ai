@@ -2,7 +2,7 @@
 import type { AgentEvent, AgentQueueSnapshot, ArtifactMeta, Groups, Project, ProjectChat, Session, SessionMeta, Skill, StoredMessage, ToolInfo, UserMemory } from "../../../protocol/src/lib/shared";
 import type { WorkspaceAppSummary } from "../../../protocol/src/workspace-app";
 import type { BrowserFrame, BrowserRequest } from "../../../protocol/src/browser";
-import type { Settings, UsageStats } from "../../../protocol/src/lib/settings";
+import type { CommandApprovalMode, Settings, UsageStats } from "../../../protocol/src/lib/settings";
 import type { AgentLogEntry, AgentModelSelection, ReasoningEffort } from "../../../protocol/src/agent-events";
 import type { SessionTrace, TraceRecordDetail } from "../../../conversation-trace/src/types";
 import type { RunningDelegation, SubagentThread, TaskRecord } from "../../../subagent/subagent-recovery/src/ownership-claim";
@@ -101,6 +101,11 @@ export const api = {
     const r = await call(`/api/sessions/${encodeURIComponent(id)}`, { method: "PATCH", headers: json, body: JSON.stringify({ multiAgent }) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || "无法保存多agent智能体模式");
   },
+  async setCommandApproval(id: string, commandApproval: CommandApprovalMode | null): Promise<{ commandApproval: CommandApprovalMode | null }> {
+    const r = await call(`/api/sessions/${encodeURIComponent(id)}`, { method: "PATCH", headers: json, body: JSON.stringify({ commandApproval }) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || "无法保存命令权限模式");
+    return r.json();
+  },
   async agentLog(sessionId?: string, before?: number, inputId?: string): Promise<AgentLogEntry[]> {
     const query = new URLSearchParams();
     if (sessionId) query.set("sessionId", sessionId);
@@ -150,7 +155,7 @@ export const api = {
   },
   async submitSubagentTask(
     id: string,
-    input: TaskContract | { retryTaskId: string } | { continueTaskId: string; message: string; path?: string; modelOverride?: { model: string; effort?: ReasoningEffort } | null },
+    input: TaskContract | { retryTaskId: string } | { continueTaskId: string; message: string; path?: string; modelOverride?: { model: string; effort?: ReasoningEffort } | null; commandApproval?: CommandApprovalMode | null },
   ) {
     const r = await call(subagentUrl(id), { method: "POST", headers: json, body: JSON.stringify(input) });
     const data = await r.json().catch(() => ({}));
@@ -171,6 +176,12 @@ export const api = {
     const r = await call(`${subagentUrl(id)}?${new URLSearchParams({ taskId })}`, { method: "PATCH", headers: json, body: JSON.stringify({ acknowledgeWrites: true }) });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.error || "无法解除文件锁定");
+    return data;
+  },
+  async setSubagentCommandApproval(id: string, taskId: string, commandApproval: CommandApprovalMode | null): Promise<{ task: TaskRecord }> {
+    const r = await call(`${subagentUrl(id)}?${new URLSearchParams({ taskId })}`, { method: "PATCH", headers: json, body: JSON.stringify({ commandApproval }) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.error || "无法保存线程命令权限");
     return data;
   },
   async workflowEvents(id: string, workflowId: string, after: number, signal: AbortSignal, taskId?: string): Promise<{ events: Array<Record<string, unknown>>; nextAfter: number }> {
@@ -339,7 +350,7 @@ export class ChatHistoryConflict extends Error {}
 
 /** 发送消息并逐个回调 AgentEvent；返回在 signal 中止或流结束时 resolve */
 export async function streamChat(
-  body: { sessionId?: string; message?: string; truncateFrom?: string; projectId?: string; revision?: number; queuedId?: string; modelSelection?: AgentModelSelection; multiAgent?: boolean },
+  body: { sessionId?: string; message?: string; truncateFrom?: string; projectId?: string; revision?: number; queuedId?: string; modelSelection?: AgentModelSelection; multiAgent?: boolean; commandApproval?: CommandApprovalMode },
   onEvent: (e: AgentEvent) => void,
   signal: AbortSignal,
 ) {

@@ -4,7 +4,8 @@ import type { PointerEvent as ReactPointerEvent, KeyboardEvent as ReactKeyboardE
 import type { Settings } from "../../../../protocol/src/lib/settings";
 import type { ConversationView } from "../chat/ChatPane";
 import {
-  CHAT_WIDTH_RATIO,
+  calcChatComposerTarget,
+  calcChatThreadTarget,
   clampSidebarWidth,
   SIDEBAR_DEFAULT,
   SIDEBAR_MAX,
@@ -109,7 +110,8 @@ export function useWorkspaceLayout(params: {
   };
 
   const chatReferenceWidth = winW - (leftOpen && winW > 900 ? sidebarWidth : 0);
-  const chatThreadTarget = Math.max(480, chatReferenceWidth * CHAT_WIDTH_RATIO[chatWidth]);
+  const chatThreadTarget = calcChatThreadTarget(chatReferenceWidth, chatWidth);
+  const chatComposerTarget = calcChatComposerTarget(chatReferenceWidth);
 
   const saveSidebarWidth = (width: number) => {
     const next = clampSidebarWidth(width, sidebarLimit);
@@ -208,5 +210,6 @@ export function useWorkspaceLayout(params: {
     startResize,
     resizing,
     chatThreadTarget,
+    chatComposerTarget,
   };
 }

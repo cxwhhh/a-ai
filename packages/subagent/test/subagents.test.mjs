@@ -143,6 +143,41 @@ test("控制台 modelOverride 覆盖与单文件微调（revision）正常工作
     assert.equal(cleared.status, "completed");
     assert.equal(usedDefaultAfterClear, true);
     assert.equal(cleared.contract.modelOverride, undefined);
+
+    // 验证线程级 commandApproval 在启动、续聊、动态更新与清空时的持久化行为
+    const ownership = load("packages/subagent/subagent-recovery/src/ownership-claim.ts");
+    const withApproval = await service.start(
+      { task: "带权限启动", access: "readonly", commandApproval: "auto" },
+      { ...owner, workspace, provider: { id: "p", async *stream() { yield reply("ok"); yield done; } }, disabled: {} },
+      { runId: "ap1", inputId: "ap1" },
+    ).finished;
+    assert.equal(withApproval.contract.commandApproval, "auto");
+    assert.equal(ownership.getSubagentCommandApproval(owner, withApproval.id), "auto");
+
+    const updated = ownership.setSubagentCommandApproval(owner, withApproval.id, "ask");
+    assert.equal(updated.contract.commandApproval, "ask");
+    assert.equal(ownership.getSubagentCommandApproval(owner, withApproval.id), "ask");
+
+    const continuedAuto = await service.continueTask(
+      "继续并切回 auto",
+      undefined,
+      { ...owner, workspace, provider: { id: "p", async *stream() { yield reply("ok"); yield done; } }, disabled: {} },
+      { runId: "ap2", inputId: "ap2", retryOf: withApproval.id },
+      undefined,
+      "auto",
+    ).finished;
+    assert.equal(continuedAuto.contract.commandApproval, "auto");
+
+    const clearedApproval = await service.continueTask(
+      "清空覆盖恢复继承",
+      undefined,
+      { ...owner, workspace, provider: { id: "p", async *stream() { yield reply("ok"); yield done; } }, disabled: {} },
+      { runId: "ap3", inputId: "ap3", retryOf: continuedAuto.id },
+      undefined,
+      null,
+    ).finished;
+    assert.equal(clearedApproval.contract.commandApproval, undefined);
+    assert.equal(ownership.getSubagentCommandApproval(owner, clearedApproval.id), undefined);
   } finally {
     Object.assign(builtins, saved);
   }

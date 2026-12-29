@@ -1,4 +1,5 @@
-import { deleteSession, getSession, renameSession, setMultiAgent } from "../../../../../../../packages/storage/src/store";
+import { deleteSession, getSession, renameSession, setMultiAgent, setSessionCommandApproval } from "../../../../../../../packages/storage/src/store";
+import { isCommandApprovalMode } from "../../../../../../../packages/protocol/src/lib/settings";
 import type { RouteContext } from "../../../../router";
 import { moveSession } from "../../../../../../../packages/application/projects/src/projects";
 import { currentUser, notFound, unauthorized } from "../../../../../../../packages/application/users/src/auth";
@@ -35,7 +36,7 @@ export async function GET(req: Request, { params, runtime }: Ctx) {
 export async function PATCH(req: Request, { params, runtime }: Ctx) {
   const user = await currentUser(req);
   if (!user) return unauthorized();
-  const body = ((await req.json().catch(() => null)) ?? {}) as { title?: string; projectId?: string | null; archived?: unknown; modelSelection?: unknown; multiAgent?: unknown };
+  const body = ((await req.json().catch(() => null)) ?? {}) as { title?: string; projectId?: string | null; archived?: unknown; modelSelection?: unknown; multiAgent?: unknown; commandApproval?: unknown };
   const id = (await params).id;
   if (typeof body.archived === "boolean") {
     const result = setArchive((sid, uid) => runtime.agents.get(sid, uid), "session", id, user.id, body.archived,
@@ -54,6 +55,14 @@ export async function PATCH(req: Request, { params, runtime }: Ctx) {
     if (!session) return notFound();
     if (session.projectId) return Response.json({ error: "项目会话自动使用多 Agent 协作" }, { status: 409 });
     return setMultiAgent(id, user.id, body.multiAgent) ? Response.json({ multiAgent: body.multiAgent }) : notFound();
+  }
+  if (body.commandApproval !== undefined) {
+    if (body.commandApproval !== null && !isCommandApprovalMode(body.commandApproval)) {
+      return Response.json({ error: "命令权限模式无效" }, { status: 400 });
+    }
+    return setSessionCommandApproval(id, user.id, body.commandApproval)
+      ? Response.json({ commandApproval: body.commandApproval })
+      : notFound();
   }
   // { projectId }：移进项目 / 移出项目（null）
   if (Object.hasOwn(body, "projectId")) return moveSession(id, body.projectId || null, user.id) ? Response.json({ ok: true }) : notFound();
