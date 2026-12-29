@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { TaskMachine, transitions, compareProjection } from "../src/task-machine.ts";
+import { TaskMachine, transitions, transitionNotes, compareProjection } from "../src/task-machine.ts";
 
 const step = (task, event, facts = {}) => TaskMachine.reduce(Object.freeze(task), event, {
   now: 10, version: task.taskVersion, epoch: task.epoch, attemptId: task.activeAttemptId, ...facts,
@@ -10,19 +9,19 @@ const fresh = TaskMachine.initial(100);
 const ready = step(fresh, "inputs_ready", { verified: true });
 const active = step(ready, "claim", { attemptId: "a", authorized: true, budget: true });
 
-test("与 P0 的 36 条规则逐条一致，12 个状态、63 组合法转换，所有非法组合拒绝", () => {
-  const doc = readFileSync(new URL("../../../../docs/architecture/subagent-12-state.md", import.meta.url), "utf8");
-  const rows = doc.split("<!-- transitions:start -->")[1].split("<!-- transitions:end -->")[0].trim().split("\n").slice(2);
+test("36 条转换规则与说明完备，12 个状态、63 组合法转换，所有非法组合拒绝", () => {
+  const events = Object.keys(transitions);
   const states = new Set(Object.values(transitions).map(([, to]) => to));
   assert.equal(states.size, 12);
-  assert.equal(rows.length, 36);
-  assert.equal(Object.keys(transitions).length, 36);
+  assert.equal(events.length, 36);
+  assert.equal(Object.keys(transitionNotes).length, 36);
   let count = 0;
-  for (const row of rows) {
-    const [, from, event, to] = row.split("|").map(x => x.trim());
-    assert.deepEqual(transitions[event], [from.split(" "), to]);
+  for (const event of events) {
+    assert.equal(typeof transitionNotes[event], "string");
+    assert.ok(transitionNotes[event].trim().length > 0, `缺少规则说明: ${event}`);
+    const [from] = transitions[event];
     for (const state of states) {
-      if (from.split(" ").includes(state)) count++;
+      if (from.includes(state)) count++;
       else assert.throws(() => step({ ...fresh, state }, event), /转换被拒绝/);
     }
   }

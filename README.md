@@ -119,4 +119,4 @@ Linux 测试机安装开发依赖、构建沙箱镜像后，在仓库根目录�
 
 开发检查使用 `pnpm typecheck` 和 `pnpm test`。其中 `pnpm test` 会先构建，再运行行为测试。
 
-[文档总览](./docs/README.md) · [学习笔记](./docs/journal/学习笔记.md) · [Agent 评测方法与综合测试用例](./docs/guides/agent-evaluation.md) · [第三方组件说明](./THIRD_PARTY_NOTICES.md)
+[文档总览](./docs/README.md) · [学习笔记](./docs/journal/学习笔记.md) · [Agent 评测方法与综合测试用例](./docs/evals/agent-evaluation-e01.md) · [第三方组件说明](./THIRD_PARTY_NOTICES.md)

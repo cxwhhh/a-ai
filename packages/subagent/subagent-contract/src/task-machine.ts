@@ -42,6 +42,46 @@ export const transitions = {
 
 export type TaskEvent = keyof typeof transitions;
 export type TaskState = typeof transitions[TaskEvent][1];
+
+/** 每条转换规则的守卫与同事务动作说明；文档生成脚本直接消费此常量，避免源码与 Markdown 表格漂移。 */
+export const transitionNotes: Readonly<Record<TaskEvent, string>> = {
+  inputs_ready: "输入版本满足且仍在有效计划内，登记就绪时间",
+  inputs_lost: "领取前发生改图或上游撤回，移出就绪索引",
+  impossible: "必要条件已无解且没有合格替代，记录缺口",
+  claim: "工作流 active，授权和预算充足，资源预留有效，创建唯一尝试与执行代次",
+  park: "持久化等待原因、签名、续步位置及期限，释放模型槽",
+  resume_step: "同一尝试收到对应事件，续步位置为执行，重新申请所需配额",
+  resume_check: "同一尝试收到最终输入或核验资源，续步位置为验收",
+  candidate: "冻结候选、证据及输入版本，释放模型槽",
+  accepted: "当前输入、写后验证和全部必需验收均通过，完成尝试并发布正式输出",
+  repair: "可在原尝试中补证，扣除剩余步骤，不得重新分配预算",
+  retryable: "有活动尝试，原执行已安全清理，结算该尝试并登记持久退避时间",
+  retry_due: "无活动尝试，原退避已到期，重新检查输入和权限",
+  invalidated: "有活动尝试，换版后只读计算已停止且仍有重算预算，旧尝试记 superseded，丢弃临时推导，保留预算扣减",
+  needs_review: "已停止并保存检查点，需要补充材料、审批改变或人工核验",
+  exhausted: "不可重试或预算不足，终结原尝试，记录原因",
+  resolved: "指定阻塞已解决且有证据，重新求值，不直接成功",
+  pause_idle: "无有效尝试，保存原阻塞与输入版本，移除调度资格",
+  pause_backoff: "仅无尝试的退避等待，保留原退避截止时间",
+  resume: "显式恢复，仍在期限内，重查阻塞、退避、授权及输入",
+  backoff_pending: "暂停前的退避尚未到期，无活动尝试",
+  cancel_idle: "无有效尝试，删除本次等待，不删除证据、写入记录与隔离标志",
+  cancel_backoff: "无有效尝试，撤销退避计时",
+  omit: "当前版本明确舍弃，必需交付已被替代或该分支可选",
+  deadline_idle: "无尝试且绝对期限已到，保留 timeout 原因",
+  deadline_backoff: "无活动尝试，退避期间绝对期限已到",
+  stop: "有活动尝试，记录 pause、cancel、timeout 或 replan 意图，禁止新外部动作",
+  paused_safe: "暂停意图仍有效，保存可续检查点，关闭原尝试",
+  cancelled_safe: "取消有效且已确认清理，关闭原尝试",
+  timed_out_safe: "期限耗尽且清理完成，记录超时",
+  replaced_safe: "已停止且新版本批准舍弃原节点",
+  cleanup_uncertain: "外部结果不明，保留停止意图、隔离路径和人工核验要求，撤销执行代次",
+  reconciled_cancel: "原意图为取消且已核对外部作用，禁止重新执行",
+  reconciled_pause: "原意图为暂停且已核对完成，仍需显式恢复",
+  abandoned: "无可接受修复方案或预算，保留外部风险隔离记录",
+  owner_lost_safe: "有旧执行者，原尝试记 interrupted，后台允许安全接管且有预算",
+  owner_lost_risky: "有旧执行者，未交接、待核验或需用户明确恢复，先撤销旧代次",
+};
 export type StopIntent = "pause" | "cancel" | "timeout" | "replan";
 export type WaitKind = "capacity" | "approval" | "message" | "final_input" | "write_lock" | "user_input";
 export interface MachineTask {

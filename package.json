@@ -9,6 +9,8 @@
     "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.local dist/server/server.mjs",
     "typecheck": "tsc -p vendor/tsconfig.json && tsc --noEmit",
     "check:dependencies": "node --experimental-strip-types scripts/check-dependencies.ts",
+    "docs:generate": "node --experimental-strip-types scripts/generate-docs.ts",
+    "check:docs": "node --experimental-strip-types scripts/check-docs.ts",
     "test": "pnpm build && node --experimental-strip-types --test \"tests/*.test.mjs\" \"packages/**/test/*.test.mjs\" \"apps/**/test/*.test.mjs\" \"vendor/cordis/tests/*.test.mjs\"",
     "electron:prepare": "node scripts/electron-prepare.mjs",
     "electron:dev": "pnpm build && node scripts/electron-prepare.mjs && electron .",

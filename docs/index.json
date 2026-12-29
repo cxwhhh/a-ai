@@ -1,0 +1,718 @@
+{
+  "schema_version": 1,
+  "generated_by": "scripts/generate-docs.ts",
+  "ai_protocol": {
+    "default_filter": "status == 'current' && truth_source == true",
+    "ignore_by_default": [
+      "superseded",
+      "archived",
+      "proposed",
+      "external"
+    ],
+    "source_of_truth_order": [
+      "TypeScript source",
+      "docs/_generated/*",
+      "docs/domains/*/SPEC.md",
+      "docs/adr/* (status=current)"
+    ]
+  },
+  "generated": [
+    {
+      "path": "docs/_generated/protocol-types.md",
+      "title": "Protocol 导出类型与常量字典",
+      "source": "packages/protocol/src/**/*.ts"
+    },
+    {
+      "path": "docs/_generated/subagent-transitions.md",
+      "title": "Subagent 12 态 36 规则状态机表",
+      "source": "packages/subagent/subagent-contract/src/task-machine.ts"
+    },
+    {
+      "path": "docs/_generated/http-routes.md",
+      "title": "服务端 HTTP 路由清单",
+      "source": "apps/server/src/routes.ts"
+    },
+    {
+      "path": "docs/_generated/tool-catalog.md",
+      "title": "内置工具注册表与策略目录",
+      "source": "packages/tool-runtime/src/index.ts"
+    }
+  ],
+  "by_package": {
+    "apps/cli": [
+      "docs/domains/overview/SPEC.md"
+    ],
+    "apps/desktop": [
+      "docs/domains/overview/SPEC.md",
+      "docs/domains/ui/SPEC.md"
+    ],
+    "apps/server": [
+      "docs/adr/ADR-0004-right-panel-browser.md",
+      "docs/domains/overview/SPEC.md",
+      "docs/domains/storage/SPEC.md"
+    ],
+    "apps/web": [
+      "docs/domains/overview/SPEC.md",
+      "docs/domains/ui/SPEC.md"
+    ],
+    "evals": [
+      "docs/evals/agent-evaluation-e01.md",
+      "docs/evals/multi-agent-acceptance-t01-t07.md"
+    ],
+    "packages/agent-core": [
+      "docs/domains/overview/SPEC.md"
+    ],
+    "packages/agent-loop": [
+      "docs/domains/agent-loop/SPEC.md"
+    ],
+    "packages/agent-registry": [
+      "docs/domains/overview/SPEC.md"
+    ],
+    "packages/application": [
+      "docs/domains/agent-loop/SPEC.md"
+    ],
+    "packages/context-engine": [
+      "docs/domains/context/SPEC.md"
+    ],
+    "packages/conversation-trace": [
+      "docs/domains/agent-loop/SPEC.md"
+    ],
+    "packages/llm": [
+      "docs/adr/ADR-0003-model-driven-v2.md",
+      "docs/domains/agent-loop/SPEC.md"
+    ],
+    "packages/memory": [
+      "docs/domains/context/SPEC.md"
+    ],
+    "packages/permissions": [
+      "docs/domains/runtime/SPEC.md"
+    ],
+    "packages/protocol": [
+      "docs/adr/ADR-0003-model-driven-v2.md",
+      "docs/adr/ADR-0004-right-panel-browser.md",
+      "docs/domains/context/SPEC.md"
+    ],
+    "packages/runtime": [
+      "docs/domains/subagent/SPEC.md"
+    ],
+    "packages/sandbox": [
+      "docs/domains/runtime/SPEC.md"
+    ],
+    "packages/scheduler": [
+      "docs/domains/overview/SPEC.md"
+    ],
+    "packages/session": [
+      "docs/domains/storage/SPEC.md"
+    ],
+    "packages/session-projection": [
+      "docs/domains/overview/SPEC.md"
+    ],
+    "packages/skills": [
+      "docs/domains/agent-loop/SPEC.md"
+    ],
+    "packages/storage": [
+      "docs/adr/ADR-0002-workflow-state-machine.md",
+      "docs/domains/storage/SPEC.md"
+    ],
+    "packages/storage-manager": [
+      "docs/domains/storage/SPEC.md"
+    ],
+    "packages/subagent": [
+      "docs/adr/ADR-0002-workflow-state-machine.md",
+      "docs/adr/ADR-0003-model-driven-v2.md",
+      "docs/domains/subagent/SPEC.md",
+      "docs/evals/multi-agent-acceptance-t01-t07.md"
+    ],
+    "packages/system-prompt": [
+      "docs/domains/context/SPEC.md"
+    ],
+    "packages/telemetry": [
+      "docs/domains/overview/SPEC.md"
+    ],
+    "packages/terminal-runtime": [
+      "docs/domains/runtime/SPEC.md"
+    ],
+    "packages/tool-runtime": [
+      "docs/domains/runtime/SPEC.md"
+    ],
+    "packages/tools": [
+      "docs/domains/runtime/SPEC.md"
+    ],
+    "packages/ui": [
+      "docs/adr/ADR-0003-model-driven-v2.md",
+      "docs/adr/ADR-0004-right-panel-browser.md",
+      "docs/domains/ui/SPEC.md"
+    ],
+    "packages/verifier": [
+      "docs/domains/agent-loop/SPEC.md"
+    ],
+    "packages/workspace": [
+      "docs/domains/runtime/SPEC.md"
+    ],
+    "vendor/cordis": [
+      "docs/domains/overview/SPEC.md"
+    ]
+  },
+  "documents": [
+    {
+      "path": "docs/domains/agent-loop/SPEC.md",
+      "title": "Agent Loop 与思考摘要（CoT 压缩）工程规范",
+      "domain": "agent-loop",
+      "kind": "spec",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/agent-loop",
+        "packages/llm",
+        "packages/verifier",
+        "packages/conversation-trace",
+        "packages/application",
+        "packages/skills"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/domains/context/SPEC.md",
+      "title": "上下文工程、共享协议与分页回读工程规范",
+      "domain": "context",
+      "kind": "spec",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/context-engine",
+        "packages/protocol",
+        "packages/memory",
+        "packages/system-prompt"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/domains/overview/SPEC.md",
+      "title": "A.ai 系统全景与整体架构规范（Overview）",
+      "domain": "overview",
+      "kind": "spec",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "apps/server",
+        "apps/web",
+        "apps/desktop",
+        "apps/cli",
+        "packages/agent-core",
+        "packages/agent-registry",
+        "packages/scheduler",
+        "packages/session-projection",
+        "packages/telemetry",
+        "vendor/cordis"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/domains/runtime/SPEC.md",
+      "title": "工具运行时、终端执行、沙箱与联网代理工程规范",
+      "domain": "runtime",
+      "kind": "spec",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/tool-runtime",
+        "packages/tools",
+        "packages/terminal-runtime",
+        "packages/sandbox",
+        "packages/permissions",
+        "packages/workspace"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/domains/storage/SPEC.md",
+      "title": "SQLite 存储、产出物库聚合与服务端路由工程规范",
+      "domain": "storage",
+      "kind": "spec",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/storage",
+        "packages/session",
+        "packages/storage-manager",
+        "apps/server"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/domains/subagent/SPEC.md",
+      "title": "Subagent 与项目工作线程工程规范",
+      "domain": "subagent",
+      "kind": "spec",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/subagent",
+        "packages/runtime"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/domains/ui/SPEC.md",
+      "title": "工作台 UI、显式状态机与右栏网页浏览工程规范",
+      "domain": "ui",
+      "kind": "spec",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/ui",
+        "apps/web",
+        "apps/desktop"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/history/2026-12-29-reasoning-summary-cot.md",
+      "title": "思考摘要（CoT 压缩）初版架构与参考（2026-12-29 历史档案）",
+      "domain": "agent-loop",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/agent-loop/SPEC.md",
+      "packages": [
+        "packages/llm",
+        "packages/agent-loop",
+        "packages/conversation-trace"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/history/2026-12-29-shared-composer-and-file-navigation.md",
+      "title": "共享流式输入单按钮与右侧目录导航文件定位（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": [
+        "packages/ui"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/history/2026-12-29-subagent-project-thread-dual-track.md",
+      "title": "Subagent 与项目线程双轨隔离、权限覆盖与产出物库治理（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent",
+        "packages/agent-loop",
+        "packages/storage",
+        "packages/ui"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/rfcs/RFC-0004-subagent-vs-project-thread-split.md",
+      "title": "RFC-0004 · Subagent 与项目线程物理双轨拆分",
+      "domain": "subagent",
+      "kind": "rfc",
+      "status": "proposed",
+      "truth_source": false,
+      "packages": [
+        "packages/subagent",
+        "packages/agent-loop",
+        "packages/ui",
+        "apps/server"
+      ],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/adr/ADR-0003-model-driven-v2.md",
+      "title": "ADR-0003 · 模型驱动极简子 Agent V2 与 1:1 模型强度路由",
+      "domain": "subagent",
+      "kind": "adr",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/subagent",
+        "packages/llm",
+        "packages/ui",
+        "packages/protocol"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/adr/ADR-0004-right-panel-browser.md",
+      "title": "ADR-0004 · 右栏真实网页浏览的承载方式",
+      "domain": "ui",
+      "kind": "adr",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/ui",
+        "apps/server",
+        "packages/protocol"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/evals/multi-agent-acceptance-t01-t07.md",
+      "title": "多 Agent 测试题与验收标准（T01–T07）",
+      "domain": "evals",
+      "kind": "eval",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "evals",
+        "packages/subagent"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-linux-bwrap-and-host-proxy.md",
+      "title": "Linux bwrap 沙箱与宿主联网代理双层解耦（历史档案）",
+      "domain": "runtime",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/runtime/SPEC.md",
+      "packages": [
+        "packages/sandbox",
+        "packages/terminal-runtime",
+        "packages/tools"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-read-budget-and-evidence-readback.md",
+      "title": "读取工具内联预算与上下文回读机制（aeed17d 历史档案）",
+      "domain": "context",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/context/SPEC.md",
+      "packages": [
+        "packages/context-engine",
+        "packages/tools",
+        "packages/storage",
+        "packages/subagent"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-right-panel-browser-detail.md",
+      "title": "右栏真实网页浏览承载决策、架构与接口（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": [
+        "packages/ui",
+        "apps/server",
+        "packages/protocol"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-subagent-console-and-composer-menu.md",
+      "title": "子 Agent 管理页与子对话菜单提示交互（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": [
+        "packages/ui"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-subagent-v2-detail.md",
+      "title": "模型驱动极简子 Agent V2 与 1:1 模型强度路由（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent",
+        "packages/llm",
+        "packages/ui"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/rfcs/RFC-0003-right-panel-ux-refactor.md",
+      "title": "RFC-0003 · 右侧工作区子 Agent 与产出物 UX 重构方案",
+      "domain": "ui",
+      "kind": "rfc",
+      "status": "proposed",
+      "truth_source": false,
+      "packages": [
+        "packages/ui"
+      ],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-26-subagent-feedback-loop-and-budgets.md",
+      "title": "交付依赖、同批联调反馈与运行期额度优化（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-26"
+    },
+    {
+      "path": "docs/history/2026-12-26-workbench-thread-view.md",
+      "title": "右侧工作台线程视图与写锁核对接入（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": [
+        "packages/ui"
+      ],
+      "updated": "2026-12-26"
+    },
+    {
+      "path": "docs/adr/ADR-0002-workflow-state-machine.md",
+      "title": "ADR-0002 · 工作流纯状态机与交付责任分层（S-013）",
+      "domain": "subagent",
+      "kind": "adr",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "packages/subagent",
+        "packages/storage"
+      ],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-project-architecture-overview.md",
+      "title": "A.ai 项目全景与架构指南（2026-12-25 复核版）",
+      "domain": "context",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/context/SPEC.md",
+      "packages": [
+        "packages/context-engine",
+        "packages/protocol"
+      ],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-subagent-code-review-and-analysis.md",
+      "title": "子智能体源码审查与多智能体架构深度分析（cbfd0f0）",
+      "domain": "subagent",
+      "kind": "postmortem",
+      "status": "archived",
+      "truth_source": false,
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-subagent-workflow-rollout-and-slow-gateway.md",
+      "title": "工作流引擎落地、稳定化、慢网关与跨批目标治理（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent",
+        "packages/llm"
+      ],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-terminal-runtime-baseline.md",
+      "title": "终端运行时执行目录、探测与后台终端基线（历史档案）",
+      "domain": "runtime",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/runtime/SPEC.md",
+      "packages": [
+        "packages/terminal-runtime",
+        "packages/sandbox"
+      ],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-tool-runtime-baseline.md",
+      "title": "工具运行时主轮派发与验证证据基线（历史档案）",
+      "domain": "runtime",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/runtime/SPEC.md",
+      "packages": [
+        "packages/tool-runtime",
+        "packages/tools",
+        "packages/verifier"
+      ],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/adr/ADR-0001-subagent-core-foundations.md",
+      "title": "ADR-0001 · Subagent 初版基础决策（S-001 至 S-012）",
+      "domain": "subagent",
+      "kind": "adr",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/adr/ADR-0003-model-driven-v2.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/history/2026-12-24-subagent-async-delegation-and-recovery.md",
+      "title": "异步委派、编排写锁、子执行引擎与 SQLite 安全恢复（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/history/2026-12-24-subagent-p0-workflow-and-planning.md",
+      "title": "多 Agent 工作流 P0 规划与 S-013 设计决策（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/history/2026-12-24-subagent-state-machine-spec.md",
+      "title": "任务状态机 12 态转换表与等待协议（历史原稿）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/_generated/subagent-transitions.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/rfcs/RFC-0002-long-running-autonomous-agent.md",
+      "title": "RFC-0002 · 长时自主智能体运行架构探讨",
+      "domain": "agent-loop",
+      "kind": "rfc",
+      "status": "proposed",
+      "truth_source": false,
+      "packages": [
+        "packages/agent-loop",
+        "packages/scheduler",
+        "packages/runtime"
+      ],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/history/2026-12-13-subagent-guardrails-v1.md",
+      "title": "Subagent V1 能力范围、上下文边界与防循环护栏（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-13"
+    },
+    {
+      "path": "docs/history/2026-12-02-subagent-brute-force-28-bugs.md",
+      "title": "Subagent 暴力测试 28 道经典 Bug 与四轮修复复盘",
+      "domain": "subagent",
+      "kind": "postmortem",
+      "status": "archived",
+      "truth_source": false,
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-02"
+    },
+    {
+      "path": "docs/history/2026-12-02-subagent-v1-api-baseline.md",
+      "title": "Subagent V1 基础 API 数据字典与函数测试索引（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-02"
+    },
+    {
+      "path": "docs/history/2026-12-02-subagent-v1-overview.md",
+      "title": "Subagent V1 架构总览与 S-001~S-010 决策（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": [
+        "packages/subagent"
+      ],
+      "updated": "2026-12-02"
+    },
+    {
+      "path": "docs/external/dsh/2026-11-06-DSH项目全景分析与Agent能力研究.md",
+      "title": "DSH 项目全景分析与 Agent 能力研究（外部只读参考）",
+      "domain": "external",
+      "kind": "external",
+      "status": "external",
+      "truth_source": false,
+      "packages": [],
+      "updated": "2026-11-06"
+    },
+    {
+      "path": "docs/evals/agent-evaluation-e01.md",
+      "title": "Agent 评测方法与综合测试用例（E01）",
+      "domain": "evals",
+      "kind": "eval",
+      "status": "current",
+      "truth_source": true,
+      "packages": [
+        "evals"
+      ],
+      "updated": "2026-10-28"
+    },
+    {
+      "path": "docs/rfcs/RFC-0001-harness-roadmap.md",
+      "title": "RFC-0001 · A.ai Harness 改进路线图",
+      "domain": "runtime",
+      "kind": "rfc",
+      "status": "proposed",
+      "truth_source": false,
+      "packages": [
+        "packages/tool-runtime",
+        "packages/terminal-runtime",
+        "packages/agent-loop"
+      ],
+      "updated": "2026-10-23"
+    }
+  ]
+}

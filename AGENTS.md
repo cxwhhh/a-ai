@@ -12,154 +12,90 @@
 - 若涉及现有专项方案，同步对应方案的进度和验收状态。尚未实现的建议不能标成完成。
 - 本规则适用于 Claude、Codex 和其他参与本项目的编码 Agent。当前用户对任务范围的明确要求优先。
 
-## 技术文档与架构知识库维护规范
+## 技术文档与架构知识库维护规范（AI-Native 三层架构）
 
-项目采用源码与技术文档同步维护的开发模式。所有开发者及 AI Coding Agent 在新增功能、修复缺陷、重构模块或调整架构时，必须检查相关技术文档是否需要同步更新。禁止仅修改源码而导致技术文档、接口定义、架构图与实际实现不一致。
+项目采用「**TypeScript 源码唯一事实源 + 三层解耦文档 + 脚本自动生成 + CI 门禁校验**」的维护模式。
 
-### 1. 文档目录与职责
+### 1. 文档三层结构与职责
 
-统一在 `docs/` 下维护以下技术文档（总入口见 `docs/README.md`）：
+| 层级 | 目录 / 文件 | 职责与修改规则 |
+| --- | --- | --- |
+| **机器与人类入口** | `docs/index.json`、`docs/README.md` | 由 `pnpm docs:generate` **自动生成，禁止手改**。 |
+| **层 1 · 现行真相源** | `docs/domains/{overview,agent-loop,context,subagent,runtime,ui,storage}/SPEC.md` | 顶层全景 + 6 大核心域现行工程规范（**只描述今天线上跑着的代码**，覆盖更新，**不设行数上限，越详尽越准确越好**）。必须按下方「`SPEC.md` 八段工程级编写模板」写透模块地图、多张高密度 Mermaid 图（拓扑 + 时序 + 状态/ER）、调用链、并发/锁/事务、失败恢复与已知坑；**禁止手抄可由脚本提取的 TS 字段表、HTTP 路由表或工具表**。 |
+| **层 2 · 机器生成参考** | `docs/_generated/{protocol-types,subagent-transitions,http-routes,tool-catalog}.md` | 由 `scripts/generate-docs.ts` 直接从源码 AST / `task-machine.ts` 提取，**禁止手改**；源码变化后重跑 `pnpm docs:generate`。 |
+| **层 3a · 架构决策** | `docs/adr/ADR-NNNN-<slug>.md` | 只增不改；新决策替代旧决策时，将旧 ADR `status` 改为 `superseded` 并填写 `superseded_by`。 |
+| **层 3b · 目标提案** | `docs/rfcs/RFC-NNNN-<slug>.md` | 尚未全部落地的方案（`status: proposed`, `truth_source: false`）；权威双轨拆分目标定义见 `docs/rfcs/RFC-0004-subagent-vs-project-thread-split.md`。**严禁将未实现能力混写进 `SPEC.md`**。 |
+| **层 3c · 评测与题库** | `docs/evals/*.md` | `E01`、`T01–T07` 等现行评测规范与验收标准（`status: current`）。 |
+| **层 3d · 历史档案** | `docs/history/*.md` | 历史按日期演进记录与故障复盘（`status: superseded \| archived`, `truth_source: false`），只读仅供溯源。 |
+| **静态图件 / 外部参考** | `docs/diagrams/`、`docs/external/dsh/` | 静态里程碑图件归档（日常改动默认使用文内 Mermaid，不再强制重画 3600px PNG）；DSH 外部调研严格只读（`truth_source: false`）。 |
+| **保留未动目录** | `docs/journal/`、`docs/archives/ui-experiments/`、`docs/assets/{icons,readme}/` | 开发日志/学习笔记、前端实验品、图标库与根 `README.md` 截图，均原位保留。 |
 
-- `docs/reference/`：模块接口参考、字段数据字典、类与函数索引、测试索引。
-- `docs/architecture/`：模块职责、源码结构、依赖关系、函数调用链、数据流、状态机及底层运行机制。
-- `docs/adr/`：架构决策记录，包括设计背景、候选方案、最终方案、设计理由、优缺点与适用边界。
-- `docs/diagrams/`：模块架构图、调用链图、时序图、状态机图、数据结构图及底层运行机制图。
-- `docs/guides/`：全局指南与规划文档（`architecture-overview.md`、`harness-roadmap.md`、`agent-evaluation.md`、`subagent-guide.md`）。
-- `docs/journal/`：开发记录目录，包含 `docs/journal/学习笔记.md`（技术原理、设计思路、问题分析与经验总结）与 `docs/journal/更新日志.md`（实际代码变更、问题修复、重构内容及验证结果）。
-- `docs/archives/`：只读归档与沉淀区，包含 `conversations/`（按分支名保留全部对话归档目录）、`research/`（外部调研与复盘）、`ui-experiments/`（前端实验预览与片段）。
-- `docs/assets/`：统一视觉与静态资产（`readme/`、`icons/`、`architecture/`、`dsh-research/`）。
+### 2. AI 强制检索协议与 Frontmatter 规范
 
-各模块原则上独立维护文档，禁止将所有模块的接口、字段与架构说明集中堆积在单个文件中。
+- 检索项目文档时，**先读 `docs/index.json`**，默认只加载 `status: "current"` 且 `truth_source: true`、命中目标 `packages` 的 `docs/domains/*/SPEC.md` 与对应 `docs/_generated/*.md`。
+- **严禁**将 `status: "superseded"`、`archived`、`proposed`（RFC）或 `external`（DSH）文档当作现行源码实现。
+- 所有手写文档（除 `docs/journal/` 外）顶部必须包含单层 YAML Frontmatter：`title`、`domain`、`kind`、`status`、`truth_source`、`packages`、`updated`（被替代时必填 `superseded_by`）。
 
-#### 文档检索入口与路径迁移对照（2026-12-29）
+### 3. 每次更新后写入路由表（写到哪个区域 · 写什么内容 · 禁写什么）
 
-所有编码 Agent 检索项目文档时，先查 `docs/README.md` 总导航，再进入对应子目录；历史记录、旧对话或旧注释中出现的旧路径均按下表映射到现行路径，不得按旧路径新建重复文件：
+| 变更类型 | 必须写入的目标位置与章节 | 必须写入的具体内容 | 禁止写入 / 必跑命令 |
+| --- | --- | --- | --- |
+| **1. 日常 Bug 修复 / 小功能 / 样式微调** | ① `docs/journal/更新日志.md`（末尾追加）<br>② `docs/journal/学习笔记.md`（末尾追加） | 日期、触发条件、设计取舍、逐文件改动清单、行为变化、验证命令与结果、数据/兼容/回退影响及已知限制；学习笔记补充原理、例子与模块配合。 | 不新建分支日文档；若同时改了 `protocol`/路由/工具/`task-machine.ts`，必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **2. 改动协议 / 路由 / 内置工具 / 状态机**（`packages/protocol`、`apps/server/src/routes*`、`packages/tools`、`task-machine.ts`） | 仅改源码注释/JSDoc 与 `transitionNotes`（然后生成 `docs/_generated/*`） | 在 TS 源码本身写清字段语义、默认值、兼容行为及状态转换守卫说明（`task-machine.ts` 的 `transitionNotes`）。 | **严禁手改 `docs/_generated/*`**；必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **3. 改动模块架构 / 调用链 / 并发锁 / 取消 / 权限 / 存储 / 恢复机制** | 对应域 `docs/domains/<domain>/SPEC.md`（覆盖更新）<br>+ 按需同步 `更新日志.md` 与 `学习笔记.md` | 按四段更新：① **职责与文件级模块地图**（真实存在的源码路径与分工）；② **架构拓扑与时序/状态 Mermaid 图**（含异常/阻断/异步反馈流）；③ **核心不变量、并发/锁/事务/失败与恢复路径**（区分同步调用 vs 异步事件、控制流 vs 数据流、内存态 vs 持久化）；④ **已知坑与关联文档**。 | 禁止手抄全量 TS 字段表/函数列表；严禁把未实现设计写成已实现；必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **4. 重大架构选型或替代旧方案** | 新建 `docs/adr/ADR-NNNN-<slug>.md`；旧 ADR 改状态 | 背景、候选备选方案与对比、最终决策、收益/代价与适用边界；如替代旧决策，将旧 ADR 的 `status` 改为 `superseded` 并填写 `superseded_by`。 | 禁止直接删除或篡改旧 ADR 正文；必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **5. 尚未落地的目标架构或大方案** | 新建/更新 `docs/rfcs/RFC-NNNN-<slug>.md` | 目标设计、与现行源码的差异清单、分阶段实施切面、风险与验收条件；顶部标明 `status: proposed`、`truth_source: false`。 | **严禁混写进 `SPEC.md`**；必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **6. 新增 / 修改评测用例与验收标准** | `docs/evals/*.md`（对应题库文件） | 前置条件、提示词、标准答案、评分项、一票否决项及验证边界。 | 禁止把未执行的评测标记为已通过；必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **7. 禁止手改区 / 只读区** | — | — | **严禁手改** `docs/index.json`、`docs/README.md`、`docs/_generated/*`；**严禁修改** `docs/history/*`、`docs/external/*`、`docs/archives/ui-experiments/`、`docs/assets/{icons,readme}/` 的既有内容（除非用户明确要求）。 |
 
-| 旧路径 | 现行路径 |
+#### 代码包 → 域 `SPEC.md` 全仓精确映射表（4 Apps + 27 Packages + Vendor）
+
+| 代码包 / 目录 | 目标域文档 |
 | --- | --- |
-| `docs/更新日志.md` | `docs/journal/更新日志.md` |
-| `docs/学习笔记.md` | `docs/journal/学习笔记.md` |
-| `docs/A.ai项目全景与架构指南.md` | `docs/guides/architecture-overview.md` |
-| `docs/Harness改进路线图.md` | `docs/guides/harness-roadmap.md` |
-| `docs/Agent评测方法与综合测试用例.md` | `docs/guides/agent-evaluation.md` |
-| `docs/README-subagent.md` | `docs/guides/subagent-guide.md` |
-| `docs/a-ai-*`（5 个分支归档目录） | `docs/archives/conversations/a-ai-*`（保留全部 5 个分支目录及 `.gitkeep`） |
-| `docs/DSH项目全景分析与Agent能力研究.md` | `docs/archives/research/DSH项目全景分析与Agent能力研究.md` |
-| `docs/Subagent暴力测试10道经典Bug面试题与解决方案.md` | `docs/archives/research/Subagent暴力测试10道经典Bug面试题与解决方案.md` |
-| `docs/ui-previews/artifacts-apple-preview.html`、`docs/ui-snippets/毛玻璃分类卡片/` | `docs/archives/ui-experiments/`（重复的 `v2_restore.html` 已删除） |
-| `docs/images/` | `docs/assets/readme/` |
-| `docs/icons/agent-icons/` | `docs/assets/icons/agent-icons/` |
-| `docs/png/A.ai-*` | `docs/assets/architecture/` |
-| `docs/png/DSH_*` | `docs/assets/dsh-research/` |
+| `apps/cli`、`packages/agent-core`、`packages/agent-registry`、`packages/scheduler`、`packages/session-projection`、`packages/telemetry`、`vendor/cordis`、跨子系统全景 | `docs/domains/overview/SPEC.md` |
+| `packages/agent-loop`、`packages/llm`、`packages/verifier`、`packages/conversation-trace`、`packages/application`、`packages/skills` | `docs/domains/agent-loop/SPEC.md` |
+| `packages/context-engine`、`packages/protocol`、`packages/memory`、`packages/system-prompt` | `docs/domains/context/SPEC.md` |
+| `packages/subagent`、`packages/runtime` | `docs/domains/subagent/SPEC.md` |
+| `packages/tool-runtime`、`packages/tools`、`packages/terminal-runtime`、`packages/sandbox`、`packages/permissions`、`packages/workspace` | `docs/domains/runtime/SPEC.md` |
+| `packages/ui`、`apps/web`、`apps/desktop` | `docs/domains/ui/SPEC.md` |
+| `packages/storage`、`packages/session`、`packages/storage-manager`、`apps/server` | `docs/domains/storage/SPEC.md` |
 
-#### 文档内容调整与目录维护约束
+#### `SPEC.md` 超大型项目工程级编写模板（怎么写）
 
-- `docs/` 根目录严格仅保留 `README.md` 与 8 个规范子目录（`architecture`、`reference`、`adr`、`diagrams`、`guides`、`journal`、`archives`、`assets`），禁止继续在 `docs/` 根下平铺散文档或新建杂项目录。
-- 新增、移动、重命名或删除文档时，必须同步更新 `docs/README.md`，并检查受影响文档的相对链接（尤其是跨层移动时同步调整 `../` 深度）。
-- `docs/guides/` 统一使用英文文件名；`docs/journal/` 固定维护 `更新日志.md` 与 `学习笔记.md`（不改名、不拆分、不创建替代文件）。
-- `docs/archives/conversations/` 必须按分支名完整保留全部 5 个分支目录及 `.gitkeep`（`a-ai-feat-Security`、`a-ai-feat-subagent-recovery`、`a-ai-feat-ui`、`a-ai-main`、`a-ai-scan_entire_project`），新增重要对话归档放入对应分支子目录，禁止合并或删除空分支目录。
-- `docs/architecture/`、`docs/reference/`、`docs/adr/`、`docs/diagrams/` 保持现行四目录结构不动（特别注意：`packages/subagent/subagent-contract/test/task-machine.test.mjs` 直接依赖 `docs/architecture/subagent-12-state.md`）。
-- `docs/archives/` 下所有内容均为只读历史参考、外部调研或实验品，维护现行架构文档时不得将其误作当前源码真相源。
+所有 `docs/domains/<domain>/SPEC.md` **不设行数上限，越详尽、越贴近真实源码越好**，必须覆盖以下 8 个标准板块（严禁只写 5–10 行的空泛提纲）：
 
-#### 最新架构概念基线：Subagent vs 线程（2026-12-29 · 目标定义）
+1. **职责边界、非目标与依赖红线**：清晰写明本域负责什么、不负责什么、与其他域的调用方向及硬性依赖约束（例如客户端不得引用服务端模块）。
+2. **文件级源码地图**：表格列出本域所有关键源码的真实路径（反引号包裹，`scripts/check-docs.ts` 会实盘校验）、核心导出符号、职责与上下游依赖。
+3. **架构拓扑与端到端流程图（至少 2–3 张高密度多色 Mermaid 图）**：
+   - 必须包含：**系统/模块分层拓扑图（`flowchart`）** + **关键业务链路时序图（`sequenceDiagram`）** + **状态机 / 异常降级 / ER 数据关系图（按域选用 `flowchart` / `stateDiagram-v2` / `erDiagram`）**。
+   - 采用虚线阶段分组框（`Stage I / II / III`）、多色语义 `classDef`、实线控制流 vs 虚线数据/反馈流；**必须标出异常、阻断、超时、取消与回退分支**，禁止用只有 5–8 个方框的简图敷衍。
+4. **端到端调用链逐阶段拆解**：按真实执行顺序写清核心函数入口与流转，**显式区分**：同步调用 vs 异步 `await`/微任务、JS 事件循环逻辑对象 vs OS 子进程/容器/浏览器进程、SQLite 事务内 vs 事务外。
+5. **运行期内存对象、并发锁、取消信号与定时器生命周期**：说明进程内 `Map` / `Set` / `WeakMap` / `AbortController` / `Timer` / 并发槽位 / 写锁的创建位置、所有权、共享范围、取消传播、清理释放时机与竞态保护。
+6. **失败路径、崩溃恢复、幂等性与安全边界**：写明超时、限流、上游报错、进程崩溃、磁盘不一致、版本冲突（409）、越权访问（401/403/404）等场景下的真实处理路径、是否自动重试、是否需要人工核对及数据影响。
+7. **关键配置项、环境变量、阈值常量与设计取舍**：列出真实生效的环境变量、默认值、限额/超时/缓存上限及“为什么这样设计、放弃了什么备选方案”。
+8. **已知坑、验证命令与关联文档**：列出真实踩过的坑、未实测边界（如跨平台限制）、对应测试文件与命令、以及 `_generated/`、`adr/`、`rfcs/`、`evals/` 链接。
 
-权威定义入口见 `docs/architecture/subagent-01-entry.md` 中的「核心概念拆分定义：Subagent vs 线程（2026-12-29 · 目标定义）」。后续对话与文档调整须严格遵循以下双体系口径：
+#### `ADR` / `RFC` / `评测` / `日志` 编写要点与验收红线
 
-- **体系 A：Subagent（普通对话按需子智能体）**：服务于普通对话（单流程思考优先、按需轻触发、附属生命周期、对话流内轻量收口、不占用右侧独立线程方框），以及项目线程遇到极其复杂子问题时的二级按需调用。
-- **体系 B：线程（Project Thread / 项目专属工作线程）**：仅限「项目」内调用；项目主会话作为纯总控主进程不写代码、不产出正文、不亲自合并文档（代码合并与文档整合等收尾工作亦由专门线程完成）；每个线程与新建独立对话平权（完整工具与权限、独立生命周期与断点恢复、独立可打开产出物），展示在右侧工作台独立方框内；主对话未点开线程时保持极简（派发阶段详细交代分工去向，完成后仅展示最终可点击预览的产出物入口，思维链与过程细节需点进右侧线程查看）。
-- **思考能力控制权**：两套体系的模型与思考强度均由用户显式设置与控制，框架不得越权覆写。
-- **现状与目标区分**：上述拆分为目标架构定义（现行源码仍共用 `packages/subagent` 与全局 `multiAgent: true`），后续对话推进其他架构文档同步、数据字典更新或源码拆分时，必须以此定义为准并严格区分“已实现”与“目标态”。
+- **ADR（`docs/adr/ADR-NNNN-<slug>.md`）**：必填背景、候选方案对比表、最终决策、收益/代价、适用边界；替代旧决策时仅将旧 ADR 的 `status` 改为 `superseded` 并填写 `superseded_by`。
+- **RFC（`docs/rfcs/RFC-NNNN-<slug>.md`）**：必填目标架构、与现行源码的差异清单、分阶段实施切面、风险与验收条件；顶部固定 `status: proposed`、`truth_source: false`，**严禁混写进 `SPEC.md`**。
+- **评测（`docs/evals/*.md`）**：必填前置条件、提示词、标准答案、评分表、一票否决项及验证边界，未执行项严禁标为通过。
+- **更新日志与学习笔记（`docs/journal/`）**：只追加不覆盖；日志必须写逐文件改动、触发条件、验证命令与实测结果、兼容/回退影响；学习笔记侧重原理、例子与模块配合。
+- **文档验收红线**：① 每次变更文档或 `protocol`/路由/工具/`task-machine.ts` 后必跑 `pnpm docs:generate && pnpm check:docs`；② `SPEC.md` 中每一个反引号源码路径必须实盘存在；③ 严禁把静态推测或未落地 RFC 写成已实现能力。
 
-### 2. 数据字典维护要求
+### 4. 开发执行流程与门禁
 
-对于核心 Interface、Type、Class、Enum、运行时对象、持久化对象及跨模块协议，必须建立或更新对应模块的数据字典。
-
-数据字典应包含：
-
-- 对象名称、职责、源码定义位置及继承关系。
-- 字段名称、准确的 TypeScript 类型、必填或可选属性、默认值。
-- 字段含义、数据来源、创建位置、消费位置及修改位置。
-- 字段生命周期、所有权、共享范围及可变性。
-- 字段是否持久化、是否跨进程传递、是否进入模型上下文。
-- 相关校验规则、权限约束、状态转换及异常影响。
-- 关联对象、函数及典型使用示例。
-
-对于 Promise、AbortSignal、AbortController、Map、Set、Stream、Timer、Lock 等重要运行时对象，还应说明其创建、消费、取消、释放及并发控制机制。
-
-### 3. 函数与接口索引维护要求
-
-核心模块必须维护独立的函数与接口索引，至少记录：
-
-- 源码文件路径及职责。
-- 类、接口、函数、方法及关键常量。
-- 输入参数、返回值、调用方与被调用方。
-- 同步或异步执行方式。
-- 副作用、异常处理及资源释放机制。
-- 相关测试文件及关键测试场景。
-
-新增、删除、重命名或修改核心接口时，必须同步更新对应索引。
-
-### 4. 架构文档与架构图维护要求
-
-架构文档必须以实际源码为依据，深入到文件级、类级、函数级、对象级及运行机制级，不能仅停留在抽象模块名称或概念性描述。
-
-涉及底层运行机制时，应根据实际实现说明：
-
-- JavaScript、V8、Node.js Event Loop、Promise 与微任务调度。
-- 异步 I/O、libuv、操作系统线程与子进程。
-- 依赖注入、服务装配、作用域与生命周期。
-- 并发调度、资源竞争、锁与取消信号传播。
-- 状态持久化、事务、幂等性与故障恢复。
-- 模型请求、流式响应、工具调用与上下文传递。
-
-必须严格区分逻辑 Agent 线程、JavaScript 异步任务、操作系统线程、独立进程及容器隔离，不得将不同层级的运行机制混为一谈。
-
-架构图必须与当前源码实现保持一致，采用统一的视觉风格、模块编号及命名规范。原则上同时保留 SVG 矢量版本及高清 PNG 版本，PNG 宽度建议不低于 3600 像素。各模块独立绘图，外部依赖仅展示必要的调用边界，避免无关内容干扰当前模块的理解。
-
-必须明确区分已实现架构、目标架构与原理示意，不得将尚未实现的功能标记为现有能力。
-
-### 5. 代码变更与文档同步规则
-
-| 代码变更类型 | 必须检查或更新的文档 |
-| --- | --- |
-| 新增或修改字段、类型、接口 | `reference/` 数据字典 |
-| 新增、删除或修改核心函数 | `reference/` 函数索引 |
-| 修改模块职责或目录结构 | `architecture/`、`diagrams/` |
-| 修改调用链或数据流 | `architecture/`、`diagrams/` |
-| 修改权限、状态机、并发及生命周期 | `reference/`、`architecture/`、`diagrams/` |
-| 修改持久化或故障恢复机制 | `reference/`、`architecture/`、`diagrams/` |
-| 重大架构设计调整 | `adr/` |
-| 新增或修改测试用例 | `reference/` 测试索引 |
-| 实际代码修改 | `journal/更新日志.md`、`journal/学习笔记.md` |
-| 新增、移动、重命名或删除文档 | `docs/README.md` 及受影响文档的相对链接 |
-
-### 6. 开发执行流程
-
-每次开发任务必须遵循以下流程：
-
-1. 先通过 `docs/README.md` 定位目标模块的技术文档，并阅读对应实际源码及近期开发记录（`docs/journal/更新日志.md`、`docs/journal/学习笔记.md`）。
-2. 确认涉及的接口、数据结构、调用链及影响范围。
-3. 每次完成代码修改后执行相关行为测试、类型检查和构建。后续再改代码时重新验证受影响的部分，并按下文清理测试现场。
-4. 根据实际变更同步更新受影响的技术文档及架构图。
-5. 更新学习笔记和更新日志。
-6. 检查源码、文档、架构图及测试之间的一致性。
-7. 在最终交付说明中列出代码变更、文档变更、验证结果及尚未解决的问题。
+1. 先查 `docs/index.json` 定位目标域 `SPEC.md` 与相关源码及近期开发记录（`docs/journal/更新日志.md`、`docs/journal/学习笔记.md`）。
+2. 完成代码或文档修改后，按上表确定文档写入区域；实际代码修改同步追加 `更新日志.md` 与 `学习笔记.md`（与上方「优化记录」保持一致）。
+3. 执行相关行为测试、类型检查、构建，以及 `pnpm docs:generate && pnpm check:docs`（改了文档或协议/路由/工具/状态机时必跑）。
+4. `packages/subagent/subagent-contract/test/task-machine.test.mjs` 已与 `docs/` 解耦，权威转换规则及说明直接位于 `packages/subagent/subagent-contract/src/task-machine.ts`（`transitions` + `transitionNotes`）。
+5. 未经实际测试验证的结论明确标记为静态分析或待验证；最终交付说明列出代码变更、文档变更、验证结果及遗留问题。
 
 ### 每次修改代码后的空间清理
 
 - 每次修改代码后都要检查空间占用，包括未运行测试的情况。清理本次工作产生的多余缓存，以及已确认属于本项目且不再使用的历史临时文件。保留开发、运行、复测、排查和交付仍需的全部内容。
 - 优先使用本次独立的测试目录，测试前确认已有文件。每轮测试结束后，无论通过、失败或中断，都要停止本次不再需要的测试进程，清理本次产生且不再需要的测试缓存、临时数据库、沙箱、日志、下载包、临时脚本及一次性构建产物，再检查是否有残留。
 - 清理前核对路径、归属及各工作目录和进程的使用状态。临时目录中的符号链接只移除链接本身，严禁跟随链接清理目标。保护用户数据、历史工作、源码、有效依赖、构建产物和共享缓存。禁止笼统清空 `.data/`、`build/`、系统临时目录或共享依赖仓库。归属或用途不明的文件保留并说明。
-
-### 7. 文档真实性与一致性原则
-
-TypeScript 源码及实际运行行为是项目的唯一事实来源（Single Source of Truth）。技术文档不得替代源码本身，也不得通过猜测补充不存在的字段、接口、调用链或运行机制。
-
-能够通过 TypeDoc、TypeScript AST 或其他自动化工具从源码提取的信息，应优先采用自动化生成方式，减少重复维护与文档漂移。人工文档重点解释设计意图、调用关系、底层原理及工程取舍。
-
-文档应标明对应的源码版本或 Git Commit。未经实际测试验证的结论，应明确标记为静态分析、理论推导或待验证问题。禁止虚构测试结果、性能指标及已实现能力。
-
-文档更新属于开发任务的完成条件之一。涉及技术文档的必要更新尚未完成时，不应将该开发任务标记为完整交付。
 
 ## 功能目录结构
 
