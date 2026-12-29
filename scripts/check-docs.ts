@@ -1,5 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fromMarkdown } from "mdast-util-from-markdown";
+import { collectFacts, packages, read } from "./docs-source.ts";
+import { headings } from "./docs-search.ts";
+import { policyErrors, templateErrors, erErrors, stateErrors, mermaidParser, sourceErrors } from "./docs-validation.ts";
 import { buildAllGenerated, parseFrontmatter } from "./generate-docs.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -20,6 +24,8 @@ function listMd(relDir: string): string[] {
 }
 
 const errors: string[] = [];
+const facts = collectFacts();
+const covered = new Set<string>();
 
 // 1. 校验 Frontmatter 必填字段与枚举
 const managedDirs = ["docs/domains", "docs/adr", "docs/rfcs", "docs/evals", "docs/history", "docs/external"];
@@ -30,6 +36,13 @@ for (const rel of managedFiles) {
   if (!meta) {
     errors.push(`[frontmatter] 缺少 YAML Frontmatter: ${rel}`);
     continue;
+  }
+  for (const issue of policyErrors(rel, meta)) errors.push("[frontmatter] " + rel + " " + issue);
+  if (meta.kind === "spec" && meta.status === "current" && meta.truth_source && Array.isArray(meta.packages)) {
+    for (const pkg of meta.packages) {
+      if (!packages.includes(pkg) && pkg !== "vendor/cordis") errors.push("[package] 未知业务包 " + pkg);
+      covered.add(pkg);
+    }
   }
   for (const req of ["title", "domain", "kind", "status", "truth_source", "packages", "updated"]) {
     if (!(req in meta)) errors.push(`[frontmatter] ${rel} 缺少字段 ${req}`);
@@ -45,24 +58,59 @@ for (const rel of managedFiles) {
   }
 }
 
-// 2. 校验所有本地相对链接与图片（跳过 journal 与 dsh 历史外部 Windows 路径）
-const linkFiles = ["README.md", "AGENTS.md", ...listMd("docs").filter((f) => !f.startsWith("docs/journal/"))];
-const linkPat = /!?\[[^\]]*\]\(([^)]+)\)/g;
+for (const pkg of [...packages, "vendor/cordis"]) if (!covered.has(pkg)) errors.push("[package] 缺少 SPEC " + pkg);
+
+// 解析 Markdown 结构，检查页内、跨文件锚点与引用式链接，历史资料也参与语法检查。
+const linkFiles = ["README.md", "AGENTS.md", ...listMd("docs")];
+const anchorCache = new Map<string, Set<string>>();
 let checkedLinks = 0;
+let diagrams = 0;
+const parseDiagram = await mermaidParser();
+type MdNode = { type: string; url?: string; lang?: string | null; value?: string; children?: MdNode[]; position?: { start: { line: number } } };
+function* nodes(n: MdNode): Generator<MdNode> {
+  yield n;
+  for (const child of n.children ?? []) yield* nodes(child);
+}
 for (const rel of linkFiles) {
-  const raw = fs.readFileSync(path.join(ROOT, rel), "utf8");
-  const stripped = raw.replace(/```[\s\S]*?```/g, "");
-  const baseDir = path.dirname(path.join(ROOT, rel));
-  for (const match of stripped.matchAll(linkPat)) {
-    const rawTarget = match[1].trim();
-    if (!rawTarget || /^(https?:|mailto:|#)/.test(rawTarget)) continue;
-    const target = rawTarget.split(/\s+/)[0];
-    if (rel.startsWith("docs/external/dsh/") && /^[A-Za-z]:\//.test(target)) continue;
-    const pathPart = decodeURIComponent(target.split("#", 1)[0]);
-    if (!pathPart) continue;
+  const raw = read(rel);
+  // 日志保留原始路径以便溯源，仍解析其中的 Mermaid 示例。
+  const journal = rel.startsWith("docs/journal/");
+  const markdown = journal ? raw.match(/^```mermaid[^\n]*\n[\s\S]*?^```\s*$/gm)?.join("\n") ?? "" : raw;
+  for (const node of nodes(fromMarkdown(markdown))) {
+    const where = rel + ":" + node.position?.start.line;
+    if (node.type === "code" && node.lang === "mermaid") {
+      const diagram = node.value ?? "";
+      try {
+        await parseDiagram(diagram);
+        diagrams++;
+      } catch (error) {
+        errors.push("[mermaid] " + where + " " + String(error).slice(0, 320));
+      }
+      if (rel === "docs/domains/subagent/SPEC.md" && diagram.startsWith("stateDiagram"))
+        for (const e of stateErrors(diagram)) errors.push("[state] " + where + " " + e);
+      if (rel === "docs/domains/storage/SPEC.md" && diagram.startsWith("erDiagram"))
+        for (const e of erErrors(diagram, facts.tables)) errors.push("[ER] " + where + " " + e);
+      if (rel === "docs/domains/ui/SPEC.md" && diagram.startsWith("stateDiagram")) {
+        for (const [action] of diagram.matchAll(/\b[A-Z]+_[A-Z_]+\b/g))
+          if (!facts.actions.has(action)) errors.push("[UI] " + where + " 未找到动作 " + action);
+      }
+    }
+    if (!node.url || /^(https?:|mailto:|data:)/i.test(node.url)) continue;
+    if (rel.startsWith("docs/external/dsh/") && /^[A-Za-z]:\//.test(node.url)) continue;
+    const [file, fragment] = node.url.split("#").map(decodeURIComponent);
+    const resolved = file ? path.resolve(ROOT, path.dirname(rel), file.split("?")[0]) : path.join(ROOT, rel);
     checkedLinks++;
-    const resolved = path.resolve(baseDir, pathPart);
-    if (!fs.existsSync(resolved)) errors.push(`[broken-link] ${rel} -> ${target}`);
+    if (!fs.existsSync(resolved)) {
+      errors.push(`[broken-link] ${where} -> ${node.url}`);
+    } else if (fragment && resolved.endsWith(".md")) {
+      if (!anchorCache.has(resolved)) {
+        const target = fs.readFileSync(resolved, "utf8");
+        const ids = new Set(headings(target).map(h => h.anchor));
+        for (const m of target.matchAll(/<(?:a|span)\s+(?:name|id)=["']([^"']+)["']/gi)) ids.add(m[1]);
+        anchorCache.set(resolved, ids);
+      }
+      if (!anchorCache.get(resolved)!.has(fragment)) errors.push("[anchor] " + where + " -> " + node.url);
+    }
   }
 }
 
@@ -72,6 +120,9 @@ const codePathPat = /`((?:packages|apps|scripts)\/[A-Za-z0-9_.\-/[\]]+\.(?:ts|ts
 let checkedCodePaths = 0;
 for (const rel of specFiles) {
   const raw = fs.readFileSync(path.join(ROOT, rel), "utf8");
+  for (const issue of [...templateErrors(raw), ...sourceErrors(raw, facts)]) errors.push("[SPEC] " + rel + " " + issue);
+  if (rel.endsWith("/storage/SPEC.md") && !raw.includes("\nerDiagram\n")) errors.push("[ER] 缺少存储关系图");
+  if (/(subagent|ui)\/SPEC.md$/.test(rel) && !raw.includes("\nstateDiagram-v2\n")) errors.push("[state] 缺少状态图 " + rel);
   for (const match of raw.matchAll(codePathPat)) {
     const p = match[1];
     if (p.includes("*")) continue;
@@ -81,7 +132,7 @@ for (const rel of specFiles) {
 }
 
 // 4. 校验自动生成产物无漂移
-const generated = buildAllGenerated();
+const generated = buildAllGenerated(facts);
 for (const g of generated) {
   const abs = path.join(ROOT, g.relPath);
   if (!fs.existsSync(abs) || fs.readFileSync(abs, "utf8") !== g.content) {
@@ -93,5 +144,5 @@ if (errors.length) {
   console.error(`文档门禁检查失败（${errors.length} 项）：\n${errors.map((e) => `  - ${e}`).join("\n")}`);
   process.exitCode = 1;
 } else {
-  console.log(`文档门禁检查通过：${managedFiles.length} 篇 Frontmatter 合法，${checkedLinks} 条链接有效，${checkedCodePaths} 个 SPEC 源码路径有效，${generated.length} 份生成产物无漂移。`);
+  console.log(`文档门禁检查通过：${managedFiles.length} 篇 Frontmatter 合法，${checkedLinks} 条链接有效，${checkedCodePaths} 个 SPEC 源码路径有效，${generated.length} 份生成产物无漂移，${diagrams} 张 Mermaid 语法通过，${covered.size} 个目录有规范。`);
 }

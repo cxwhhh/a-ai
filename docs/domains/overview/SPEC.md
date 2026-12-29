@@ -5,12 +5,12 @@ kind: spec
 status: current
 truth_source: true
 packages: [apps/server, apps/web, apps/desktop, apps/cli, packages/agent-core, packages/agent-registry, packages/scheduler, packages/session-projection, packages/telemetry, vendor/cordis]
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # A.ai 系统全景与整体架构规范（Overview）
 
-> 本文是整个 A.ai 仓库的**顶层工程架构真相源**，负责把四端入口、Cordis IoC 容器装配、27 个业务包分层拓扑、一次请求端到端流转及六层执行隔离边界完整串接。子系统内部实现细节下沉至下方 6 份域 `SPEC.md`。
+> 本文是整个 A.ai 仓库的**顶层工程架构真相源**，负责把四端入口、Cordis IoC 容器装配、业务包分层拓扑、一次请求端到端流转及六层执行隔离边界完整串接。子系统内部实现细节下沉至下方 6 份域 `SPEC.md`。
 
 ## 1. 职责边界、非目标与依赖红线
 
@@ -36,13 +36,13 @@ updated: 2026-12-29
 | `apps/server/src/main.ts` | 进程入口、`shutdown()` | 桌面端本地凭据注入（读取后立即 `delete process.env.A_DESKTOP_PROFILE_CREDENTIAL`）→ `prepareAccountApps` → `bootstrap()` → 监听 HTTP → `SIGINT`/`SIGTERM` 按 `server.close()` → `closeBrowsers()` → `runtime.close()` 顺序停机 |
 | `apps/server/src/http.ts` | `httpServer()` | 将 Node `IncomingMessage` / `ServerResponse` 适配为标准 Web `Request` / `Response` 与 SSE 流 |
 | `apps/server/src/router.ts` | `Router` | 显式路由匹配器与路径参数提取（如 `:id`、`:runId`、`:recordId`） |
-| `apps/server/src/routes.ts` | `routes` | 全量 42 条 HTTP 路由显式注册表（机器清单见 [http-routes.md](../../_generated/http-routes.md)） |
+| `apps/server/src/routes.ts` | `routes` | HTTP 路由显式注册表（机器清单见 [http-routes.md](../../_generated/http-routes.md)） |
 | `apps/server/src/pages.ts` | `servePage()` | SPA 静态资源托管、CSP 响应头注入与 `#bootstrap` 首屏数据注入 |
 | `apps/web/src/main.tsx` | Vite 薄入口 | 挂载 `packages/ui` 工作台根组件 |
 | `apps/cli/src/main.ts` | `send` / `sessions` / `follow` / `stop` | 命令行客户端，经 Cookie（`A_AI_SESSION` 或 `A_AI_USERNAME`/`A_AI_PASSWORD` 登录）访问服务端 HTTP/SSE，支持 `--after` 游标续传 |
 | `apps/desktop/src/main.cjs` | Electron 主进程 | 管理云端/本机项目/旧本机三模式、标题栏（`titlebar.cjs`）、更新缓存与检查（`update-cache.cjs` / `updates.cjs`）及本机服务子进程 |
-| `packages/runtime/src/bootstrap.ts` | `bootstrap()` | 单 Host 唯一 Cordis `Context` 装配入口，挂载 7 个服务插件并触发 `restoreBackground` |
-| `packages/runtime/src/background.ts` | `backgroundContext()` | 为重启恢复的后台子任务重新装配独立上下文、权限、Trace 记录器与受限审批（固定 `"ask"`） |
+| `packages/runtime/src/bootstrap.ts` | `bootstrap()` | 单 Host 唯一 Cordis `Context` 装配入口，装配服务并调用 `restoreBackground` |
+| `packages/runtime/src/background.ts` | `backgroundContext()` | 兼容接口保留的上下文工厂，启动时未被调用 |
 | `packages/agent-core/agent/src/factory.ts` | `createAgentInstance()` | 构造绑定会话与 Cordis Fiber 的逻辑 `Agent` 实例与 `Scope` |
 | `packages/agent-core/agent/src/lifecycle.ts` | `Agent` 生命周期状态机 | 管理 `idle → running → idle` 与 `closing → disposed`，原子签发独占 `AgentRun` lease |
 | `packages/agent-core/agent/src/runtime-types.ts` | `Agent`、`AgentRun`、`AgentHandle` | 核心运行对象接口契约 |
@@ -68,7 +68,7 @@ flowchart TB
   end
 
   subgraph L1["Stage II · 接入层与 Host 生命周期 (apps/server + runtime)"]
-    SRV["apps/server\n(node:http ↔ Fetch · 42 路由 · Browser 池)"]
+    SRV["apps/server\n(node:http ↔ Fetch · 路由 · Browser 池)"]
     BOOT["packages/runtime/src/bootstrap.ts\n(Cordis Root Context)"]
     REG["packages/agent-registry\n(按 sessionId 缓存 Agent)"]
     SCH["packages/scheduler\n(ScheduledRun · SSE 20k 帧缓冲)"]
@@ -89,7 +89,7 @@ flowchart TB
   end
 
   subgraph L4["Stage V · 能力工具、沙箱与安全层"]
-    TR["packages/tool-runtime + packages/tools\n(37 工具 + load_tools)"]
+    TR["packages/tool-runtime + packages/tools\n(内置工具 + load_tools)"]
     TERM["packages/terminal-runtime\n(PTY 终端池 6/16 vs 2/8)"]
     SBX["packages/sandbox\n(Seatbelt / Docker / bwrap + public-fetch)"]
     PERM["packages/permissions + workspace\n(三级命令审批 + resolvePath)"]
@@ -172,7 +172,7 @@ flowchart TB
 
 ## 4. Cordis IoC 宿主装配与关闭顺序
 
-`packages/runtime/src/bootstrap.ts` 在单个 Node.js Host 进程内创建唯一 `root = new Context()`，按固定依赖顺序挂载 7 个服务插件：
+`packages/runtime/src/bootstrap.ts` 在单个 Node.js Host 进程内创建唯一 `root = new Context()`，按固定依赖顺序装配插件与注册表：
 
 | 顺序 | 插件名 | 提供服务键 | 注册的清理钩子（`ctx.effect`） | 说明 |
 | --- | --- | --- | --- | --- |
@@ -181,13 +181,13 @@ flowchart TB
 | 3 | `tools` | `hostTools` | 无 | 暴露 `{ deferredCatalog, findTool, toolSpecs, toolsFor }` |
 | 4 | `agentServices` | `queueClock` / `agentPlugins` / `agentSessions` | 无 | 注入队列时钟、内置插件表与会话存储门面 |
 | 5 | `scheduler` | `scheduler` | `scheduler.stopAccepting()` | 停机时拒绝新运行并 abort 所有在途 `ScheduledRun` |
-| 6 | `subagents` | `subagents` | `service.close()` | 优雅关闭 `SubagentOrchestrator`（停机移交或中止运行项） |
+| 6 | `subagents` | `subagents` | `service.close()` | 优雅关闭 `SubagentOrchestrator`（停止准入、中止运行项并等待全部结算） |
 | 7 | `registry`（`inject` 依赖前 4 项） | `agents` | `agents.disposeAll()` | 创建 `AgentRegistry`，确保实例随所属 Cordis Fiber 生命周期统一销毁 |
 
-- **启动收尾**：插件全部就绪后立即执行 `await root.subagents.restoreBackground(backgroundContext)`；风险分支不阻断服务启动，仅记入 `recovery.deferred` 并打印告警。
+- **启动收尾**：插件全部就绪后立即执行 `await root.subagents.restoreBackground(backgroundContext)`；当前 V2 钩子直接返回空列表。中断任务由父轮按输入 ID 显式核验恢复。
 - **停机顺序**（`apps/server/src/main.ts`）：`server.close()`（不再接新 HTTP）→ `await closeBrowsers()`（回收全部 Chromium 进程）→ `await runtime.close()`（`root.fiber.dispose()` 逆序触发清理钩子，最后 `finally` 执行 `await closeEvaluationSandboxes()`）。
 
-## 5. 一次完整对话端到端时序图
+### 一次完整对话端到端时序图
 
 ```mermaid
 sequenceDiagram
@@ -241,7 +241,7 @@ sequenceDiagram
   C->>R: scheduler.finish(run) (close subscribers, 保留 64 条历史)
 ```
 
-## 6. 六层执行隔离边界图（严禁混淆）
+### 六层执行隔离边界图
 
 ```mermaid
 flowchart LR
@@ -275,7 +275,7 @@ flowchart LR
   - 同步 CPU 密集逻辑（如大型 `DatabaseSync` 扫描或正则回溯）会阻塞整个事件循环。
   - `AbortSignal` 为**协作式取消**；浏览器 SSE 断开只撤销 `ScheduledRun.subscribers` 中的监听，只有主动调用停止接口或服务停机才会触发 `cancellation.abort()`。
 
-## 7. `AgentRegistry` 与 `Scheduler` 并发与生命周期细节
+## 5. `AgentRegistry` 与 `Scheduler` 并发与生命周期细节
 
 - **`AgentRegistry`（`packages/agent-registry/src/index.ts`）**：
   - 内部 `live: Map<string, Entry>` 按 `sessionId` 唯一索引；`Entry` 保存 `{ userId, ready: Promise<AgentHandle>, instance?, disposal? }`。
@@ -288,21 +288,32 @@ flowchart LR
   - **背压剔除**：订阅者 `desiredSize < -MAX_EVENTS` 时主动断开该慢连接，**执行循环绝不等待慢网络写入**。
   - **迟到保护**：`finish()` 置 `closed = true` 后，任何迟到 `emit()` 直接丢弃，杜绝幽灵帧。
 
-## 8. 关键环境变量、构建命令与子域导航
+## 6. 失败、重启与恢复边界
+
+请求遇到修订冲突需重新读取当前历史。浏览器断连仍可按游标订阅同一进程的运行，游标淘汰后回到持久化视图。进程退出会清空运行对象、锁和订阅者。中断记录由下一轮通过恢复工具读取，存在外部写入时需核对磁盘。插件释放时先停止接收新工作，再清理运行中资源，详见[子任务恢复](../subagent/SPEC.md)。
+
+## 7. 关键环境变量与运行配置
+
+环境变量按使用位置提取，完整回退表达式见[配置目录](../../_generated/configuration.md)。
 
 | 环境变量 | 默认值 / 可选值 | 生效位置与说明 |
 | --- | --- | --- |
-| `PORT` / `HOSTNAME` | `3000` / `127.0.0.1` | `apps/server/src/main.ts` 监听地址 |
-| `A_DATA_DIR` | `./.data` | `packages/storage/src/db.ts` SQLite 与用户工作区根目录 |
-| `A_WEB_DIR` | `dist/server/web` | `apps/server/src/main.ts` SPA 静态产物目录 |
-| `A_STORAGE_MANAGER_DIR` | `$A_DATA_DIR/storage-manager` | `packages/runtime/src/bootstrap.ts` 存储配额治理目录 |
+| `PORT` | `3000` | HTTP 监听端口 |
+| `HOSTNAME` | `127.0.0.1` | `apps/server/src/main.ts` 监听地址 |
+| `A_DATA_DIR` | `path.join(process.cwd(), ".data")` | `packages/storage/src/db.ts` SQLite 与用户工作区根目录 |
+| `A_WEB_DIR` | `path.join(path.dirname(fileURLToPath(import.meta.url)), "web")` | `apps/server/src/main.ts` 相对服务入口定位，构建后为 `dist/server/web` |
+| `A_STORAGE_MANAGER_DIR` | `path.join(DATA_DIR, "storage-manager")` | `packages/runtime/src/bootstrap.ts` 存储配额治理目录 |
 | `A_SANDBOX` | `auto`（`seatbelt`→`docker`→`bwrap`→`local`） | `packages/sandbox/src/sandbox.ts` 隔离后端选择 |
-| `A_SANDBOX_IMAGE` | 无 | 指定后启用 Docker 沙箱容器镜像 |
+| `A_SANDBOX_IMAGE` | `a-ai-sandbox:latest` | 强制 Docker 模式的镜像回退值。自动模式仅在已设置镜像且未选 seatbelt 时选 Docker |
 | `A_SANDBOX_NETWORK` | 未设置（兼容数据库策略） | 沙箱联网初始策略（设置页保存后以数据库表 `sandbox_network` 为准） |
 | `A_HTTP_PROXY` | 自动探测 | 宿主联网代理覆盖（`off`/`none`/`direct` 强制直连） |
 | `A_BROWSER_EXECUTABLE` | 自动探测 | `apps/server/src/browser.ts` 指定 Chromium/Chrome 可执行文件 |
 | `A_SUBAGENT_ENGINE` | `workflow` | `workflow` / `readonly` / `shadow` / `legacy` 引擎模式 |
 | `A_SUBAGENT_GOAL_*` | 可选正整数 | 跨批目标四维预算上限（`TASKS` / `TOKENS` / `STEPS` / `TOOL_CALLS`） |
+
+## 8. 已知坑、验证命令与子域导航
+
+跨端排查时先确认前端静态资源和服务端来自同一版本。类型导入会出现在[依赖表](../../_generated/package-dependencies.md)中，实际执行方向还需核对插件装配。事件契约见[运行事件](../../_generated/runtime-events.md)，按包定位测试见[测试目录](../../_generated/test-catalog.md)。
 
 ### 常用工程命令
 

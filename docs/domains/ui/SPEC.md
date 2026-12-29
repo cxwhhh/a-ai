@@ -5,7 +5,7 @@ kind: spec
 status: current
 truth_source: true
 packages: [packages/ui, apps/web, apps/desktop]
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 工作台 UI、显式状态机与右栏网页浏览工程规范
@@ -112,7 +112,7 @@ flowchart TB
 ```mermaid
 stateDiagram-v2
   [*] --> Closed
-  Closed --> Open: OPEN_TAB / OPEN_MODULE
+  Closed --> Open: OPEN_TAB / OPEN_SECTION
   Open --> TabActive: newtab / browser / file / artifact / app / agents / subagent
   TabActive --> QuickOpenNormal: SET_QUICK_OPEN (fromSubagent=false)
   TabActive --> QuickOpenSubagent: SET_QUICK_OPEN (fromSubagent=true, 记录 subagentTabId)
@@ -122,7 +122,7 @@ stateDiagram-v2
   DraftSubagent --> TabActive: UPDATE_TAB (首条消息落库后晋升真实 taskId)
   TabActive --> Purged: RESTORE_SESSION(allowThreads=false) / PURGE_THREAD_TABS
   Purged --> TabActive: 自动剔除残留线程页签
-  Open --> Closed: TOGGLE_PANEL
+  Open --> Closed: CLOSE_WORKBENCH
 ```
 
 ### 图 3 · 右栏真实网页浏览（Chromium JPEG 帧流）时序图
@@ -168,7 +168,15 @@ sequenceDiagram
 - `SubagentConsole` 的 `dismissedLoadError` 仅保存被手动关闭的加载错误文本，上游恢复、错误变化、手动刷新或重挂载时自动解除隐藏。
 - `toPersistedWorkbench` 仅持久化 `open`、`maximized`、`activeSection`、`tabs`、`activeTabId`，**不持久化** `quickOpen` 与临时 `navStack`。
 
-## 6. 已知坑、验证命令与关联文档
+## 6. 失败恢复与会话隔离
+
+文件读取按会话和路径定位。读取失败时保留错误状态，重复点击或刷新触发新请求。切换会话时清除旧请求的结果。文件不存在时只在改动页展示已有的历史片段。浏览器帧请求返回 410 需重新打开实例，429 需先释放窗口。权限写入失败时撤回乐观更新，以服务端持久化值为准。
+
+## 7. 配置与恢复取舍
+
+`RESTORE_SESSION` 根据 allowThreads 决定是否保留线程相关标签，`PURGE_THREAD_TABS` 清理失去访问条件的线程入口。快速预览和返回栈只在当前视图存在，重新装载时通过已保存标签恢复。字体、宽度、主题按[默认用户设置](../../_generated/configuration.md)和当前用户覆盖值决定。
+
+## 8. 已知坑、验证命令与关联文档
 
 - **已知坑**：`BrowserPage` 为服务端 Chromium 帧流，非本地浏览器，**远端部署时禁止在右栏输入敏感个人凭据**；站点仍可能要求验证码或限制复杂表单/媒体。
 - **已知坑**：`SubagentConsole` 的统计数字仅基于当前已加载分页，未加载的历史分页不计入。

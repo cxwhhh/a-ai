@@ -5,7 +5,7 @@ kind: spec
 status: current
 truth_source: true
 packages: [packages/context-engine, packages/protocol, packages/memory, packages/system-prompt]
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 上下文工程、共享协议与分页回读工程规范
@@ -128,6 +128,41 @@ sequenceDiagram
   end
 ```
 
+### 图 3 · 分页回读与历史降级
+
+```mermaid
+flowchart LR
+  subgraph I["Stage I · 定位"]
+    REF["工具引用"] --> OWNER{"会话归属有效"}
+    OWNER -->|否| DENY["拒绝读取"]
+  end
+  subgraph II["Stage II · 数据源"]
+    OWNER -->|是| LOOKUP{"主轮或子任务"}
+    LOOKUP -->|主轮| DB["持久化回执"]
+    LOOKUP -->|子轮| MEM["任务私有摘录"]
+  end
+  subgraph III["Stage III · 回读"]
+    DB --> FOUND{"正文可定位"}
+    MEM --> FOUND
+    FOUND -->|否| LOST["返回缺失信息"]
+    FOUND -->|是| PAGE["按预算取页"]
+    PAGE -.下一页游标.-> REF
+  end
+  classDef input fill:#475569,color:#fff
+  classDef core fill:#4F46E5,color:#fff
+  classDef data fill:#7C3AED,color:#fff
+  classDef run fill:#0D9488,color:#fff
+  classDef risk fill:#E11D48,color:#fff
+  class REF input
+  class OWNER,LOOKUP,FOUND core
+  class DB,MEM data
+  class PAGE run
+  class LOST,DENY risk
+  style I stroke-dasharray:5 3
+  style II stroke-dasharray:5 3
+  style III stroke-dasharray:5 3
+```
+
 ## 4. 端到端调用链逐阶段拆解
 
 1. **预算计算（同步纯函数）**：`readPageBudget(contextWindow)` 统一被工具生产端（`packages/tools/src/files.ts`、`documents.ts`、`read-tool-result.ts`）、存储判定端（`packages/storage/src/tool-results.ts`）与子任务回读端（`packages/subagent/subagent-guardrails/src/context-boundary.ts`）共享。
@@ -146,7 +181,7 @@ sequenceDiagram
 
 - **跨用户隔离**：`readToolResult(userId, sessionId, ...)` 强制校验当前用户对目标会话拥有读取权且消息未被历史分支替代，越权统一返回 `null`（工具层转错误）。
 - **窗口极小防崩溃**：当 `contextWindow` 过小导致最小回执元数据都放不下时，`fitReadPage` 返回 `undefined`，由工具层显式报错，绝不无限循环或输出非法 JSON。
-- **历史数据兼容**：旧消息不批量重算 `toolResult` 卸载字段；旧 `settings` 缺失新增字段时回退安全默认值（如 `commandApproval` 缺失默认继承全局 `ask`）。
+- **历史数据兼容**：旧消息不批量重算 `toolResult` 卸载字段；旧 `settings` 缺失新增字段时回退安全默认值。全局 `Settings.commandApproval` 默认 `readonly`，缺失或非法时使用默认值，会话覆盖为空时继承全局。
 - **路径与附件安全**：`normalizeOutputPath` 统一剥离 `/workspace/` 与 `./` 前缀并拒绝 `..` 越界与非法字符；`read_file` / `read_document` 保留敏感路径拦截。
 
 ## 7. 关键阈值与分档内联常量表

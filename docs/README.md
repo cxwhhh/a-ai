@@ -11,26 +11,113 @@
 2. **严禁**把 `status: "superseded"`（历史）、`status: "proposed"`（RFC 提案）或 `status: "external"`（DSH 外部参考）当作现行源码实现。
 3. 涉及具体 TypeScript 字段、HTTP 路由、内置工具策略或状态机规则时，直接查阅 `_generated/` 或源码本身。
 
+4. 精准检索用 `pnpm docs:find WriteLockCoordinator`、`pnpm docs:find packages/subagent` 或 `pnpm docs:find 写锁`。追加 `--read` 读取最相关片段。按包先取 `by_package_kind.spec`，需要时再取 reference、adr、eval。章节索引单独存储于 [sections.json](./_generated/sections.json)。
+
+当前覆盖 4 个应用、27 个业务包。
+
+## 文档体系架构
+
+```mermaid
+flowchart TB
+  subgraph A["Stage I · 依据"]
+    TS["业务源码与测试"] --> AST["TypeScript AST 与类型检查器"]
+    TS --> PROBE["临时空库与能力探测"]
+    TS -.人工核对.-> SPEC["领域 SPEC"]
+  end
+  subgraph B["Stage II · 生成与归档"]
+    AST --> REF["自动生成参考"]
+    PROBE --> REF
+    META["决策、提案、评测、历史与外部资料"] --> IDX["机器索引与人类导航"]
+    SPEC --> IDX
+    REF --> IDX
+    SPEC --> SECT["按文件、符号与标题定位章节"]
+    REF --> SECT
+  end
+  subgraph C["Stage III · 检索与检查"]
+    IDX --> FIND["docs:find"]
+    SECT --> FIND
+    IDX --> CHECK{"check:docs"}
+    SECT --> CHECK
+    AST -.声明与默认值.-> CHECK
+    PROBE -.外键与能力.-> CHECK
+    CHECK -->|失败| FAIL["报告文件与差异"]
+    CHECK -->|通过| PASS["本地校验通过"]
+  end
+  classDef input fill:#475569,color:#fff
+  classDef core fill:#4F46E5,color:#fff
+  classDef data fill:#7C3AED,color:#fff
+  classDef run fill:#0D9488,color:#fff
+  classDef gate fill:#D97706,color:#fff
+  classDef risk fill:#E11D48,color:#fff
+  class TS,META input
+  class AST,PROBE core
+  class REF,IDX,SECT,SPEC data
+  class FIND,PASS run
+  class CHECK gate
+  class FAIL risk
+  style A stroke-dasharray:5 3
+  style B stroke-dasharray:5 3
+  style C stroke-dasharray:5 3
+```
+
+## 文档实体关系
+
+以下为文档索引的逻辑关系。包与文档可多对多关联，检索只为现行 SPEC 与生成参考建立章节记录。日志与学习笔记独立追加，由本页链接。
+
+```mermaid
+erDiagram
+  PACKAGE ||--o{ SOURCE_FILE : contains
+  SOURCE_FILE ||--o{ SYMBOL : declares
+  SOURCE_FILE }o--o{ REFERENCE : feeds
+  PACKAGE }o--o{ DOCUMENT : packages
+  PACKAGE }o--o{ REFERENCE : references
+  DOCUMENT |o--o{ DOCUMENT : supersedes
+  REFERENCE |o--o{ DOCUMENT : supersedes
+  DOCUMENT |o--o{ SECTION : spec
+  REFERENCE |o--o{ SECTION : generated
+  SECTION }o--o{ SOURCE_FILE : mentions
+  SECTION }o--o{ SYMBOL : mentions
+  DOCUMENT {
+    string path PK
+    string kind
+    string status
+    boolean truth_source
+    string superseded_by
+  }
+  SECTION {
+    string path
+    string anchor
+    int start
+    int end
+  }
+```
+
 ## 1. 现行真相源（`domains/*/SPEC.md`）
 
 | 领域 | 文档 | 覆盖代码包 | 更新日期 |
 | --- | --- | --- | --- |
-| `overview` | [A.ai 系统全景与整体架构规范（Overview）](./domains/overview/SPEC.md) | `apps/server` `apps/web` `apps/desktop` `apps/cli` `packages/agent-core` `packages/agent-registry` `packages/scheduler` `packages/session-projection` `packages/telemetry` `vendor/cordis` | 2026-12-29 |
-| `agent-loop` | [Agent Loop 与思考摘要（CoT 压缩）工程规范](./domains/agent-loop/SPEC.md) | `packages/agent-loop` `packages/llm` `packages/verifier` `packages/conversation-trace` `packages/application` `packages/skills` | 2026-12-29 |
-| `context` | [上下文工程、共享协议与分页回读工程规范](./domains/context/SPEC.md) | `packages/context-engine` `packages/protocol` `packages/memory` `packages/system-prompt` | 2026-12-29 |
-| `runtime` | [工具运行时、终端执行、沙箱与联网代理工程规范](./domains/runtime/SPEC.md) | `packages/tool-runtime` `packages/tools` `packages/terminal-runtime` `packages/sandbox` `packages/permissions` `packages/workspace` | 2026-12-29 |
-| `storage` | [SQLite 存储、产出物库聚合与服务端路由工程规范](./domains/storage/SPEC.md) | `packages/storage` `packages/session` `packages/storage-manager` `apps/server` | 2026-12-29 |
-| `subagent` | [Subagent 与项目工作线程工程规范](./domains/subagent/SPEC.md) | `packages/subagent` `packages/runtime` | 2026-12-29 |
-| `ui` | [工作台 UI、显式状态机与右栏网页浏览工程规范](./domains/ui/SPEC.md) | `packages/ui` `apps/web` `apps/desktop` | 2026-12-29 |
+| `overview` | [A.ai 系统全景与整体架构规范（Overview）](./domains/overview/SPEC.md) | `apps/server` `apps/web` `apps/desktop` `apps/cli` `packages/agent-core` `packages/agent-registry` `packages/scheduler` `packages/session-projection` `packages/telemetry` `vendor/cordis` | 2026-12-30 |
+| `agent-loop` | [Agent Loop 与思考摘要（CoT 压缩）工程规范](./domains/agent-loop/SPEC.md) | `packages/agent-loop` `packages/llm` `packages/verifier` `packages/conversation-trace` `packages/application` `packages/skills` | 2026-12-30 |
+| `context` | [上下文工程、共享协议与分页回读工程规范](./domains/context/SPEC.md) | `packages/context-engine` `packages/protocol` `packages/memory` `packages/system-prompt` | 2026-12-30 |
+| `runtime` | [工具运行时、终端执行、沙箱与联网代理工程规范](./domains/runtime/SPEC.md) | `packages/tool-runtime` `packages/tools` `packages/terminal-runtime` `packages/sandbox` `packages/permissions` `packages/workspace` | 2026-12-30 |
+| `storage` | [SQLite 存储、产出物库聚合与服务端路由工程规范](./domains/storage/SPEC.md) | `packages/storage` `packages/session` `packages/storage-manager` `apps/server` | 2026-12-30 |
+| `subagent` | [Subagent 与项目工作线程工程规范](./domains/subagent/SPEC.md) | `packages/subagent` `packages/runtime` | 2026-12-30 |
+| `ui` | [工作台 UI、显式状态机与右栏网页浏览工程规范](./domains/ui/SPEC.md) | `packages/ui` `apps/web` `apps/desktop` | 2026-12-30 |
 
 ## 2. 机器生成参考（`_generated/`，禁止手改）
 
 | 文件 | 内容 | 源码来源 |
 | --- | --- | --- |
-| [Protocol 导出类型与常量字典](./_generated/protocol-types.md) | 自动 AST/枚举提取 | `packages/protocol/src/**/*.ts` |
-| [Subagent 12 态 36 规则状态机表](./_generated/subagent-transitions.md) | 自动 AST/枚举提取 | `packages/subagent/subagent-contract/src/task-machine.ts` |
-| [服务端 HTTP 路由清单](./_generated/http-routes.md) | 自动 AST/枚举提取 | `apps/server/src/routes.ts` |
-| [内置工具注册表与策略目录](./_generated/tool-catalog.md) | 自动 AST/枚举提取 | `packages/tool-runtime/src/index.ts` |
+| [完整协议声明](./_generated/protocol-types.md) | 源码提取或隔离探测 | `packages/protocol/src/**/*.ts` |
+| [工作流转换与守卫](./_generated/subagent-transitions.md) | 源码提取或隔离探测 | `packages/subagent/subagent-contract/src/task-machine.ts` |
+| [HTTP 路由](./_generated/http-routes.md) | 源码提取或隔离探测 | `apps/server/src/routes.ts` |
+| [工具注册与策略](./_generated/tool-catalog.md) | 源码提取或隔离探测 | `packages/tool-runtime/src/index.ts` |
+| [数据库结构与索引](./_generated/database-schema.md) | 源码提取或隔离探测 | `packages/storage/src/db.ts` |
+| [环境变量与设置默认值](./_generated/configuration.md) | 源码提取或隔离探测 | `apps / packages` |
+| [包间直接依赖](./_generated/package-dependencies.md) | 源码提取或隔离探测 | `apps / packages / vendor` |
+| [运行事件与消息](./_generated/runtime-events.md) | 源码提取或隔离探测 | `packages/protocol/src/lib/shared.ts + packages/storage/src/log-schema.ts` |
+| [权限矩阵](./_generated/permission-matrix.md) | 源码提取或隔离探测 | `packages/subagent/subagent-guardrails/src/capability-scope.ts` |
+| [测试目录](./_generated/test-catalog.md) | 源码提取或隔离探测 | `tests / apps / packages / vendor` |
 
 ## 3. 架构决策记录（`adr/`）
 
@@ -45,7 +132,7 @@
 
 | 文档 | 领域 | 更新日期 |
 | --- | --- | --- |
-| [RFC-0001 · A.ai Harness 改进路线图](./rfcs/RFC-0001-harness-roadmap.md) | `runtime` | 2026-10-23 |
+| [RFC-0001 · A.ai Harness 改进路线图](./rfcs/RFC-0001-harness-roadmap.md) | `runtime` | 2026-12-30 |
 | [RFC-0002 · 长时自主智能体运行架构探讨](./rfcs/RFC-0002-long-running-autonomous-agent.md) | `agent-loop` | 2026-12-24 |
 | [RFC-0003 · 右侧工作区子 Agent 与产出物 UX 重构方案](./rfcs/RFC-0003-right-panel-ux-refactor.md) | `ui` | 2026-12-28 |
 | [RFC-0004 · Subagent 与项目线程物理双轨拆分](./rfcs/RFC-0004-subagent-vs-project-thread-split.md) | `subagent` | 2026-12-29 |
@@ -59,41 +146,41 @@
 
 ## 6. 按代码包反查现行文档
 
-| 代码包 | 现行规范（`status=current`） |
-| --- | --- |
-| `apps/cli` | [overview/SPEC.md](./domains/overview/SPEC.md) |
-| `apps/desktop` | [overview/SPEC.md](./domains/overview/SPEC.md) · [ui/SPEC.md](./domains/ui/SPEC.md) |
-| `apps/server` | [adr/SPEC.md](./adr/ADR-0004-right-panel-browser.md) · [overview/SPEC.md](./domains/overview/SPEC.md) · [storage/SPEC.md](./domains/storage/SPEC.md) |
-| `apps/web` | [overview/SPEC.md](./domains/overview/SPEC.md) · [ui/SPEC.md](./domains/ui/SPEC.md) |
-| `evals` | [evals/SPEC.md](./evals/agent-evaluation-e01.md) · [evals/SPEC.md](./evals/multi-agent-acceptance-t01-t07.md) |
-| `packages/agent-core` | [overview/SPEC.md](./domains/overview/SPEC.md) |
-| `packages/agent-loop` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) |
-| `packages/agent-registry` | [overview/SPEC.md](./domains/overview/SPEC.md) |
-| `packages/application` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) |
-| `packages/context-engine` | [context/SPEC.md](./domains/context/SPEC.md) |
-| `packages/conversation-trace` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) |
-| `packages/llm` | [adr/SPEC.md](./adr/ADR-0003-model-driven-v2.md) · [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) |
-| `packages/memory` | [context/SPEC.md](./domains/context/SPEC.md) |
-| `packages/permissions` | [runtime/SPEC.md](./domains/runtime/SPEC.md) |
-| `packages/protocol` | [adr/SPEC.md](./adr/ADR-0003-model-driven-v2.md) · [adr/SPEC.md](./adr/ADR-0004-right-panel-browser.md) · [context/SPEC.md](./domains/context/SPEC.md) |
-| `packages/runtime` | [subagent/SPEC.md](./domains/subagent/SPEC.md) |
-| `packages/sandbox` | [runtime/SPEC.md](./domains/runtime/SPEC.md) |
-| `packages/scheduler` | [overview/SPEC.md](./domains/overview/SPEC.md) |
-| `packages/session` | [storage/SPEC.md](./domains/storage/SPEC.md) |
-| `packages/session-projection` | [overview/SPEC.md](./domains/overview/SPEC.md) |
-| `packages/skills` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) |
-| `packages/storage` | [adr/SPEC.md](./adr/ADR-0002-workflow-state-machine.md) · [storage/SPEC.md](./domains/storage/SPEC.md) |
-| `packages/storage-manager` | [storage/SPEC.md](./domains/storage/SPEC.md) |
-| `packages/subagent` | [adr/SPEC.md](./adr/ADR-0002-workflow-state-machine.md) · [adr/SPEC.md](./adr/ADR-0003-model-driven-v2.md) · [subagent/SPEC.md](./domains/subagent/SPEC.md) · [evals/SPEC.md](./evals/multi-agent-acceptance-t01-t07.md) |
-| `packages/system-prompt` | [context/SPEC.md](./domains/context/SPEC.md) |
-| `packages/telemetry` | [overview/SPEC.md](./domains/overview/SPEC.md) |
-| `packages/terminal-runtime` | [runtime/SPEC.md](./domains/runtime/SPEC.md) |
-| `packages/tool-runtime` | [runtime/SPEC.md](./domains/runtime/SPEC.md) |
-| `packages/tools` | [runtime/SPEC.md](./domains/runtime/SPEC.md) |
-| `packages/ui` | [adr/SPEC.md](./adr/ADR-0003-model-driven-v2.md) · [adr/SPEC.md](./adr/ADR-0004-right-panel-browser.md) · [ui/SPEC.md](./domains/ui/SPEC.md) |
-| `packages/verifier` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) |
-| `packages/workspace` | [runtime/SPEC.md](./domains/runtime/SPEC.md) |
-| `vendor/cordis` | [overview/SPEC.md](./domains/overview/SPEC.md) |
+| 代码包 | 现行规范 | 架构决策 | 评测标准 |
+| --- | --- | --- | --- |
+| `apps/cli` | [overview/SPEC.md](./domains/overview/SPEC.md) | — | — |
+| `apps/desktop` | [overview/SPEC.md](./domains/overview/SPEC.md) · [ui/SPEC.md](./domains/ui/SPEC.md) | — | — |
+| `apps/server` | [overview/SPEC.md](./domains/overview/SPEC.md) · [storage/SPEC.md](./domains/storage/SPEC.md) | [ADR-0004 · 右栏真实网页浏览的承载方式](./adr/ADR-0004-right-panel-browser.md) | — |
+| `apps/web` | [overview/SPEC.md](./domains/overview/SPEC.md) · [ui/SPEC.md](./domains/ui/SPEC.md) | — | — |
+| `evals` | — | — | [Agent 评测方法与综合测试用例（E01）](./evals/agent-evaluation-e01.md) · [多 Agent 测试题与验收标准（T01–T07）](./evals/multi-agent-acceptance-t01-t07.md) |
+| `packages/agent-core` | [overview/SPEC.md](./domains/overview/SPEC.md) | — | — |
+| `packages/agent-loop` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) | — | — |
+| `packages/agent-registry` | [overview/SPEC.md](./domains/overview/SPEC.md) | — | — |
+| `packages/application` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) | — | — |
+| `packages/context-engine` | [context/SPEC.md](./domains/context/SPEC.md) | — | — |
+| `packages/conversation-trace` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) | — | — |
+| `packages/llm` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) | [ADR-0003 · 模型驱动极简子 Agent V2 与 1:1 模型强度路由](./adr/ADR-0003-model-driven-v2.md) | — |
+| `packages/memory` | [context/SPEC.md](./domains/context/SPEC.md) | — | — |
+| `packages/permissions` | [runtime/SPEC.md](./domains/runtime/SPEC.md) | — | — |
+| `packages/protocol` | [context/SPEC.md](./domains/context/SPEC.md) | [ADR-0003 · 模型驱动极简子 Agent V2 与 1:1 模型强度路由](./adr/ADR-0003-model-driven-v2.md) · [ADR-0004 · 右栏真实网页浏览的承载方式](./adr/ADR-0004-right-panel-browser.md) | — |
+| `packages/runtime` | [subagent/SPEC.md](./domains/subagent/SPEC.md) | — | — |
+| `packages/sandbox` | [runtime/SPEC.md](./domains/runtime/SPEC.md) | — | — |
+| `packages/scheduler` | [overview/SPEC.md](./domains/overview/SPEC.md) | — | — |
+| `packages/session` | [storage/SPEC.md](./domains/storage/SPEC.md) | — | — |
+| `packages/session-projection` | [overview/SPEC.md](./domains/overview/SPEC.md) | — | — |
+| `packages/skills` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) | — | — |
+| `packages/storage` | [storage/SPEC.md](./domains/storage/SPEC.md) | [ADR-0002 · 工作流纯状态机与交付责任分层（S-013）](./adr/ADR-0002-workflow-state-machine.md) | — |
+| `packages/storage-manager` | [storage/SPEC.md](./domains/storage/SPEC.md) | — | — |
+| `packages/subagent` | [subagent/SPEC.md](./domains/subagent/SPEC.md) | [ADR-0002 · 工作流纯状态机与交付责任分层（S-013）](./adr/ADR-0002-workflow-state-machine.md) · [ADR-0003 · 模型驱动极简子 Agent V2 与 1:1 模型强度路由](./adr/ADR-0003-model-driven-v2.md) | [多 Agent 测试题与验收标准（T01–T07）](./evals/multi-agent-acceptance-t01-t07.md) |
+| `packages/system-prompt` | [context/SPEC.md](./domains/context/SPEC.md) | — | — |
+| `packages/telemetry` | [overview/SPEC.md](./domains/overview/SPEC.md) | — | — |
+| `packages/terminal-runtime` | [runtime/SPEC.md](./domains/runtime/SPEC.md) | — | — |
+| `packages/tool-runtime` | [runtime/SPEC.md](./domains/runtime/SPEC.md) | — | — |
+| `packages/tools` | [runtime/SPEC.md](./domains/runtime/SPEC.md) | — | — |
+| `packages/ui` | [ui/SPEC.md](./domains/ui/SPEC.md) | [ADR-0003 · 模型驱动极简子 Agent V2 与 1:1 模型强度路由](./adr/ADR-0003-model-driven-v2.md) · [ADR-0004 · 右栏真实网页浏览的承载方式](./adr/ADR-0004-right-panel-browser.md) | — |
+| `packages/verifier` | [agent-loop/SPEC.md](./domains/agent-loop/SPEC.md) | — | — |
+| `packages/workspace` | [runtime/SPEC.md](./domains/runtime/SPEC.md) | — | — |
+| `vendor/cordis` | [overview/SPEC.md](./domains/overview/SPEC.md) | — | — |
 
 ## 7. 历史演进档案（`history/`，共 22 篇，仅供溯源）
 
@@ -126,5 +213,5 @@
 
 - **开发记录（严禁重构覆盖）**：[`journal/更新日志.md`](./journal/更新日志.md) · [`journal/学习笔记.md`](./journal/学习笔记.md)
 - **外部只读调研**：[DSH 项目全景分析与 Agent 能力研究（外部只读参考）](./external/dsh/2026-11-06-DSH项目全景分析与Agent能力研究.md)（`truth_source: false`）
-- **静态里程碑图件**：[`diagrams/architecture/`](./diagrams/architecture/) · [`diagrams/runtime/`](./diagrams/runtime/) · [`diagrams/subagent/`](./diagrams/subagent/)（15 组 SVG/PNG）
+- **静态里程碑图件**：[`diagrams/architecture/`](./diagrams/architecture/) · [`diagrams/runtime/`](./diagrams/runtime/) · [`diagrams/subagent/`](./diagrams/subagent/)（39 个文件）
 - **原位保留静态资产**：`archives/ui-experiments/` · [`assets/icons/agent-icons/`](./assets/icons/agent-icons/README.md) · `assets/readme/`

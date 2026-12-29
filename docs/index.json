@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "generated_by": "scripts/generate-docs.ts",
   "ai_protocol": {
     "default_filter": "status == 'current' && truth_source == true",
@@ -19,23 +19,212 @@
   "generated": [
     {
       "path": "docs/_generated/protocol-types.md",
-      "title": "Protocol 导出类型与常量字典",
-      "source": "packages/protocol/src/**/*.ts"
+      "title": "完整协议声明",
+      "source": "packages/protocol/src/**/*.ts",
+      "packages": [
+        "packages/protocol"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
     },
     {
       "path": "docs/_generated/subagent-transitions.md",
-      "title": "Subagent 12 态 36 规则状态机表",
-      "source": "packages/subagent/subagent-contract/src/task-machine.ts"
+      "title": "工作流转换与守卫",
+      "source": "packages/subagent/subagent-contract/src/task-machine.ts",
+      "packages": [
+        "packages/subagent"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
     },
     {
       "path": "docs/_generated/http-routes.md",
-      "title": "服务端 HTTP 路由清单",
-      "source": "apps/server/src/routes.ts"
+      "title": "HTTP 路由",
+      "source": "apps/server/src/routes.ts",
+      "packages": [
+        "apps/server"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
     },
     {
       "path": "docs/_generated/tool-catalog.md",
-      "title": "内置工具注册表与策略目录",
-      "source": "packages/tool-runtime/src/index.ts"
+      "title": "工具注册与策略",
+      "source": "packages/tool-runtime/src/index.ts",
+      "packages": [
+        "packages/tools",
+        "packages/tool-runtime"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
+    },
+    {
+      "path": "docs/_generated/database-schema.md",
+      "title": "数据库结构与索引",
+      "source": "packages/storage/src/db.ts",
+      "packages": [
+        "packages/storage",
+        "packages/session"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
+    },
+    {
+      "path": "docs/_generated/configuration.md",
+      "title": "环境变量与设置默认值",
+      "source": "apps / packages",
+      "packages": [
+        "apps/cli",
+        "apps/desktop",
+        "apps/server",
+        "apps/web",
+        "packages/agent-core",
+        "packages/agent-loop",
+        "packages/agent-registry",
+        "packages/application",
+        "packages/context-engine",
+        "packages/conversation-trace",
+        "packages/llm",
+        "packages/memory",
+        "packages/permissions",
+        "packages/protocol",
+        "packages/runtime",
+        "packages/sandbox",
+        "packages/scheduler",
+        "packages/session",
+        "packages/session-projection",
+        "packages/skills",
+        "packages/storage",
+        "packages/storage-manager",
+        "packages/subagent",
+        "packages/system-prompt",
+        "packages/telemetry",
+        "packages/terminal-runtime",
+        "packages/tool-runtime",
+        "packages/tools",
+        "packages/ui",
+        "packages/verifier",
+        "packages/workspace"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
+    },
+    {
+      "path": "docs/_generated/package-dependencies.md",
+      "title": "包间直接依赖",
+      "source": "apps / packages / vendor",
+      "packages": [
+        "apps/cli",
+        "apps/desktop",
+        "apps/server",
+        "apps/web",
+        "packages/agent-core",
+        "packages/agent-loop",
+        "packages/agent-registry",
+        "packages/application",
+        "packages/context-engine",
+        "packages/conversation-trace",
+        "packages/llm",
+        "packages/memory",
+        "packages/permissions",
+        "packages/protocol",
+        "packages/runtime",
+        "packages/sandbox",
+        "packages/scheduler",
+        "packages/session",
+        "packages/session-projection",
+        "packages/skills",
+        "packages/storage",
+        "packages/storage-manager",
+        "packages/subagent",
+        "packages/system-prompt",
+        "packages/telemetry",
+        "packages/terminal-runtime",
+        "packages/tool-runtime",
+        "packages/tools",
+        "packages/ui",
+        "packages/verifier",
+        "packages/workspace",
+        "vendor/cordis"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
+    },
+    {
+      "path": "docs/_generated/runtime-events.md",
+      "title": "运行事件与消息",
+      "source": "packages/protocol/src/lib/shared.ts + packages/storage/src/log-schema.ts",
+      "packages": [
+        "packages/protocol",
+        "packages/storage",
+        "packages/agent-loop"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
+    },
+    {
+      "path": "docs/_generated/permission-matrix.md",
+      "title": "权限矩阵",
+      "source": "packages/subagent/subagent-guardrails/src/capability-scope.ts",
+      "packages": [
+        "packages/subagent",
+        "packages/permissions",
+        "packages/tool-runtime",
+        "packages/tools"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
+    },
+    {
+      "path": "docs/_generated/test-catalog.md",
+      "title": "测试目录",
+      "source": "tests / apps / packages / vendor",
+      "packages": [
+        "apps/cli",
+        "apps/desktop",
+        "apps/server",
+        "apps/web",
+        "packages/agent-core",
+        "packages/agent-loop",
+        "packages/agent-registry",
+        "packages/application",
+        "packages/context-engine",
+        "packages/conversation-trace",
+        "packages/llm",
+        "packages/memory",
+        "packages/permissions",
+        "packages/protocol",
+        "packages/runtime",
+        "packages/sandbox",
+        "packages/scheduler",
+        "packages/session",
+        "packages/session-projection",
+        "packages/skills",
+        "packages/storage",
+        "packages/storage-manager",
+        "packages/subagent",
+        "packages/system-prompt",
+        "packages/telemetry",
+        "packages/terminal-runtime",
+        "packages/tool-runtime",
+        "packages/tools",
+        "packages/ui",
+        "packages/verifier",
+        "packages/workspace",
+        "vendor/cordis"
+      ],
+      "kind": "reference",
+      "status": "current",
+      "truth_source": true
     }
   ],
   "by_package": {
@@ -153,6 +342,435 @@
       "docs/domains/overview/SPEC.md"
     ]
   },
+  "by_package_kind": {
+    "apps/cli": {
+      "spec": [
+        "docs/domains/overview/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "apps/desktop": {
+      "spec": [
+        "docs/domains/overview/SPEC.md",
+        "docs/domains/ui/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "apps/server": {
+      "spec": [
+        "docs/domains/overview/SPEC.md",
+        "docs/domains/storage/SPEC.md"
+      ],
+      "adr": [
+        "docs/adr/ADR-0004-right-panel-browser.md"
+      ],
+      "eval": [],
+      "reference": [
+        "docs/_generated/http-routes.md",
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "apps/web": {
+      "spec": [
+        "docs/domains/overview/SPEC.md",
+        "docs/domains/ui/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "evals": {
+      "spec": [],
+      "adr": [],
+      "eval": [
+        "docs/evals/agent-evaluation-e01.md",
+        "docs/evals/multi-agent-acceptance-t01-t07.md"
+      ],
+      "reference": []
+    },
+    "packages/agent-core": {
+      "spec": [
+        "docs/domains/overview/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/agent-loop": {
+      "spec": [
+        "docs/domains/agent-loop/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/runtime-events.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/agent-registry": {
+      "spec": [
+        "docs/domains/overview/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/application": {
+      "spec": [
+        "docs/domains/agent-loop/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/context-engine": {
+      "spec": [
+        "docs/domains/context/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/conversation-trace": {
+      "spec": [
+        "docs/domains/agent-loop/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/llm": {
+      "spec": [
+        "docs/domains/agent-loop/SPEC.md"
+      ],
+      "adr": [
+        "docs/adr/ADR-0003-model-driven-v2.md"
+      ],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/memory": {
+      "spec": [
+        "docs/domains/context/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/permissions": {
+      "spec": [
+        "docs/domains/runtime/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/permission-matrix.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/protocol": {
+      "spec": [
+        "docs/domains/context/SPEC.md"
+      ],
+      "adr": [
+        "docs/adr/ADR-0003-model-driven-v2.md",
+        "docs/adr/ADR-0004-right-panel-browser.md"
+      ],
+      "eval": [],
+      "reference": [
+        "docs/_generated/protocol-types.md",
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/runtime-events.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/runtime": {
+      "spec": [
+        "docs/domains/subagent/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/sandbox": {
+      "spec": [
+        "docs/domains/runtime/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/scheduler": {
+      "spec": [
+        "docs/domains/overview/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/session": {
+      "spec": [
+        "docs/domains/storage/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/database-schema.md",
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/session-projection": {
+      "spec": [
+        "docs/domains/overview/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/skills": {
+      "spec": [
+        "docs/domains/agent-loop/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/storage": {
+      "spec": [
+        "docs/domains/storage/SPEC.md"
+      ],
+      "adr": [
+        "docs/adr/ADR-0002-workflow-state-machine.md"
+      ],
+      "eval": [],
+      "reference": [
+        "docs/_generated/database-schema.md",
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/runtime-events.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/storage-manager": {
+      "spec": [
+        "docs/domains/storage/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/subagent": {
+      "spec": [
+        "docs/domains/subagent/SPEC.md"
+      ],
+      "adr": [
+        "docs/adr/ADR-0002-workflow-state-machine.md",
+        "docs/adr/ADR-0003-model-driven-v2.md"
+      ],
+      "eval": [
+        "docs/evals/multi-agent-acceptance-t01-t07.md"
+      ],
+      "reference": [
+        "docs/_generated/subagent-transitions.md",
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/permission-matrix.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/system-prompt": {
+      "spec": [
+        "docs/domains/context/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/telemetry": {
+      "spec": [
+        "docs/domains/overview/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/terminal-runtime": {
+      "spec": [
+        "docs/domains/runtime/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/tool-runtime": {
+      "spec": [
+        "docs/domains/runtime/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/tool-catalog.md",
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/permission-matrix.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/tools": {
+      "spec": [
+        "docs/domains/runtime/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/tool-catalog.md",
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/permission-matrix.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/ui": {
+      "spec": [
+        "docs/domains/ui/SPEC.md"
+      ],
+      "adr": [
+        "docs/adr/ADR-0003-model-driven-v2.md",
+        "docs/adr/ADR-0004-right-panel-browser.md"
+      ],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/verifier": {
+      "spec": [
+        "docs/domains/agent-loop/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "packages/workspace": {
+      "spec": [
+        "docs/domains/runtime/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/configuration.md",
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    },
+    "vendor/cordis": {
+      "spec": [
+        "docs/domains/overview/SPEC.md"
+      ],
+      "adr": [],
+      "eval": [],
+      "reference": [
+        "docs/_generated/package-dependencies.md",
+        "docs/_generated/test-catalog.md"
+      ]
+    }
+  },
+  "section_index": "docs/_generated/sections.json",
   "documents": [
     {
       "path": "docs/domains/agent-loop/SPEC.md",
@@ -169,7 +787,7 @@
         "packages/application",
         "packages/skills"
       ],
-      "updated": "2026-12-29"
+      "updated": "2026-12-30"
     },
     {
       "path": "docs/domains/context/SPEC.md",
@@ -184,7 +802,7 @@
         "packages/memory",
         "packages/system-prompt"
       ],
-      "updated": "2026-12-29"
+      "updated": "2026-12-30"
     },
     {
       "path": "docs/domains/overview/SPEC.md",
@@ -205,7 +823,7 @@
         "packages/telemetry",
         "vendor/cordis"
       ],
-      "updated": "2026-12-29"
+      "updated": "2026-12-30"
     },
     {
       "path": "docs/domains/runtime/SPEC.md",
@@ -222,7 +840,7 @@
         "packages/permissions",
         "packages/workspace"
       ],
-      "updated": "2026-12-29"
+      "updated": "2026-12-30"
     },
     {
       "path": "docs/domains/storage/SPEC.md",
@@ -237,7 +855,7 @@
         "packages/storage-manager",
         "apps/server"
       ],
-      "updated": "2026-12-29"
+      "updated": "2026-12-30"
     },
     {
       "path": "docs/domains/subagent/SPEC.md",
@@ -250,7 +868,7 @@
         "packages/subagent",
         "packages/runtime"
       ],
-      "updated": "2026-12-29"
+      "updated": "2026-12-30"
     },
     {
       "path": "docs/domains/ui/SPEC.md",
@@ -264,7 +882,21 @@
         "apps/web",
         "apps/desktop"
       ],
-      "updated": "2026-12-29"
+      "updated": "2026-12-30"
+    },
+    {
+      "path": "docs/rfcs/RFC-0001-harness-roadmap.md",
+      "title": "RFC-0001 · A.ai Harness 改进路线图",
+      "domain": "runtime",
+      "kind": "rfc",
+      "status": "proposed",
+      "truth_source": false,
+      "packages": [
+        "packages/tool-runtime",
+        "packages/terminal-runtime",
+        "packages/agent-loop"
+      ],
+      "updated": "2026-12-30"
     },
     {
       "path": "docs/history/2026-12-29-reasoning-summary-cot.md",
@@ -699,20 +1331,6 @@
         "evals"
       ],
       "updated": "2026-10-28"
-    },
-    {
-      "path": "docs/rfcs/RFC-0001-harness-roadmap.md",
-      "title": "RFC-0001 · A.ai Harness 改进路线图",
-      "domain": "runtime",
-      "kind": "rfc",
-      "status": "proposed",
-      "truth_source": false,
-      "packages": [
-        "packages/tool-runtime",
-        "packages/terminal-runtime",
-        "packages/agent-loop"
-      ],
-      "updated": "2026-10-23"
     }
   ]
 }

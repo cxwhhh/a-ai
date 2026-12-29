@@ -5,7 +5,7 @@ kind: rfc
 status: proposed
 truth_source: false
 packages: [packages/tool-runtime, packages/terminal-runtime, packages/agent-loop]
-updated: 2026-10-23
+updated: 2026-12-30
 ---
 
 # A.ai Harness 改进路线图
@@ -275,7 +275,7 @@ M2 与 M3 在共享契约稳定后可以分开推进。优先交付小规模 PPT
 - [x] 2026-12-24 基于 `adfd6e1` 的本地实现增加异步派发、分条件等待、跨批追加与排队加边、请求并发限制、同范围通信及只读后台组。旧 all 批次保持原有汇总语义。新增 10 项受控回归，全仓 296/296。见[编排说明](../history/2026-12-24-subagent-async-delegation-and-recovery.md)和[测试索引](../history/2026-12-02-subagent-v1-api-baseline.md)。
 - [x] 2026-12-24 补齐六项编排能力。异步反馈按事件唤醒，支持排队删边、替换与备用来源，按用户和会话轮转及动态调额，阶段事实或文件触发只读计算与受限重算，问题与答复持久化，后台写独立审批及重启接管。全仓 311/311 通过，含生产入口强制退出后接管。另用本地 Qwen3-0.6B 验证固定任务模板下的异步决策。
 - [x] 2026-12-24 基于 `b7a2098` 完成[核心架构提案](../history/2026-12-24-subagent-p0-workflow-and-planning.md)、[任务状态表](../history/2026-12-24-subagent-state-machine-spec.md)和[按交付物拆解的示例](../history/2026-12-24-subagent-p0-workflow-and-planning.md)。当前进度为设计与静态推演。
-- [x] 2026-12-25 [S-013](../history/2026-12-24-subagent-p0-workflow-and-planning.md) 的 P1 至 P4 接入本地单 Host 执行路径。支持状态旁路、只读试点、写入审批、阶段换版、后台接管、旧门面和历史记录兼容。[实施范围](../history/2026-12-24-subagent-p0-workflow-and-planning.md#runtime) · [测试索引](../history/2026-12-02-subagent-v1-api-baseline.md)
+- [x] 2026-12-25 [S-013](../history/2026-12-24-subagent-p0-workflow-and-planning.md) 的 P1 至 P4 接入本地单 Host 执行路径。支持状态旁路、只读试点、写入审批、阶段换版、后台接管、旧门面和历史记录兼容。[实施范围](../history/2026-12-24-subagent-p0-workflow-and-planning.md#实施验收矩阵) · [测试索引](../history/2026-12-02-subagent-v1-api-baseline.md)
 - [ ] P0 的进一步目标包括跨批统一目标标识、工作流总预算预留、通用暂停和退避命令，以及真实模型与长期负载验收。
 - [ ] 自由拆解质量、多 Provider 持续负载、真实 Docker 回收和桌面跨轮交互还需专项实测。
 - [x] 子任务识别持续复读和多轮工具结果无变化，保留已确认的结果并单独结算。受控模型验证跨流片段复读、交替工具循环以及确有新结果时继续执行，详见学习笔记 2026-11-21。

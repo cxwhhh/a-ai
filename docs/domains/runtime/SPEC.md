@@ -5,7 +5,7 @@ kind: spec
 status: current
 truth_source: true
 packages: [packages/tool-runtime, packages/tools, packages/terminal-runtime, packages/sandbox, packages/permissions, packages/workspace]
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # 工具运行时、终端执行、沙箱与联网代理工程规范
@@ -13,7 +13,7 @@ updated: 2026-12-29
 ## 1. 职责边界、非目标与安全红线
 
 - **核心职责**：
-  1. 37 个内置工具 + 运行时动态生成的 `load_tools` 统一注册、元数据校验、按需延迟加载与推荐统计（`packages/tool-runtime/src/`、`packages/tools/src/`）。
+  1. 内置工具 + 运行时动态生成的 `load_tools` 统一注册、元数据校验、按需延迟加载与推荐统计（`packages/tool-runtime/src/`、`packages/tools/src/`）。
   2. 执行目录定位、程序发现与能力缓存、后台交互式 PTY 终端池管理（`packages/terminal-runtime/src/`）。
   3. 三端隔离执行后端（macOS Seatbelt / Docker / Linux `bwrap`）与宿主公网抓取防 SSRF / 代理探测（`packages/sandbox/src/`）。
   4. 三级动态命令审批策略、临时授权（`grants`）与敏感操作确认（`packages/permissions/src/approvals.ts`）。
@@ -24,7 +24,7 @@ updated: 2026-12-29
 
 | 源码路径 | 核心导出 / 职责 |
 | --- | --- |
-| `packages/tool-runtime/src/index.ts` | `RAW`（37 内置工具）、`toolSpecs()`、`findTool()`、`isDeferred()`、`toolsFor()`、`deferredCatalog()` |
+| `packages/tool-runtime/src/index.ts` | `RAW`、`toolSpecs()`、`findTool()`、`isDeferred()`、`toolsFor()`、`deferredCatalog()` |
 | `packages/tool-runtime/src/types.ts` | `Tool`、`ToolMeta`、`ToolEffect`、`WriteTarget`、`ToolContext`、`resolveToolMeta()` |
 | `packages/tool-runtime/src/agent-tools.ts` | `AgentTools`（Cordis `Service`，支持插件 `register` / `ctx.effect` 卸载） |
 | `packages/tool-runtime/src/validate.ts` | `prepare()`、`checkedToolArgs()`、`checkArgs()`、`explainError()`（补 `purpose`、严格参数校验、错误转译） |
@@ -59,7 +59,7 @@ updated: 2026-12-29
 ```mermaid
 flowchart LR
   subgraph S1["Stage I · 注册与可见性"]
-    RAW["37 内置工具 + load_tools"] --> PREP["prepare()\n补 purpose + resolveToolMeta"]
+    RAW["内置工具 + load_tools"] --> PREP["prepare()\n补 purpose + resolveToolMeta"]
     PREP --> VIS["toolsFor(history)\n常驻 + 历史已载 + 本轮推荐"]
   end
   subgraph S2["Stage II · 派发、预占与审批"]
@@ -138,7 +138,7 @@ sequenceDiagram
   participant DB as terminal_logs (SQLite)
 
   M->>TM: startTerminal(tty, wait_ms)
-  TM->>TM: 校验并发池 (项目 6 活跃/16 总池; 非项目 2/8)
+  TM->>TM: 校验并发池 (项目 6 活跃/16 总池，非项目 2/8)
   TM->>SBX: spawn (容器内 util-linux script 分配 PTY)
   SBX-->>TM: stdout 输出 PTY 就绪标记 (去除标记后入库)
   TM-->>M: 快照 (running, input_ready=true)
@@ -156,7 +156,11 @@ sequenceDiagram
   TM->>TM: 移出 active Map + 销毁 input 流 + 清 Timer
 ```
 
-## 4. `writeTargets` 写保护范围表
+## 4. 工具调用链与写保护范围
+
+`toolSpecs()` 暴露注册信息，`toolsFor()` 合并禁用项、已加载工具和推荐项。执行器按工具策略校验参数、计算写入目标、请求必要审批，再进入具体工具。命令工具还会选择隔离后端并异步等待子进程。模型请求完成和 OS 进程退出是两个不同的事件，后台命令通过终端 ID 回读。
+
+### `writeTargets` 写保护范围表
 
 | 工具 | 受保护位置 | 说明 |
 | --- | --- | --- |
@@ -180,11 +184,17 @@ sequenceDiagram
 - **路径展开与越界**：`resolvePath` 先展开 `~`（含 `~\` 前缀），再基于 `realpath` 检查授权目录，越界或敏感路径一律抛错拒绝。
 - **禁止绕过反爬/验证码**：`web_search` 在 Google 遭遇超时/验证码/空结果时静默切换百度解析，严禁尝试求解或绕过验证码。
 
-## 7. 已知坑、验证命令与关联文档
+## 7. 关键配置与降级条件
+
+`A_SANDBOX` 自动模式先检查 macOS 的 sandbox-exec，再检查显式镜像、Linux bwrap，最后退到 local。显式指定不可用的 bwrap 或跨平台使用 seatbelt 会警告并退回未隔离模式。启动 Docker 后若未指定镜像名，使用 a-ai-sandbox:latest。联网策略由已保存的数据库配置优先决定。审批等待与临时授权分别由 WAIT_MS、GRANT_MS 控制，等待取消会结束本次审批。
+
+详见[环境变量](../../_generated/configuration.md)和[按角色计算的权限矩阵](../../_generated/permission-matrix.md)。
+
+## 8. 已知坑、验证命令与关联文档
 
 - **已知坑**：Linux `bwrap` 在 macOS 宿主仅通过参数构造与契约单测（`terminal.test.mjs`），**Linux 内核实机 PTY 与容器回收待独立验收**。
 - **已知坑**：前台 Bash 并发省略 `cwd` 时没有目录互斥锁，依赖特定目录的并发命令应显式传 `cwd`。
 - **已知坑**：`terminal_logs` 仅保存退出后或限额日志供 `readLog` 回读，无法跨进程恢复交互 PTY。
 - **验证命令**：
   - `node --experimental-strip-types --test packages/tool-runtime/test/*.test.mjs packages/tools/test/*.test.mjs packages/terminal-runtime/test/*.test.mjs packages/permissions/test/*.test.mjs`
-- **关联文档**：[tool-catalog.md](../../_generated/tool-catalog.md)（37 工具自动生成表） · [终端执行图](../../diagrams/runtime/terminal-runtime-01-execution.svg) · [工具派发图](../../diagrams/runtime/tool-runtime-01-dispatch-pipeline.svg) · [2026-12-28 bwrap 与代理档案](../../history/2026-12-28-linux-bwrap-and-host-proxy.md)
+- **关联文档**：[tool-catalog.md](../../_generated/tool-catalog.md) · [终端执行图](../../diagrams/runtime/terminal-runtime-01-execution.svg) · [工具派发图](../../diagrams/runtime/tool-runtime-01-dispatch-pipeline.svg) · [2026-12-28 bwrap 与代理档案](../../history/2026-12-28-linux-bwrap-and-host-proxy.md)

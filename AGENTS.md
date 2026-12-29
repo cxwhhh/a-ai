@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | **机器与人类入口** | `docs/index.json`、`docs/README.md` | 由 `pnpm docs:generate` **自动生成，禁止手改**。 |
 | **层 1 · 现行真相源** | `docs/domains/{overview,agent-loop,context,subagent,runtime,ui,storage}/SPEC.md` | 顶层全景 + 6 大核心域现行工程规范（**只描述今天线上跑着的代码**，覆盖更新，**不设行数上限，越详尽越准确越好**）。必须按下方「`SPEC.md` 八段工程级编写模板」写透模块地图、多张高密度 Mermaid 图（拓扑 + 时序 + 状态/ER）、调用链、并发/锁/事务、失败恢复与已知坑；**禁止手抄可由脚本提取的 TS 字段表、HTTP 路由表或工具表**。 |
-| **层 2 · 机器生成参考** | `docs/_generated/{protocol-types,subagent-transitions,http-routes,tool-catalog}.md` | 由 `scripts/generate-docs.ts` 直接从源码 AST / `task-machine.ts` 提取，**禁止手改**；源码变化后重跑 `pnpm docs:generate`。 |
+| **层 2 · 机器生成参考** | `docs/_generated/*.md`、`docs/_generated/sections.json` | 由 `scripts/generate-docs.ts` 从源码 AST、类型检查器、状态机及隔离的空库与权限探测生成，**禁止手改**；源码变化后重跑 `pnpm docs:generate`。 |
 | **层 3a · 架构决策** | `docs/adr/ADR-NNNN-<slug>.md` | 只增不改；新决策替代旧决策时，将旧 ADR `status` 改为 `superseded` 并填写 `superseded_by`。 |
 | **层 3b · 目标提案** | `docs/rfcs/RFC-NNNN-<slug>.md` | 尚未全部落地的方案（`status: proposed`, `truth_source: false`）；权威双轨拆分目标定义见 `docs/rfcs/RFC-0004-subagent-vs-project-thread-split.md`。**严禁将未实现能力混写进 `SPEC.md`**。 |
 | **层 3c · 评测与题库** | `docs/evals/*.md` | `E01`、`T01–T07` 等现行评测规范与验收标准（`status: current`）。 |
@@ -33,6 +33,7 @@
 ### 2. AI 强制检索协议与 Frontmatter 规范
 
 - 检索项目文档时，**先读 `docs/index.json`**，默认只加载 `status: "current"` 且 `truth_source: true`、命中目标 `packages` 的 `docs/domains/*/SPEC.md` 与对应 `docs/_generated/*.md`。
+- 优先按 `by_package_kind` 区分 spec、reference、adr、eval。按文件、符号或章节标题运行 `pnpm docs:find 关键词`，追加 `--read` 可查看首个命中章节。旧 `by_package` 保留兼容。
 - **严禁**将 `status: "superseded"`、`archived`、`proposed`（RFC）或 `external`（DSH）文档当作现行源码实现。
 - 所有手写文档（除 `docs/journal/` 外）顶部必须包含单层 YAML Frontmatter：`title`、`domain`、`kind`、`status`、`truth_source`、`packages`、`updated`（被替代时必填 `superseded_by`）。
 
@@ -48,7 +49,7 @@
 | **6. 新增 / 修改评测用例与验收标准** | `docs/evals/*.md`（对应题库文件） | 前置条件、提示词、标准答案、评分项、一票否决项及验证边界。 | 禁止把未执行的评测标记为已通过；必跑 `pnpm docs:generate && pnpm check:docs`。 |
 | **7. 禁止手改区 / 只读区** | — | — | **严禁手改** `docs/index.json`、`docs/README.md`、`docs/_generated/*`；**严禁修改** `docs/history/*`、`docs/external/*`、`docs/archives/ui-experiments/`、`docs/assets/{icons,readme}/` 的既有内容（除非用户明确要求）。 |
 
-#### 代码包 → 域 `SPEC.md` 全仓精确映射表（4 Apps + 27 Packages + Vendor）
+#### 代码包 → 域 `SPEC.md` 全仓精确映射表（应用、业务包与 Vendor）
 
 | 代码包 / 目录 | 目标域文档 |
 | --- | --- |

@@ -5,7 +5,7 @@ kind: spec
 status: current
 truth_source: true
 packages: [packages/agent-loop, packages/llm, packages/verifier, packages/conversation-trace, packages/application, packages/skills]
-updated: 2026-12-29
+updated: 2026-12-30
 ---
 
 # Agent Loop 与思考摘要（CoT 压缩）工程规范
@@ -29,7 +29,7 @@ updated: 2026-12-29
 | `packages/application/chat/src/index.ts` | `submitChat()` | 核验会话归属/归档/修订冲突（409），按 `Boolean(project)` 注入 `projectOrchestrator`，装配 `reasoningSummary`、`multiAgent`、命令权限与 SSE 回调 |
 | `packages/application/chat/src/agent-session.ts` | `openChatAgent()` | 通过 `AgentRegistry` 获取或创建会话 `Agent` 实例 |
 | `packages/application/chat/src/agent-plugins.ts` | 会话级插件装配 | 按会话选择挂载可扩展插件 |
-| `packages/agent-loop/src/run.ts` | `runAgent()`、`executeTurn()`、`toBatches()`、`execTool()` | 主推理循环：前缀快照、工具可见性、流式消费、读写分批、写目标预占、委派转发、Verifier 复核、轮末摘要宽限等待 |
+| `packages/agent-loop/src/run.ts` | `runAgent()`、`executeTurn()`、`toBatches()`、`executeDelegation()`、`execTool()` | 主推理循环：前缀快照、工具可见性、流式消费、读写分批、写目标预占、委派转发、Verifier 复核、轮末摘要宽限等待 |
 | `packages/agent-loop/src/args.ts` | `parseToolArgs()`、`normalizeArgs()` | JSON 语法修复、精确错误偏移计算（左右各 80 UTF-16 码元）；无法修复时保留原文供历史与错误回执使用 |
 | `packages/agent-loop/src/env.ts` | 环境前缀快照 | 按工作区/临时模式/联网开关缓存（30 分钟有效期），提供隔离 Python 包与只读 `PATH` |
 | `packages/agent-loop/src/guard.ts` | `CallGuard` | 统计连续失败工具调用，重复失败两次后拦截，委派工具连续失败四次后从后续工具表撤下熔断 |
@@ -183,6 +183,10 @@ flowchart LR
 3. **单步推理与流式消费（异步网络 I/O）**：`provider.stream(request)` 以 `async iterator` 逐片消费；`reasoning` 原文保留在内存消息及 SQLite，`summarizer.pushRaw` 仅在本地同步节流提示。
 4. **工具分批与执行（异步 I/O + 写锁互斥）**：`toBatches` 将 `parallelSafe: true` 的只读调用聚为一批 `Promise.allSettled` 并发（纯事件循环交错，非多线程），普通写工具与 `write_stdin`/`stop_terminal`/默认可写 `delegate_tasks` 各自独占串行批次。
 5. **落盘与收尾（同步 SQLite 事务 + 异步宽限）**：`Verifier.check()` 检查是否存在未验证编辑；`done` 前对仍在途的摘要任务最多等待 `3.5s`；轮末 `finally` 经 `recordToolSelection` → `saveToolSelection` 用 `json_set` 更新最后一条主请求轨迹。
+
+### 委派与恢复的工具入口
+
+`executeTurn()` 在多 Agent 开关和禁用清单允许时注册委派工具。恢复入口还依赖中断输入 ID 及可恢复记录。`executeDelegation()` 把当前运行、父轮和任务上下文交给 `runSubagentTool()`，异步派发返回初始句柄，默认批次等待结果。事务边界与写锁见[批量委派](../subagent/SPEC.md#批量委派与事务边界)和[写锁](../subagent/SPEC.md#写锁与路径冲突)。
 
 ## 5. 运行期内存对象、并发锁、取消信号与定时器生命周期
 
