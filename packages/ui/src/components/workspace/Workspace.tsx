@@ -23,6 +23,7 @@ import { SkillToast } from "../settings/SkillToast";
 import type { SettingsTab } from "../sidebar/UserMenu";
 import { useWorkspaceLayout } from "./useWorkspaceLayout";
 import { RightWorkbench } from "./RightWorkbench";
+import { FileWorkspace } from "../outputs/FileWorkspace";
 import { ContextPopover } from "./ContextPopover";
 import { buildSessionContext } from "./session-context";
 import { QuickOpenModal } from "./QuickOpenModal";
@@ -839,6 +840,8 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
   /* ---------- 快捷键 ---------- */
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Shadow DOM 中的输入目标会被重定向到宿主元素，不能把编辑器里的斜杠当作聊天快捷键。
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest(".workspace-editing"))) return;
       const m = e.metaKey || e.ctrlKey;
       if (m && e.key === ",") {
         e.preventDefault();
@@ -1301,6 +1304,12 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
       {rightDrawerOpen && (
         <div className="task-drawer-scrim" aria-hidden="true" onClick={() => dispatchWorkbench({ type: "CLOSE_WORKBENCH" })} />
       )}
+      <FileWorkspace onSaved={bumpFileOpenRevision} archived={isArchived} onQuote={(quote) => {
+        setDraft((value) => (value ? value + "\n\n" : "") + quote + "\n");
+        if (rightDrawerOpen) dispatchWorkbench({ type: "CLOSE_WORKBENCH" });
+        else if (workbench.maximized) dispatchWorkbench({ type: "TOGGLE_MAXIMIZE" });
+        requestAnimationFrame(() => inputRef.current?.focus());
+      }}>
       {rightOpen && (
         <div className="right">
           <div className="resize-handle" onPointerDown={startResize} onDoubleClick={() => saveViewW(null)} title="拖动调整宽度，双击恢复" />
@@ -1368,6 +1377,7 @@ export function Workspace({ user, initialId }: { user: string; initialId?: strin
           />
         </div>
       )}
+      </FileWorkspace>
       <QuickOpenModal
         open={!!workbench.quickOpen}
         fileSessionId={cur.id || draftFileSession}

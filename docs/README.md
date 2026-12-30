@@ -133,7 +133,7 @@ erDiagram
 | --- | --- | --- |
 | [RFC-0001 · A.ai Harness 改进路线图](./rfcs/RFC-0001-harness-roadmap.md) | `runtime` | 2026-12-30 |
 | [RFC-0002 · 长时自主智能体运行架构探讨](./rfcs/RFC-0002-long-running-autonomous-agent.md) | `agent-loop` | 2026-12-24 |
-| [RFC-0003 · 右侧工作区子 Agent 与产出物 UX 重构方案](./rfcs/RFC-0003-right-panel-ux-refactor.md) | `ui` | 2026-12-28 |
+| [RFC-0003 · 右侧工作区子 Agent 与产出物 UX 重构方案](./rfcs/RFC-0003-right-panel-ux-refactor.md) | `ui` | 2026-12-30 |
 | [RFC-0004 · Subagent 与项目线程物理双轨拆分](./rfcs/RFC-0004-subagent-vs-project-thread-split.md) | `subagent` | 2026-12-29 |
 
 ## 5. 评测规范与题库（`evals/`）

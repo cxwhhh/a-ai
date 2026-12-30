@@ -3,10 +3,10 @@
   background: var(--surface-2);
 }
 
-/* 图二：唯一 48px 浏览器式顶栏（Tabs + '+' | 最大化 + 收起右侧） */
+/* 标签和操作共享一行，给下面的路径栏及代码留出空间。 */
 .wb-browser-bar {
   flex: none; display: flex; align-items: center; gap: 6px;
-  height: 48px; padding: 0 8px 0 8px;
+  height: 40px; padding: 0 8px;
   border-bottom: 1px solid var(--edge);
   background: var(--surface-2);
 }
@@ -18,9 +18,9 @@
 
 .wb-btab {
   position: relative; flex: 0 1 auto; min-width: 56px; max-width: 160px;
-  display: flex; align-items: center; height: 30px;
-  padding: 0 4px 0 9px; border-radius: 8px;
-  color: var(--fg-3); font-size: 12.5px;
+  display: flex; align-items: center; height: 28px;
+  padding: 0 4px 0 9px; border-radius: 6px;
+  color: var(--fg-2); font-size: 12.5px;
   transition: background 0.12s, color 0.12s;
 }
 .wb-btab.with-sep::before {
@@ -30,8 +30,7 @@
 .wb-btab:hover { color: var(--fg); background: var(--hover); }
 .wb-btab.on {
   color: var(--fg); font-weight: 520;
-  background: var(--soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--edge) 90%, transparent);
+  background: var(--active);
 }
 .wb-btab-main {
   flex: 1; min-width: 0; overflow: hidden; display: flex; align-items: center; gap: 6px;

@@ -37,12 +37,12 @@ import { TerminalPage } from "./TerminalPage";
 import { SourcesPage } from "./SourcesPage";
 import { BrowserPage } from "./BrowserPage";
 import type { SessionContextSummary } from "./session-context";
-import { tabIdForSubagent, type RightWorkbenchState, type TabViewCache, type WorkbenchTab } from "./workbench-fsm";
+import { tabIdForSubagent, tabIdForView, type RightWorkbenchState, type TabViewCache, type WorkbenchTab } from "./workbench-fsm";
 import "./RightWorkbench.css";
 
 /**
  * 图二：浏览器式多标签工作区壳层（Browser-Metaphor Tabbed Shell）。
- * - 顶部唯一 48px Browser Tab Strip：[ Tabs[] | + 新建页签 ]   [ ⛶ 最大化 ] [ (◫) 收起 ]。
+ * - 顶部 40px 标签栏共用新建、最大化和收起操作。
  * - 所有模块（Changes / Files / Sources / Outputs / Terminal / Browser / Side chat / Artifacts / New Tab）均作为同构 Tab Page 渲染。
  */
 export function RightWorkbench(props: {
@@ -323,10 +323,12 @@ export function RightWorkbench(props: {
               return turnId ? () => props.onLocateTurn(turnId) : undefined;
             })()}
             embeddedInTab
-            onOpenFile={(raw) => {
+            onOpenFile={(raw, treeOpen) => {
               const path = raw === "." ? "." : (normalizeOutputPath(raw) ?? raw);
               const title = path === "." ? "工作区" : path.split("/").pop() || path;
-              props.onOpenView({ type: "file", path }, title);
+              const target: View = { type: "file", path };
+              props.onOpenView(target, title);
+              if (treeOpen !== undefined) props.onUpdateTabCache(tabIdForView(target), { treeOpen });
             }}
             onClose={() => props.onCloseTab(activeTab.id)}
           />

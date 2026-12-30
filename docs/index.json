@@ -563,6 +563,16 @@
       "updated": "2026-12-30"
     },
     {
+      "path": "docs/rfcs/RFC-0003-right-panel-ux-refactor.md",
+      "title": "RFC-0003 · 右侧工作区子 Agent 与产出物 UX 重构方案",
+      "domain": "ui",
+      "kind": "rfc",
+      "status": "proposed",
+      "truth_source": false,
+      "packages": ["packages/ui"],
+      "updated": "2026-12-30"
+    },
+    {
       "path": "docs/rfcs/RFC-0004-subagent-vs-project-thread-split.md",
       "title": "RFC-0004 · Subagent 与项目线程物理双轨拆分",
       "domain": "subagent",
@@ -600,16 +610,6 @@
       "status": "current",
       "truth_source": true,
       "packages": ["evals", "packages/subagent"],
-      "updated": "2026-12-28"
-    },
-    {
-      "path": "docs/rfcs/RFC-0003-right-panel-ux-refactor.md",
-      "title": "RFC-0003 · 右侧工作区子 Agent 与产出物 UX 重构方案",
-      "domain": "ui",
-      "kind": "rfc",
-      "status": "proposed",
-      "truth_source": false,
-      "packages": ["packages/ui"],
       "updated": "2026-12-28"
     },
     {

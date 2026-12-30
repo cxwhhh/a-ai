@@ -10,8 +10,9 @@ import { WorkspaceAppCanvas } from "./WorkspaceAppCanvas";
 import { CodeLines, FileBody, fmtSize, join, useFile } from "./FileDrawer";
 import { SvgFrame } from "../shared/SvgFrame";
 import { FileDiff, diffStat } from "../chat/Code";
-import { ICheck, IChevron, ICode, ICopy, IDiffDoc, IDownload, IEye, IFolder, IRetry, ISearch, IX } from "../shared/Icons";
+import { ICheck, IChevron, ICode, ICopy, IDiffDoc, IDownload, IEye, IFolder, IPencil, IRetry, ISearch, IX } from "../shared/Icons";
 import { api, filesUrl } from "../../lib/client";
+import { useFileEdit, WorkspaceCode } from "./FileWorkspace";
 import { FileTree } from "./FileTree";
 import { resolveCanvasModes, type CanvasMode } from "../workspace/workbench-fsm";
 import { cx } from "../../utils/cx";
@@ -39,7 +40,7 @@ export function Canvas(props: {
   embeddedInTab?: boolean;
   onRevisionAvailability?(available: boolean | null): void;
   outputSwitch?: ReactNode;
-  onOpenFile(path: string): void;
+  onOpenFile(path: string, treeOpen?: boolean): void;
   onClose(): void;
 }) {
   const { view } = props;
@@ -50,6 +51,16 @@ export function Canvas(props: {
   const refreshKey = `${props.refreshKey}:${refresh}`;
   const refreshFiles = () => setRefresh((count) => count + 1);
   const treeId = useId();
+  const treeRef = useRef<HTMLElement>(null);
+  const [treeWidth, setTreeWidth] = useState(() => {
+    try { return Number(sessionStorage.getItem("canvas-tree-width")) || 240; }
+    catch { return 240; }
+  });
+  function resizeTree(width: number) {
+    const next = Math.min(400, Math.max(180, width));
+    setTreeWidth(next);
+    try { sessionStorage.setItem("canvas-tree-width", String(next)); } catch { /* 禁用存储时仍允许拖动 */ }
+  }
 
   const selectedArtifact = view.type === "artifact" ? props.artifacts.find((a) => a.id === view.id) : undefined;
   const fileArtifact = view.type === "file"
@@ -72,7 +83,7 @@ export function Canvas(props: {
   const filePath = view.type === "file" ? view.path : artifact?.kind === "markdown" ? sourcePath : "";
   const [saving, setSaving] = useState(false);
   const [taskError, setTaskError] = useState<{ id: string; text: string } | null>(null);
-  const taskFile = file?.type === "file" && file.id && file.revision ? file : undefined;
+  const taskFile = file?.type === "file" && /^(md|markdown)$/.test(file.ext) && file.id && file.revision ? file : undefined;
 
   // 统一出标题、类型、内容
   const title = artifact ? artifact.title : view.type === "file" ? (view.path === "." ? "工作区" : view.path) : "";
@@ -135,12 +146,11 @@ export function Canvas(props: {
     props.onModeChange?.(next);
   };
 
+  const edit = useFileEdit(props.sessionId, sourcePath, file, !!props.embeddedInTab, mode === "source");
+  const editing = props.embeddedInTab && mode === "source" && edit.draft;
   const toggleTree = () => {
-    setTreeOpen((open) => {
-      const next = !open;
-      props.onTreeOpenChange?.(next);
-      return next;
-    });
+    setTreeOpen(!treeOpen);
+    props.onTreeOpenChange?.(!treeOpen);
   };
 
   const canRevise = view.type === "file" && !fileRes ? null
@@ -188,7 +198,7 @@ export function Canvas(props: {
       setSaving(false);
     }
   };
-  const tasks = taskFile ? { toggle: toggleTask, disabled: saving } : undefined;
+  const tasks = taskFile && !edit.draft ? { toggle: toggleTask, disabled: saving } : undefined;
   const markdownDownload = file?.type === "file" && file.id && /^(md|markdown)$/.test(ext)
     ? filesUrl(props.sessionId, { id: file.id, download: "1" })
     : undefined;
@@ -208,7 +218,7 @@ export function Canvas(props: {
     : artifact
     ? sourcePath && !fileRes
       ? <div className="view-empty" role="status">读取改动…</div>
-      : <ArtifactDiffView sessionId={props.sessionId} artifact={artifact} content={sourceContent} lang={artifact.language || ext} />
+      : <ArtifactDiffView sessionId={props.sessionId} artifact={artifact} content={sourceContent} lang={sourcePath || artifact.language || ext} />
     : comparableFile
       ? <FileDiff before={original} after={comparableFile.content} lang={filePath} />
       : createdAfter !== null
@@ -219,8 +229,11 @@ export function Canvas(props: {
   const breadcrumbPath = rawBreadcrumb === "." ? "." : (normalizeOutputPath(rawBreadcrumb) ?? rawBreadcrumb);
   const openTreeFile = (path: string) => {
     const normalized = path === "." ? "." : (normalizeOutputPath(path) ?? path);
+    // 只在覆盖正文时收起。目标可能是已有标签，显式同步它的缓存，避免又打开浮层。
+    const overlay = treeRef.current && getComputedStyle(treeRef.current).position === "absolute";
+    if (overlay) toggleTree();
     if (view.type === "file" && normalized === view.path) refreshFiles();
-    else props.onOpenFile(normalized);
+    else props.onOpenFile(normalized, !overlay);
   };
 
   return (
@@ -281,7 +294,20 @@ export function Canvas(props: {
             <IDownload />
           </a>
         )}
-        {(content || markdownDownload) && (
+        {editing ? <>
+          <button className="edit-action" type="button" disabled={editing.saving} onClick={edit.cancel}>
+            {edit.dirty ? "放弃" : "退出"}
+          </button>
+          <button className="edit-action save" type="button" disabled={!edit.dirty || editing.saving}
+            title="保存 (⌘/Ctrl + S)" onClick={edit.save}>{editing.saving ? "保存中" : "保存"}</button>
+        </> : !split && hasSource && (edit.start || edit.draft) && (
+          <button className="icon-btn" type="button" title={edit.draft ? "继续编辑" : "编辑文件"}
+            aria-label={edit.draft ? "继续编辑" : "编辑文件"} disabled={saving}
+            onClick={() => { selectMode("source"); if (!edit.draft) edit.start?.(); }}>
+            <IPencil width={15} height={15} />
+          </button>
+        )}
+        {!editing && (content || markdownDownload) && (
           <>
             <button type="button" className="icon-btn" onClick={copy} title="复制">
               {copied ? <ICheck /> : <ICopy />}
@@ -309,21 +335,17 @@ export function Canvas(props: {
       </div>
 
       <div className="canvas-content">
-        <aside className="canvas-file-tree" id={treeId} aria-label="当前对话文件树" hidden={!treeOpen}>
-          {treeOpen && <>
-            <div className="canvas-file-tree-head">
-              <span>当前对话文件</span>
-              <button type="button" className="icon-btn" title="刷新文件树" aria-label="刷新文件树" onClick={refreshFiles}>
-                <IRetry width={14} height={14} aria-hidden />
-              </button>
-            </div>
-            <FileTree key={props.sessionId} sessionId={props.sessionId} activePath={sourcePath}
-              refreshKey={refreshKey} onOpen={openTreeFile} />
-          </>}
-        </aside>
         <div className={split ? "viewer-body subagent-output-split" : "viewer-body"} key={viewKey}>
           {taskError?.id === taskFile?.id && taskError && <div className="set-hint" role="status">{taskError.text}</div>}
-          {split ? <>
+          {editing ? <>
+            <div className="edit-status" role="status">
+              <span>{editing.error || (edit.dirty ? "未保存" : "编辑中")}</span>
+              {editing.error && <button type="button" onClick={() => navigator.clipboard.writeText(editing.text)}>复制草稿</button>}
+            </div>
+            <div className="workspace-editing" inert={editing.saving}>
+              <WorkspaceCode name={sourcePath} text={editing.text} onChange={edit.change} />
+            </div>
+          </> : split ? <>
             <section aria-label="产出物预览">
               <div className="subagent-output-label">预览</div>
               {filePath && !artifact ? <FileBody sessionId={props.sessionId} path={filePath} res={fileRes} raw={false} onOpen={props.onOpenFile} />
@@ -349,7 +371,7 @@ export function Canvas(props: {
             diffView
           ) : mode === "source" ? (
             artifact ? (
-              <CodeLines text={content} lang={artifact.language || ext} />
+              <CodeLines text={content} lang={sourcePath || artifact.language || ext} />
             ) : view.type === "file" ? (
               <FileBody sessionId={props.sessionId} path={view.path} res={fileRes} raw onOpen={props.onOpenFile} tasks={tasks} />
             ) : (
@@ -365,7 +387,7 @@ export function Canvas(props: {
                 <Markdown text={content} tasks={tasks} />
               </div>
             ) : (
-              <CodeLines text={content} lang={artifact.language || ext} />
+              <CodeLines text={content} lang={sourcePath || artifact.language || ext} />
             )
           ) : view.type === "file" ? (
             <FileBody sessionId={props.sessionId} path={view.path} res={fileRes} raw={false} onOpen={props.onOpenFile} tasks={tasks} />
@@ -373,6 +395,33 @@ export function Canvas(props: {
             <div className="view-empty">内容已不存在</div>
           )}
         </div>
+        <aside className="canvas-file-tree" ref={treeRef} id={treeId} aria-label="当前对话文件树" hidden={!treeOpen} style={{ width: treeWidth }}>
+          {treeOpen && <>
+            <div className="tree-resizer" role="separator" aria-label="调整文件树宽度" aria-orientation="vertical"
+              aria-valuemin={180} aria-valuemax={400} aria-valuenow={treeWidth} tabIndex={0}
+              onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+              onPointerMove={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  resizeTree(e.currentTarget.parentElement!.getBoundingClientRect().right - e.clientX);
+                }
+              }}
+              onDoubleClick={() => resizeTree(240)}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                  e.preventDefault();
+                  resizeTree(treeWidth + (e.key === "ArrowLeft" ? 10 : -10));
+                }
+              }} />
+            <div className="canvas-file-tree-head">
+              <span>文件</span>
+              <button type="button" className="icon-btn" title="刷新文件树" aria-label="刷新文件树" onClick={refreshFiles}>
+                <IRetry width={14} height={14} aria-hidden />
+              </button>
+            </div>
+            <FileTree key={props.sessionId} sessionId={props.sessionId} activePath={sourcePath} searchable
+              refreshKey={refreshKey} onOpen={openTreeFile} />
+          </>}
+        </aside>
       </div>
     </section>
   );
@@ -458,6 +507,7 @@ function BreadcrumbNav({ sessionId, path, fallbackTitle, isDir, refreshKey, onOp
           <button
             type="button"
             className={cx("viewer-crumb-btn", menu?.key === "root" && "open")}
+            aria-label="工作区"
             aria-expanded={menu?.key === "root"}
             onClick={() => toggleMenu("root", ".")}
           >

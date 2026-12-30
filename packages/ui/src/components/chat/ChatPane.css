@@ -519,7 +519,7 @@ button.att:hover { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 25%,
 .head-proj > .ellipsis { min-width: 0; }
 .head-proj i { font-style: normal; margin: 0 2px 0 4px; opacity: 0.6; }
 
-/* 对话顶部右侧操作组与统一工作台顶栏保持 48px 等高对齐。 */
+/* 对话顶部右侧操作组沿用聊天区的 48px 顶栏。 */
 .chat-head .chat-view-back svg { transform: rotate(180deg); }
 /* 文件按钮的悬浮列表：往下挪到横线下 8px，中间的空隙用 ::before 透明块补上 */
 .chat-head .peek { top: calc(100% + 16px); }

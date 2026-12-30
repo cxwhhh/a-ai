@@ -17,7 +17,7 @@
 | `/api/chat/log` | `GET` | `apps/server/src/routes/api/chat/log/route.ts` |
 | `/api/chat/note` | `POST` | `apps/server/src/routes/api/chat/note/route.ts` |
 | `/api/chat/queue` | `GET` `POST` | `apps/server/src/routes/api/chat/queue/route.ts` |
-| `/api/files` | `GET` `PATCH` | `apps/server/src/routes/api/files/route.ts` |
+| `/api/files` | `GET` `PUT` `PATCH` | `apps/server/src/routes/api/files/route.ts` |
 | `/api/groups` | `GET` `PUT` | `apps/server/src/routes/api/groups/route.ts` |
 | `/api/info` | `GET` | `apps/server/src/routes/api/info/route.ts` |
 | `/api/memory` | `GET` `PUT` `DELETE` | `apps/server/src/routes/api/memory/route.ts` |

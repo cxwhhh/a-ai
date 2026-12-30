@@ -39,6 +39,8 @@ updated: 2026-12-30
 | `packages/ui/src/components/subagent/SubagentConversation.tsx` | 独立线程对话面板（去重后仅异常折叠 `.subagent-write-alert`、支持 `acknowledgeWrites` 解锁、权限覆盖） |
 | `packages/ui/src/components/subagent/SubagentThreads.tsx` / `SubagentTasks.tsx` | 共享 `ThreadName` 与 `formatSubagentStatus` |
 | `packages/ui/src/components/outputs/Canvas.tsx` / `FileTree.tsx` / `FileDrawer.tsx` | 父目录按钮导航、自动展开祖先目录、缺失文件历史编辑片段回看、`useFile` 取消竞态保护 |
+| `packages/ui/src/components/outputs/DirectoryTree.tsx` | 将会话目录转成 Pierre 路径，按需获取下一层并恢复可见选择 |
+| `packages/ui/src/components/outputs/FileWorkspace.tsx` / `packages/ui/src/components/outputs/PierreCode.tsx` | 进程内草稿、保存、主题同步、源码和差异选行，以及向当前对话输入框追加批注 |
 | `packages/ui/src/components/outputs/OutputsCard.tsx` / `ArtifactsPage.tsx` / `WorkspaceAppCanvas.tsx` | `TurnFileChanges`（唯一文件改动展示入口）、产出物库与 Web 应用画布 |
 | `packages/ui/src/components/trace/Trace.tsx` / `SessionTrace.tsx` | 规划清单卡 + 思考/工具轨迹（`read_file` 直开预览、`.io-code` 280px 与 `.tr-think` 320px 限高） |
 | `packages/ui/src/components/shared/ModelPicker.tsx` / `PermissionPicker.tsx` | 1:1 复用的模型+思考强度选择器与三级权限胶囊（乐观更新 + 失败回滚） |
@@ -76,6 +78,11 @@ flowchart TB
     SC["SubagentConsole (agents)\nthreads / files / stats"]
     SCONV["SubagentConversation (subagent)\n仅异常折叠核验条 + 权限胶囊"]
     CV["Canvas + FileTree (file/artifact)\n父目录按钮 + 缺失文件历史回看"]
+    TREE["DirectoryTree · 右侧按需展开"]
+    CODE["PierreCode · 源码 / 对比 / 编辑"]
+    DRAFT["FileWorkspace · 会话路径草稿"]
+    FILES["会话文件服务"]
+    CONFLICT["版本冲突 · 保留本地草稿"]
     BP["BrowserPage (browser)\nPOST /api/browser 帧流"]
   end
 
@@ -89,6 +96,14 @@ flowchart TB
   CP --> MP
   MD -.点击线程芯片.-> SCONV
   MD -.点击短文件名.-> CV
+  CV --> TREE
+  CV --> CODE
+  TREE -->|列目录或搜索| FILES
+  CODE -.选行和批注.-> CP
+  CODE -.全文变化.-> DRAFT
+  DRAFT -->|显式保存| FILES
+  FILES -.成功后重读.-> CV
+  FILES -.409.-> CONFLICT
   STORE -.syncTask.-> SC
   STORE -.syncTask.-> SCONV
 
@@ -98,6 +113,10 @@ flowchart TB
   classDef run fill:#0D9488,color:#fff
   classDef out fill:#7C3AED,color:#fff
   class WS,SB,SET src
+  classDef error fill:#E11D48,color:#fff
+  class CONFLICT error
+  class DRAFT out
+  class TREE,CODE,FILES run
   class FSM,CP,Right core
   class STORE gate
   class MD,TR,MP,SC,SCONV,CV,BP run
@@ -154,6 +173,13 @@ sequenceDiagram
 ```
 
 ## 4. 核心交互不变量与实现细节
+
+### 右侧文件视图
+
+1. `RightWorkbench` 按当前会话与页签挂载 Canvas。正文在前、文件树在后。内容容器超过 560px 时并排，较窄时文件树从右侧覆盖，选文件时把目标页签缓存同步为收起。分隔条支持指针、左右键及双击恢复。宽度偏好存入 sessionStorage，默认 240px，调整范围 180–400px，实际宽度还受容器比例限制。
+2. 根目录由 `useFile` 读一层，`DirectoryTree` 和 `PierreCode` 分别动态加载。目录使用末尾斜线标记，展开通过 `loadOnExpand` 的 signal 取消，卸载时断开连接。路径变化才自动展开祖先，刷新按已展开集合重新加载。文件搜索防抖 180ms，关键字变化会取消旧请求，范围见[存储域](../storage/SPEC.md)。
+3. 文件页和变更页共享源码与 Diff 渲染。现有变更回放逻辑提供前后内容，合并与左右显示只切换布局。行号选区可携带批注加入主对话输入框，删除行取旧侧内容，跨侧选区须重新选择。聊天中的短代码块仍由原高亮器渲染。
+4. `FileWorkspace` 位于右栏开关外，Map 以会话和路径为键。编辑器负责当前撤销栈，父层保存初始版本与草稿文本。切换页签可恢复文本，浏览器刷新或崩溃会丢失内存草稿。存在改动时监听 beforeunload。显示编辑页时注册保存快捷键，离开时解绑。请求中禁止继续输入，成功清理草稿并刷新文件，失败保留正文并提示，主动放弃修改需确认。归档会话不开放编辑入口。
 
 - **共享单按钮流式输入**：`showStop` 仅在 `streaming && draft.trim() === "" && attachments.length === 0` 时为真；停止与提交**互斥渲染**，发送清空后若任务仍在运行自动切回停止。
 - **行内可点击线程芯片**：已移除长条 `DelegationDispatchCards`；`createRehypeThreadChips` 按名称长度降序编译正则（防止短前缀抢占长名），跳过 `pre`/`code`/`a`/`script`/`style`/`.file-chip`/`.thread-chip`，流式未分配 `taskId` 时点击回退打开线程列表。

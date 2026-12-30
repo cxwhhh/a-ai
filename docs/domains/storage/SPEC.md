@@ -28,6 +28,7 @@ updated: 2026-12-30
 | `packages/storage/src/store.ts` | 会话/消息/产出物 CRUD、`appendSessionArtifact()`、`listSessionSubagentWrittenFiles()`、`updateMessageReasoningSummary()`、`getSessionCommandApproval()`/`setSessionCommandApproval()` |
 | `packages/storage/src/tool-results.ts` | `describeToolResult()`、`readToolResult()` 分档卸载判定与跨用户安全回读 |
 | `packages/storage/src/workspace-files.ts` | 工作区文件 ID 映射 |
+| `apps/server/src/routes/api/files/route.ts` | 会话目录、文件内容、有界路径搜索、Markdown 勾选与完整文本保存 |
 | `packages/storage/src/history.ts` / `history-index.ts` | 分支历史检索与 `history_segments`/`history_segment_terms` 倒排索引 |
 | `packages/storage/src/log-schema.ts` | `migrateAgentLogTable()` 运行日志表迁移 |
 | `packages/storage/src/legacy.ts` | 旧版本数据兼容读取 |
@@ -164,6 +165,39 @@ sequenceDiagram
 ```
 
 ## 4. 产出写入、历史回读与存储边界
+
+### 工作台文件版本与路径搜索
+
+`openSessionWorkspace` 先核对当前账号与会话。搜索复用同名查找的广度优先遍历，按相对路径忽略大小写匹配，跳过隐藏项、依赖和缓存目录，最多深入 6 层、扫描 2000 项、返回 50 个文件。目录懒加载和路径搜索独立，结果可以来自未展开的文件夹。
+
+```mermaid
+sequenceDiagram
+  participant C as Canvas
+  participant R as 文件路由
+  participant D as SQLite 会话与文件映射
+  participant F as 工作区磁盘
+  C->>R: 读取文件
+  R->>D: 核对会话归属
+  R->>F: 有界读取普通文件
+  R->>D: 登记相对路径
+  R-->>C: 内容和文件 ID，可编辑时附字节指纹
+  C->>R: 保存编辑时的 ID、版本和全文
+  R->>D: 核对归属、归档状态及会话内 ID
+  alt 无权访问或已归档
+    R-->>C: 401、404 或 409
+  else 允许写入
+    R->>F: 重新解析路径并核对原始字节
+    alt 指纹失效
+      R-->>C: 409 保留草稿
+    else 可修改的完整文本
+      R->>F: 同目录暂存、复核并替换
+      F-->>R: 替换成功、原文冲突或 I/O 错误
+      R-->>C: 新版本、409 或错误信息
+    end
+  end
+```
+
+保存仅接受已有会话文件 ID，使用写权限解析路径并核对规范路径一致。完整文本上限为 200,000 字节，排除含 NUL、无效 UTF-8、图片、PDF 及 Office 预览格式。Markdown 勾选仍由服务端计算单个标记的变化。文件指纹与会话历史修订号独立，磁盘替换在 SQLite 事务外执行，保留原产出快照和工具历史。同步复核与重命名之间没有跨进程排他锁，外部进程同时写入仍存在短暂竞争窗口。验证见 `apps/server/test/host.test.mjs`。
 
 主轮 `addArtifact()` 在同步事务中推进修订号、保存完整产出并追加版本，提交后才更新内存。`replaceArtifact()` 保持产出 ID 并写新版本。独立线程 `appendSessionArtifact()` 校验会话归属后在数据库原子递增，避免使用陈旧主轮快照。异步思考摘要只合并对应消息，不推进历史分支。
 

@@ -11,6 +11,7 @@ import { replaceWorkspaceFile } from "../../../../../../packages/workspace/src/f
 import { registerWorkspaceFile, workspaceFilePath } from "../../../../../../packages/storage/src/workspace-files";
 import { markdownTaskMarker } from "../../../../../../packages/protocol/src/markdown-task";
 import { normalizeOutputPath } from "../../../../../../packages/protocol/src/lib/outputs";
+import { isSessionArchived } from "../../../../../../packages/session/src/archive-admission";
 import { legacyFilePath, openSessionWorkspace } from "../../../../../../packages/workspace/src/session-workspace";
 
 
@@ -22,10 +23,17 @@ const MIME: Record<string, string> = {
   pdf: "application/pdf",
 };
 
+/** 仅为完整 UTF-8 文本签发编辑版本。预览格式即使头部看似文本也只提供原有查看能力。 */
+function editableText(file: string, bytes: Buffer) {
+  const ext = path.extname(file).slice(1).toLowerCase();
+  return bytes.length <= MAX && !bytes.includes(0) && isUtf8(bytes)
+    && !Object.hasOwn(MIME, ext) && !["docx", "xlsx", "pptx"].includes(ext);
+}
+
 /**
  * GET /api/files?sessionId=…&path=demo/result.txt
  * 给右侧文件弹窗用：读取工作区内的文件或目录；传 `locate=1` 时按裸文件名在当前工作区有界查找唯一真实路径。
- * 相对路径和文件 ID 都在服务端校验过的对话范围内解析。
+ * search 按相对路径子串搜索前 50 个文件。相对路径和文件 ID 都在服务端校验过的对话范围内解析。
  */
 export async function GET(req: Request) {
   const user = await currentUser(req);
@@ -37,6 +45,11 @@ export async function GET(req: Request) {
   const { workspace } = scope;
   const id = q.get("id");
   const legacy = q.get("legacy") === "1";
+  const search = q.get("search")?.trim();
+  if (search && !legacy) {
+    const paths = await locateWorkspaceFile(workspace, search, true);
+    return Response.json({ paths });
+  }
   const p = id ? workspaceFilePath(sessionId, id) : q.get("path") || ".";
   if (!p) return Response.json({ error: "文件不存在" }, { status: 404 });
   if (q.get("locate") === "1" && !legacy) {
@@ -106,7 +119,7 @@ export async function GET(req: Request) {
     return Response.json({
       path: p,
       id: registerWorkspaceFile(sessionId, shown),
-      ...(isMarkdown(full) && !binary && buf.length <= MAX && isUtf8(buf) ? { revision: hashFileBytes(buf) } : {}),
+      ...(buf.length === st.size && editableText(full, buf) ? { revision: hashFileBytes(buf) } : {}),
       type: "file",
       size: st.size,
       mtime: st.mtimeMs,
@@ -122,39 +135,54 @@ export async function GET(req: Request) {
   }
 }
 
-/** 保存看板上的一次勾选。用户与 Agent 都以当前工作区文件为准。 */
-export async function PATCH(req: Request) {
+/** PUT 按文件 ID 和读取时的 revision 保存已有文本。冲突返回 409，客户端保留草稿。 */
+export function PUT(req: Request) {
+  return updateFile(req, "text");
+}
+
+/** PATCH 只提交任务标记位置和勾选状态，旧客户端仍按原协议更新 Markdown。 */
+export function PATCH(req: Request) {
+  return updateFile(req, "task");
+}
+
+async function updateFile(req: Request, mode: "task" | "text") {
   const user = await currentUser(req);
   if (!user) return unauthorized();
   if (!/^application\/json(?:;|$)/i.test(req.headers.get("content-type") ?? "")) {
     return Response.json({ error: "需要 JSON 请求" }, { status: 415 });
   }
   const body = await req.json().catch(() => null);
-  if (!body || typeof body.id !== "string" || !/^[a-f\d]{64}$/.test(body.revision ?? "") ||
-      !Number.isSafeInteger(body.itemStart) || typeof body.checked !== "boolean") {
-    return Response.json({ error: "无效的任务修改" }, { status: 400 });
+  if (!body || typeof body.id !== "string" || typeof body.revision !== "string" || !/^[a-f\d]{64}$/.test(body.revision) ||
+      (mode === "task" ? !Number.isSafeInteger(body.itemStart) || typeof body.checked !== "boolean" : typeof body.content !== "string")) {
+    return Response.json({ error: "无效的文件修改" }, { status: 400 });
   }
   const sessionId = new URL(req.url).searchParams.get("sessionId") ?? "";
   const scope = openSessionWorkspace(user.id, sessionId);
   if (!scope) return notFound();
   const p = workspaceFilePath(sessionId, body.id);
   if (!p) return Response.json({ error: "文件不存在" }, { status: 404 });
-  const conflict = () => Response.json({ error: "文件已更新，已重新载入，请核对后再勾选" }, { status: 409 });
+  if (isSessionArchived(sessionId, user.id)) return Response.json({ error: "对话或项目已归档，请先恢复" }, { status: 409 });
+  const conflict = () => Response.json({ error: mode === "task" ? "文件已更新，已重新载入，请核对后再勾选" : "文件已更新，请复制草稿后重新载入" }, { status: 409 });
   try {
-    const { full } = ownedPath(scope.workspace, p);
+    const { full, shown } = ownedPath(scope.workspace, p, "write");
+    if (shown !== p) return notFound();
     const st = statSync(full);
-    if (!isMarkdown(full) || !st.isFile() || st.size > MAX) {
-      return Response.json({ error: "只能修改完整的 Markdown 文件" }, { status: 400 });
+    if (!st.isFile() || st.size > MAX || (mode === "task" && !isMarkdown(full))) {
+      return Response.json({ error: "只能修改完整的文本文件" }, { status: 400 });
     }
     const before = readFileSync(full);
     if (hashFileBytes(before) !== body.revision) return conflict();
-    const text = before.toString("utf8");
-    const marker = markdownTaskMarker(text, body.itemStart);
-    if (!isUtf8(before) || before.includes(0) || marker === undefined) {
-      return Response.json({ error: "找不到对应的任务项" }, { status: 400 });
+    if (!editableText(full, before)) return Response.json({ error: "文件不可编辑" }, { status: 400 });
+    let content: string = body.content;
+    if (mode === "task") {
+      const text = before.toString("utf8");
+      const marker = markdownTaskMarker(text, body.itemStart);
+      if (marker === undefined) return Response.json({ error: "找不到对应的任务项" }, { status: 400 });
+      content = text.slice(0, marker) + (body.checked ? "x" : " ") + text.slice(marker + 1);
     }
-    const content = text.slice(0, marker) + (body.checked ? "x" : " ") + text.slice(marker + 1);
     const next = Buffer.from(content, "utf8");
+    if (next.length > MAX) return Response.json({ error: "文件超过 200,000 字节" }, { status: 413 });
+    if (next.includes(0) || next.toString("utf8") !== content) return Response.json({ error: "需要有效的 UTF-8 文本" }, { status: 400 });
     if (!replaceWorkspaceFile(full, before, next)) return conflict();
     return Response.json({ content, revision: hashFileBytes(next), mtime: statSync(full).mtimeMs, size: next.length });
   } catch (error) {
@@ -178,7 +206,7 @@ function isHiddenWorkspaceCacheDir(fullDir: string, entryName: string, isRoot: b
 }
 
 /** 在当前会话工作区内有界 BFS 查找同名文件，跳过隐藏目录、node_modules 与缓存目录。 */
-async function locateWorkspaceFile(workspace: string, fileName: string): Promise<string[]> {
+async function locateWorkspaceFile(workspace: string, fileName: string, partial = false): Promise<string[]> {
   const MAX_DEPTH = 6;
   const MAX_ENTRIES = 2000;
   const targetLower = fileName.toLowerCase();
@@ -201,7 +229,10 @@ async function locateWorkspaceFile(workspace: string, fileName: string): Promise
         }
       } else if (entry.isFile()) {
         const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
-        if (entry.name === fileName) exact.push(rel);
+        if (partial) {
+          if (rel.toLowerCase().includes(targetLower)) exact.push(rel);
+          if (exact.length === 50) return exact;
+        } else if (entry.name === fileName) exact.push(rel);
         else if (entry.name.toLowerCase() === targetLower) insensitive.push(rel);
       }
     }
@@ -209,8 +240,8 @@ async function locateWorkspaceFile(workspace: string, fileName: string): Promise
   return exact.length > 0 ? exact : insensitive;
 }
 
-function ownedPath(workspace: string, name: string) {
-  const target = resolvePath(workspace, safePath(workspace, name), "read");
+function ownedPath(workspace: string, name: string, mode: "read" | "write" = "read") {
+  const target = resolvePath(workspace, safePath(workspace, name), mode);
   if (!target.inWorkspace) throw new Error("路径超出工作区");
   return target;
 }

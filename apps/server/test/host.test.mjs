@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { createTestDirectory } from "../../../packages/storage-manager/src/index.ts";
@@ -220,6 +221,43 @@ test("同一项目两段对话的同名附件和任务勾选各自独立", async
   const move = await request(`/api/sessions/${sessionA}`, owner, { method: "PATCH", headers, body: JSON.stringify({ projectId: null }) });
   assert.equal(move.status, 200);
   assert.equal((await (await request(endpoint)).json()).content, changed);
+});
+
+test("工作区编辑只保存本会话完整文本，搜索能命中折叠目录，旧版本和二进制写入被拒绝", async () => {
+  const create = async () => (await (await request("/api/sessions", owner, { method: "POST" })).json()).id;
+  const session = await create();
+  const other = await create();
+  const endpoint = `/api/files?sessionId=${session}`;
+  const upload = async (name, content) => {
+    const form = new FormData();
+    form.append("file", new Blob([content]), name);
+    const response = await request(`/api/upload?sessionId=${session}`, owner, { method: "POST", body: form });
+    const file = (await response.json()).files[0];
+    return (await request(`${endpoint}&id=${file.id}`)).json();
+  };
+  const original = await upload("summary.json", "{}\r\n");
+  const save = (file, content, cookie = owner, sessionId = session) => request(`/api/files?sessionId=${sessionId}`, cookie, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: file.id, revision: file.revision, content }),
+  });
+  assert.deepEqual((await (await request(endpoint + "&search=SUMM")).json()).paths, [original.path]);
+  assert.deepEqual((await (await request(`/api/files?sessionId=${other}&search=SUMM`)).json()).paths, []);
+  assert.equal((await save(original, "", visitor)).status, 404);
+  assert.equal((await save(original, "", owner, other)).status, 404);
+  assert.equal((await save(original, "a\0b")).status, 400);
+  assert.equal((await save(original, "字".repeat(70000))).status, 413);
+  const next = '{"状态":true}\r\n';
+  const results = await Promise.all([save(original, next), save(original, next)]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const saved = await (await request(`${endpoint}&id=${original.id}`)).json();
+  assert.equal(saved.content, next);
+  assert.notEqual(saved.revision, original.revision);
+  assert.equal((await save(saved, "")).status, 200);
+  const binary = await upload("bytes.txt", "a\0b");
+  assert.equal(binary.revision, undefined);
+  const revision = createHash("sha256").update("a\0b").digest("hex");
+  assert.equal((await save({ ...binary, revision }, "overwrite")).status, 400);
+  assert.equal((await upload("long.txt", "x".repeat(200001))).revision, undefined);
 });
 
 test("旧对话只自动恢复有明确来源的产出，其余文件需显式导入", async () => {

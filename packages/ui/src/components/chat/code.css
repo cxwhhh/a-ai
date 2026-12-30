@@ -57,12 +57,8 @@
 .diff .dl.del .ln { background: var(--hl-del-ln); }
 .diff .dl.del .sign { color: var(--hl-del-fg); font-weight: 600; }
 
-/* 右侧看板里的改动：全宽无边框着色行 + 单列清晰行号槽，贴近图一/图二风格 */
+/* 工作台差异正文由 Pierre 绘制，外层只留滚动末尾的间距。 */
 .file-diff { padding: 0 0 18px; }
-.file-diff .diff { border: 0; border-radius: 0; background: transparent; padding: 0; }
-.file-diff .diff .ln { width: 44px; padding: 0 12px 0 8px; }
-.file-diff .diff .sign { display: none; }
-.file-diff .diff .lc { padding-left: 8px; padding-right: 16px; }
 .diff-fold-group { display: contents; }
 .diff .dl.fold-bar {
   display: flex; align-items: center; justify-content: center;

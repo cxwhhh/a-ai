@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { ICheck, ICopy } from "../shared/Icons";
+import { WorkspaceCode } from "../outputs/FileWorkspace";
 import { highlight, highlightLines } from "../../lib/highlight";
 import { buildDiffSegments, countDiff, diffLines, resolveFoldWindow, type FoldExpansion } from "../../lib/diff";
 import "./code.css";
@@ -8,8 +9,8 @@ import "./code.css";
 /**
  * 所有“显示代码”的地方都用这里的组件，颜色统一是 GitHub 配色（见 code.css）：
  *   - CodeBlock：一段高亮的代码（回答里的代码块、思维链里的参数和输出）
- *   - HlLines：带行号、逐行高亮（右侧看板的文件 / 产出物）
- *   - DiffBlock / FileDiff：改动对比，新增行绿底 +，删除行红底 -
+ *   - HlLines / DiffBlock：过程详情内的短代码和差异
+ *   - FileDiff：右侧文件与变更页按需加载 Pierre
  */
 
 export function CodeBlock({ code, lang, className = "" }: { code: string; lang?: string; className?: string }) {
@@ -182,7 +183,7 @@ export function DiffBlock({ before, after, lang, startLine = 1, context }: { bef
 export function FileDiff({ before, after, lang }: { before: string; after: string; lang?: string }) {
   return (
     <div className="file-diff">
-      <DiffBlock before={before} after={after} lang={lang} context={3} />
+      <WorkspaceCode before={before} text={after} name={lang || "file.txt"} />
     </div>
   );
 }

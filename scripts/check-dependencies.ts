@@ -6,6 +6,7 @@ const root = path.resolve(import.meta.dirname, "..");
 const allowedClient = new Set(["apps/web", "packages/ui", "packages/protocol"]);
 const exceptions = new Set([
   "react", "react-dom", "vite", "@vitejs/plugin-react", "react-markdown", "remark-gfm", "highlight.js",
+  "@pierre/trees/react", "@pierre/diffs",
 ]);
 const violations: string[] = [];
 

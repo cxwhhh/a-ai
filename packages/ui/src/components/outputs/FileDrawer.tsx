@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Markdown, type MarkdownTaskActions } from "../chat/Markdown";
 import { IFile, IFolder } from "../shared/Icons";
 import { SvgFrame } from "../shared/SvgFrame";
-import { HlLines } from "../chat/Code";
+import { WorkspaceCode } from "./FileWorkspace";
 import { filesUrl } from "../../lib/client";
 import "./FileDrawer.css";
 
@@ -105,7 +105,7 @@ export function FileBody({ sessionId, path, res, raw, onOpen, tasks }: { session
 
 /** 带行号的代码 / 文本显示（产出物的代码视图也用它）。lang 可以是语言名或文件路径，用来决定高亮规则 */
 export function CodeLines({ text, lang }: { text: string; lang?: string }) {
-  return <HlLines text={text} lang={lang} />;
+  return <WorkspaceCode name={lang || "file.txt"} text={text} />;
 }
 
 export const join = (dir: string, name: string) => (!dir || dir === "." ? name : `${dir.replace(/\/+$/, "")}/${name}`).replace(/\/+$/, "");
