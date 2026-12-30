@@ -1,5 +1,5 @@
 import { isUtf8 } from "node:buffer";
-import { createReadStream, promises as fs, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, promises as fs, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { safePath } from "../../../../../../packages/tools/src/files";
@@ -10,6 +10,7 @@ import { hashFileBytes } from "../../../../../../packages/workspace/src/file-fin
 import { replaceWorkspaceFile } from "../../../../../../packages/workspace/src/file-write";
 import { registerWorkspaceFile, workspaceFilePath } from "../../../../../../packages/storage/src/workspace-files";
 import { markdownTaskMarker } from "../../../../../../packages/protocol/src/markdown-task";
+import { normalizeOutputPath } from "../../../../../../packages/protocol/src/lib/outputs";
 import { legacyFilePath, openSessionWorkspace } from "../../../../../../packages/workspace/src/session-workspace";
 
 
@@ -23,7 +24,7 @@ const MIME: Record<string, string> = {
 
 /**
  * GET /api/files?sessionId=…&path=demo/result.txt
- * 给右侧文件弹窗用：读取工作区内的文件或目录。
+ * 给右侧文件弹窗用：读取工作区内的文件或目录；传 `locate=1` 时按裸文件名在当前工作区有界查找唯一真实路径。
  * 相对路径和文件 ID 都在服务端校验过的对话范围内解析。
  */
 export async function GET(req: Request) {
@@ -38,13 +39,28 @@ export async function GET(req: Request) {
   const legacy = q.get("legacy") === "1";
   const p = id ? workspaceFilePath(sessionId, id) : q.get("path") || ".";
   if (!p) return Response.json({ error: "文件不存在" }, { status: 404 });
+  if (q.get("locate") === "1" && !legacy) {
+    try {
+      const { full } = ownedPath(workspace, p);
+      await fs.stat(/*turbopackIgnore: true*/ full);
+      return Response.json({ path: p === "." ? "." : (normalizeOutputPath(p) ?? p), found: true });
+    } catch {
+      if (p.includes("/") || p.includes("\\") || p === "." || p === "..") {
+        return Response.json({ path: p, found: false, candidates: [] });
+      }
+      const matches = await locateWorkspaceFile(workspace, p);
+      if (matches.length === 1) return Response.json({ path: matches[0], found: true });
+      return Response.json({ path: p, found: false, candidates: matches.slice(0, 5) });
+    }
+  }
   try {
     const { full, shown } = legacy ? { full: legacyFilePath(user.id, p), shown: p } : ownedPath(workspace, p);
     const st = await fs.stat(/*turbopackIgnore: true*/ full);
     if (st.isDirectory()) {
       const entries = await fs.readdir(/*turbopackIgnore: true*/ full, { withFileTypes: true });
+      const isRoot = p === "." || p === "";
       const items = entries
-        .filter((e) => !e.name.startsWith(".") && (e.isDirectory() || e.isFile()))
+        .filter((e) => !e.name.startsWith(".") && (e.isDirectory() || e.isFile()) && !isHiddenWorkspaceCacheDir(full, e.name, isRoot))
         .map((e) => ({ name: e.name, dir: e.isDirectory() }))
         .sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
       return Response.json({ path: p, type: "dir", items });
@@ -145,6 +161,52 @@ export async function PATCH(req: Request) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return Response.json({ error: "文件不存在" }, { status: 404 });
     return Response.json({ error: "工作区文件保存失败" }, { status: 500 });
   }
+}
+
+/** 隐藏运行期生成的缓存目录（__pycache__ 及旧工作区根下由 macOS Python 写出的 Library 缓存），避免误伤包含用户文件的同名目录。 */
+function isHiddenWorkspaceCacheDir(fullDir: string, entryName: string, isRoot: boolean): boolean {
+  if (entryName === "__pycache__") return true;
+  if (!isRoot || entryName !== "Library") return false;
+  const libDir = path.join(fullDir, "Library");
+  if (existsSync(path.join(libDir, "Caches", "com.apple.python"))) return true;
+  try {
+    const children = readdirSync(libDir).filter((n) => !n.startsWith("."));
+    return children.length === 1 && children[0] === "Caches";
+  } catch {
+    return false;
+  }
+}
+
+/** 在当前会话工作区内有界 BFS 查找同名文件，跳过隐藏目录、node_modules 与缓存目录。 */
+async function locateWorkspaceFile(workspace: string, fileName: string): Promise<string[]> {
+  const MAX_DEPTH = 6;
+  const MAX_ENTRIES = 2000;
+  const targetLower = fileName.toLowerCase();
+  const exact: string[] = [];
+  const insensitive: string[] = [];
+  const queue: { rel: string; full: string; depth: number }[] = [{ rel: "", full: workspace, depth: 0 }];
+  let scanned = 0;
+
+  while (queue.length > 0 && scanned < MAX_ENTRIES) {
+    const current = queue.shift()!;
+    const entries = await fs.readdir(/*turbopackIgnore: true*/ current.full, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (++scanned > MAX_ENTRIES) break;
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isDirectory()) {
+        if (entry.name === "node_modules" || isHiddenWorkspaceCacheDir(current.full, entry.name, current.rel === "")) continue;
+        if (current.depth + 1 <= MAX_DEPTH) {
+          const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+          queue.push({ rel, full: path.join(current.full, entry.name), depth: current.depth + 1 });
+        }
+      } else if (entry.isFile()) {
+        const rel = current.rel ? `${current.rel}/${entry.name}` : entry.name;
+        if (entry.name === fileName) exact.push(rel);
+        else if (entry.name.toLowerCase() === targetLower) insensitive.push(rel);
+      }
+    }
+  }
+  return exact.length > 0 ? exact : insensitive;
 }
 
 function ownedPath(workspace: string, name: string) {

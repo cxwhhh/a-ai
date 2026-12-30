@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import path from "node:path";
 import ts from "typescript";
 import { parse } from "yaml";
-import { collectFacts, references, packages, type Facts, files, banner } from "./docs-source.ts";
+import { collectFacts, references, packages, packageMeta, type Facts, files, banner } from "./docs-source.ts";
 import { buildSections } from "./docs-search.ts";
 import { transitions, transitionNotes, type TaskEvent } from "../packages/subagent/subagent-contract/src/task-machine.ts";
 
@@ -328,7 +328,7 @@ export function collectDocsMeta(): DocMeta[] {
   return docs.sort((a, b) => b.updated.localeCompare(a.updated) || a.path.localeCompare(b.path));
 }
 
-function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJson: string; readmeMd: string } {
+function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJson: string; archiveIndexJson: string; readmeMd: string } {
   const catalog: Record<string, [string, string, string[]]> = {
     "protocol-types": ["完整协议声明", "packages/protocol/src/**/*.ts", ["packages/protocol"]],
     "subagent-transitions": ["工作流转换与守卫", "packages/subagent/subagent-contract/src/task-machine.ts", ["packages/subagent"]],
@@ -336,14 +336,14 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
     "tool-catalog": ["工具注册与策略", "packages/tool-runtime/src/index.ts", ["packages/tools", "packages/tool-runtime"]],
     "database-schema": ["数据库结构与索引", "packages/storage/src/db.ts", ["packages/storage", "packages/session"]],
     configuration: ["环境变量与设置默认值", "apps / packages", packages],
-    "package-dependencies": ["包间直接依赖", "apps / packages / vendor", [...packages, "vendor/cordis"]],
+    "package-dependencies": ["包间直接依赖与循环检测", "apps / packages / vendor", [...packages, "vendor/cordis"]],
     "runtime-events": ["运行事件与消息", "packages/protocol/src/lib/shared.ts + packages/storage/src/log-schema.ts", ["packages/protocol", "packages/storage", "packages/agent-loop"]],
     "permission-matrix": ["权限矩阵", "packages/subagent/subagent-guardrails/src/capability-scope.ts", ["packages/subagent", "packages/permissions", "packages/tool-runtime", "packages/tools"]],
     "test-catalog": ["测试目录", "tests / apps / packages / vendor", [...packages, "vendor/cordis"]],
   };
   const generated = outputs.map(({ relPath }) => {
-    const [title, source, packages] = catalog[path.basename(relPath, ".md")];
-    return { path: relPath, title, source, packages, kind: "reference", status: "current", truth_source: true };
+    const [title, source, pkgs] = catalog[path.basename(relPath, ".md")];
+    return { path: relPath, title, source, packages: pkgs, kind: "reference", status: "current", truth_source: true };
   });
 
   const byPackage: Record<string, string[]> = {};
@@ -357,6 +357,11 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
   const sortedByPackage: Record<string, string[]> = {};
   for (const key of Object.keys(byPackage).sort()) sortedByPackage[key] = byPackage[key].sort();
 
+  // 将现行/治理文档与历史/外部档案拆分：index.json 保持轻量，档案条目单独存于 archive-index.json。
+  const governingKinds = new Set(["spec", "adr", "rfc", "eval"]);
+  const activeDocs = docs.filter(d => governingKinds.has(d.kind));
+  const archivedDocs = docs.filter(d => !governingKinds.has(d.kind));
+
   // v1 的 by_package 保留原形。新消费者按类型取规范、参考、决策或验收标准。
   const routes = Object.fromEntries(Object.keys(sortedByPackage).map(pkg => {
     const pick = (kind: string) => sortedByPackage[pkg].filter(p => docs.some(d => d.path === p && d.kind === kind));
@@ -365,6 +370,8 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
   }));
   const indexPayload = {
     schema_version: 2,
+    app_version: packageMeta.version,
+    node_engine: packageMeta.nodeEngine,
     generated_by: "scripts/generate-docs.ts",
     ai_protocol: {
       default_filter: "status == 'current' && truth_source == true",
@@ -375,7 +382,13 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
     by_package: sortedByPackage,
     by_package_kind: routes,
     section_index: "docs/_generated/sections.json",
-    documents: docs,
+    archive_index: "docs/_generated/archive-index.json",
+    documents: activeDocs,
+  };
+  const archivePayload = {
+    schema_version: 2,
+    generated_by: "scripts/generate-docs.ts",
+    documents: archivedDocs,
   };
 
   const specs = docs
@@ -386,6 +399,11 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
   const evals = docs.filter((d) => d.kind === "eval").sort((a, b) => a.path.localeCompare(b.path));
   const histories = docs.filter((d) => d.kind === "history" || d.kind === "postmortem");
   const externals = docs.filter((d) => d.kind === "external");
+  const listMonthly = (dir: string) => fs.existsSync(path.join(ROOT, dir))
+    ? fs.readdirSync(path.join(ROOT, dir)).filter(f => /^\d{4}-\d{2}\.md$/.test(f)).sort().reverse()
+    : [];
+  const changelogMonths = listMonthly("docs/journal/更新日志");
+  const notesMonths = listMonthly("docs/journal/学习笔记");
 
   const linkFromDocs = (repoPath: string) => "./" + repoPath.replace(/^docs\//, "");
 
@@ -395,17 +413,16 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
     "# A.ai 开发文档总导航（AI-Native 三层架构）",
     "",
     "> 本目录采用「**现行规范 `domains/` + 机器生成参考 `_generated/` + 演进档案 `adr/rfcs/evals/history/`**」三层解耦体系。",
-    "> 机器可读检索入口：[`index.json`](./index.json) · 重建与校验：`pnpm docs:generate && pnpm check:docs`。",
+    "> 机器可读检索入口：[`index.json`](./index.json) · 历史档案索引：[`archive-index.json`](./_generated/archive-index.json) · 重建与校验：`pnpm docs:generate && pnpm check:docs`。",
     "",
     "## AI 检索协议（强制）",
     "",
     "1. **先读 [`index.json`](./index.json)**，默认只加载 `status: \"current\"` 且 `truth_source: true`、命中目标代码包的 `SPEC.md` 与对应 `_generated/*.md`。",
     "2. **严禁**把 `status: \"superseded\"`（历史）、`status: \"proposed\"`（RFC 提案）或 `status: \"external\"`（DSH 外部参考）当作现行源码实现。",
     "3. 涉及具体 TypeScript 字段、HTTP 路由、内置工具策略或状态机规则时，直接查阅 `_generated/` 或源码本身。",
+    "4. 精准检索用零外部依赖 CLI `pnpm docs:find WriteLockCoordinator`、`pnpm docs:find subagent`、`pnpm docs:find POST /api/chat` 或 `pnpm docs:find 写锁`。追加 `--read` 读取最相关片段。按包先取 `by_package_kind.spec`，需要时再取 reference、adr、eval。章节索引单独存储于 [sections.json](./_generated/sections.json)。",
     "",
-    "4. 精准检索用 `pnpm docs:find WriteLockCoordinator`、`pnpm docs:find packages/subagent` 或 `pnpm docs:find 写锁`。追加 `--read` 读取最相关片段。按包先取 `by_package_kind.spec`，需要时再取 reference、adr、eval。章节索引单独存储于 [sections.json](./_generated/sections.json)。",
-    "",
-    `当前覆盖 ${packages.filter(p => p.startsWith("apps/")).length} 个应用、${packages.filter(p => p.startsWith("packages/")).length} 个业务包。`,
+    `当前版本 \`v${packageMeta.version}\`（Node \`${packageMeta.nodeEngine}\`），覆盖 ${packages.filter(p => p.startsWith("apps/")).length} 个应用、${packages.filter(p => p.startsWith("packages/")).length} 个业务包。`,
     "",
     "## 文档体系架构",
     "",
@@ -417,23 +434,23 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
     '    TS -.人工核对.-> SPEC["领域 SPEC"]',
     "  end",
     '  subgraph B["Stage II · 生成与归档"]',
-    '    AST --> REF["自动生成参考"]',
+    '    AST --> REF["自动生成参考与依赖环"]',
     "    PROBE --> REF",
-    '    META["决策、提案、评测、历史与外部资料"] --> IDX["机器索引与人类导航"]',
+    '    META["决策、提案、评测、历史与外部资料"] --> IDX["轻量 index.json 与 archive-index.json"]',
     "    SPEC --> IDX",
     "    REF --> IDX",
-    '    SPEC --> SECT["按文件、符号与标题定位章节"]',
+    '    SPEC --> SECT["sections.json (SPEC/ADR/Eval/参考)"]',
     "    REF --> SECT",
     "  end",
     '  subgraph C["Stage III · 检索与检查"]',
-    '    IDX --> FIND["docs:find"]',
+    '    IDX --> FIND["零依赖 docs-find.ts"]',
     "    SECT --> FIND",
     '    IDX --> CHECK{"check:docs"}',
     "    SECT --> CHECK",
     "    AST -.声明与默认值.-> CHECK",
     "    PROBE -.外键与能力.-> CHECK",
     '    CHECK -->|失败| FAIL["报告文件与差异"]',
-    '    CHECK -->|通过| PASS["本地校验通过"]',
+    '    CHECK -->|通过| PASS["本地校验与 CI 通过"]',
     "  end",
     "  classDef input fill:#475569,color:#fff",
     "  classDef core fill:#4F46E5,color:#fff",
@@ -535,15 +552,26 @@ function genIndexAndReadme(docs: DocMeta[], outputs: GeneratedFile[]): { indexJs
     "",
     "## 8. 保留目录与外部参考",
     "",
-    "- **开发记录（严禁重构覆盖）**：[`journal/更新日志.md`](./journal/更新日志.md) · [`journal/学习笔记.md`](./journal/学习笔记.md)",
+    "- **更新日志（按月拆分，严禁覆写历史月份）**：" + changelogMonths.map(f => `[\`${f}\`](./journal/更新日志/${f})`).join(" · "),
+    "- **学习笔记（按月拆分，严禁覆写历史月份）**：" + notesMonths.map(f => `[\`${f}\`](./journal/学习笔记/${f})`).join(" · "),
     "- **外部只读调研**：" + externals.map((d) => `[${d.title}](${linkFromDocs(d.path)})`).join(" · ") + "（`truth_source: false`）",
     "- **静态里程碑图件**：[`diagrams/architecture/`](./diagrams/architecture/) · [`diagrams/runtime/`](./diagrams/runtime/) · [`diagrams/subagent/`](./diagrams/subagent/)（" + files("docs/diagrams").length + " 个文件）",
     "- **原位保留静态资产**：`archives/ui-experiments/` · [`assets/icons/agent-icons/`](./assets/icons/agent-icons/README.md) · `assets/readme/`",
     "",
   ];
 
+  // 紧凑排版：保留对象 2 空格缩进，将纯字符串数组压到单行，显著降低 AI 单次 read_file 的行数开销。
+  const formatIndexJson = (value: unknown) => JSON.stringify(value, null, 2).replace(
+    /\[\n(\s+)"([^"\n]*)"(?:,\n\s+"([^"\n]*)")*\n\s+\]/g,
+    (block) => {
+      const items = [...block.matchAll(/"([^"\n]*)"/g)].map(m => JSON.stringify(m[1]));
+      return items.join(", ").length <= 160 ? `[${items.join(", ")}]` : block;
+    },
+  ) + "\n";
+
   return {
-    indexJson: JSON.stringify(indexPayload, null, 2) + "\n",
+    indexJson: formatIndexJson(indexPayload),
+    archiveIndexJson: formatIndexJson(archivePayload),
     readmeMd: readmeLines.join("\n"),
   };
 }
@@ -557,7 +585,7 @@ export function buildAllGenerated(facts: Facts = collectFacts()): GeneratedFile[
     { relPath: "docs/_generated/tool-catalog.md", content: genToolCatalog() },
     ...Object.entries(references(facts)).map(([name, content]) => ({ relPath: "docs/_generated/" + name + ".md", content })),
   ];
-  const { indexJson, readmeMd } = genIndexAndReadme(docs, outputs);
+  const { indexJson, archiveIndexJson, readmeMd } = genIndexAndReadme(docs, outputs);
   // AST 未识别新增注册写法时应阻断生成，避免目录静默漏项或回退为占位策略。
   const toolRows = outputs.find(f => f.relPath.endsWith("/tool-catalog.md"))!.content;
   for (const tool of facts.tools) {
@@ -569,6 +597,7 @@ export function buildAllGenerated(facts: Facts = collectFacts()): GeneratedFile[
   return [
     ...outputs,
     { relPath: "docs/_generated/sections.json", content: JSON.stringify(sections) + "\n" },
+    { relPath: "docs/_generated/archive-index.json", content: archiveIndexJson },
     { relPath: "docs/index.json", content: indexJson },
     { relPath: "docs/README.md", content: readmeMd },
   ];

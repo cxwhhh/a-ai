@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { CommandApprovalMode, Settings, SubagentModelSelection } from "../../../../protocol/src/lib/settings";
 import type { Artifact, StoredMessage } from "../../../../protocol/src/lib/shared";
 import type { OutputItem, UsedItem, View } from "../../../../protocol/src/lib/outputs";
-import { extOf, iconForExt } from "../../../../protocol/src/lib/outputs";
+import { extOf, iconForExt, normalizeOutputPath } from "../../../../protocol/src/lib/outputs";
 import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
 import type { SubagentThread, TaskRecord } from "../../../../subagent/subagent-recovery/src/ownership-claim";
 import { cx } from "../../utils/cx";
@@ -323,7 +323,11 @@ export function RightWorkbench(props: {
               return turnId ? () => props.onLocateTurn(turnId) : undefined;
             })()}
             embeddedInTab
-            onOpenFile={(path) => props.onOpenView({ type: "file", path }, path.split("/").pop() || path)}
+            onOpenFile={(raw) => {
+              const path = raw === "." ? "." : (normalizeOutputPath(raw) ?? raw);
+              const title = path === "." ? "工作区" : path.split("/").pop() || path;
+              props.onOpenView({ type: "file", path }, title);
+            }}
             onClose={() => props.onCloseTab(activeTab.id)}
           />
         )}

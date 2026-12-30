@@ -1,7 +1,7 @@
 import { toolStatus, type Artifact, type StoredMessage } from "../../../../protocol/src/lib/shared";
-import { collectChangedPaths, type OutputItem, type UsedItem } from "../../../../protocol/src/lib/outputs";
+import { collectChangedPaths, normalizeOutputPath, type OutputItem, type UsedItem } from "../../../../protocol/src/lib/outputs";
 import { splitAttachments } from "../../../../protocol/src/lib/attachments";
-import { countDiff, diffLines, fileChanges } from "../../lib/diff";
+import { computeFileChangeStats, fileChanges } from "../../lib/diff";
 
 export interface ChangedFileSummary {
   path: string;
@@ -49,13 +49,6 @@ function safeJson(raw: string): Record<string, unknown> {
   }
 }
 
-function recordedLineCounts(before: string, after: string) {
-  const a = before.replace(/\r\n/g, "\n");
-  const b = after.replace(/\r\n/g, "\n");
-  if (a.split("\n").length * b.split("\n").length > 4_000_000) return null;
-  return countDiff(diffLines(a, b));
-}
-
 /**
  * 聚合当前会话的全部上下文模块数据，驱动图一「内容驱动显露（Content-Driven Visibility）」浮层：
  * 只有实际产生数据的模块才会出现在上下文摘要浮层中，避免空态占位噪音。
@@ -69,40 +62,29 @@ export function buildSessionContext(params: {
 }): SessionContextSummary {
   const { messages, artifacts, outputs, used, subagentsCount } = params;
 
-  // 1. Changes：代码/文件变更汇总与总增删行（含 create_artifact 新建文件的回退统计，与 TurnFileChanges 保持一致）
-  const referencedArtifacts = new Set(
-    messages.filter((step) => step.role === "tool" && toolStatus(step) === "ok").map((step) => step.artifactId),
-  );
-  const linkedArtifacts = new Map(
-    artifacts.filter((artifact) => artifact.file && referencedArtifacts.has(artifact.id)).map((artifact) => [artifact.file!, artifact]),
-  );
+  // 1. Changes：代码/文件变更汇总与净增删行（与 TurnFileChanges 复用同一套 computeFileChangeStats）
+  const referencedArtifacts = new Set<string>();
+  for (const step of messages) {
+    if (step.role !== "tool" || toolStatus(step) !== "ok") continue;
+    if (step.artifactId) referencedArtifacts.add(step.artifactId);
+    for (const aid of step.artifactIds ?? []) referencedArtifacts.add(aid);
+  }
+  const linkedArtifacts = new Map<string, Artifact>();
+  for (const artifact of artifacts) {
+    if (!artifact.file || !referencedArtifacts.has(artifact.id)) continue;
+    const normalized = normalizeOutputPath(artifact.file) ?? artifact.file;
+    linkedArtifacts.set(normalized, artifact);
+  }
   const changedPaths = collectChangedPaths(messages, artifacts);
   const files: ChangedFileSummary[] = [];
   let totalAdd = 0;
   let totalDel = 0;
   for (const path of changedPaths) {
-    const ch = fileChanges(messages, path);
-    const artifact = linkedArtifacts.get(path);
-    let add = 0;
-    let del = 0;
-    if (ch.length) {
-      for (const c of ch) {
-        if (!c.countable) continue;
-        const d = recordedLineCounts(c.before, c.after);
-        if (!d) continue;
-        add += d.add;
-        del += d.del;
-      }
-    } else if (
-      artifact?.fileCreated &&
-      messages.some((step) => step.role === "tool" && step.artifactId === artifact.id && step.toolCallId === artifact.sourceToolCallId)
-    ) {
-      const d = recordedLineCounts("", artifact.content);
-      if (d) {
-        add += d.add;
-        del += d.del;
-      }
-    }
+    const artifact = linkedArtifacts.get(normalizeOutputPath(path) ?? path);
+    const ch = fileChanges(messages, path, artifact);
+    const stats = computeFileChangeStats(messages, path, artifact, messages);
+    const add = stats?.add ?? 0;
+    const del = stats?.del ?? 0;
     totalAdd += add;
     totalDel += del;
     files.push({ path, add, del, isNew: ch.length ? ch[0].isNew : true });

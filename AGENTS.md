@@ -2,11 +2,11 @@
 
 ## 优化记录
 
-用户要求：每次实际更改代码后，必须在 `docs/journal/更新日志.md` 中编写非常详细的更新日志；同时在 `docs/journal/学习笔记.md` 中补充原理与实现讲解。
+用户要求：每次实际更改代码后，必须在 `docs/journal/更新日志/YYYY-MM.md` 中编写非常详细的更新日志；同时在 `docs/journal/学习笔记/YYYY-MM.md` 中补充原理与实现讲解（按月拆分，当月追加到对应 `YYYY-MM.md`，跨月新建文件，不覆盖历史月份）。
 
-- 改代码前先阅读相关源码、`docs/journal/更新日志.md` 及 `docs/journal/学习笔记.md` 的近期记录，确认当前实现，不按旧计划假定功能状态。用户已将文件名更正为正常中文，不再使用旧乱码路径，也不创建重复日志或学习笔记。
-- **每次实际更改代码（新增功能、修复、优化或重构）后，必须在 `docs/journal/更新日志.md` 追加非常详细的更新日志**，不覆盖原有历史，包含：实际日期（按用户在日本的当地日期，只写年月日）、所属阶段/范围、问题及触发条件、原因与设计取舍、**逐文件具体改动清单（文件路径、核心函数/字段变动及原因）**、行为变化、验证命令及结果、数据/兼容/部署与回退影响、已知限制和下一步；绝不能只写“优化完成”或一笔带过。
-- 同时在 `docs/journal/学习笔记.md` 追加原理讲解、必要例子与模块配合说明，不覆盖原有历史。单纯讨论、解释和阅读代码不追加更新日志或学习笔记，用户明确要求的文档整理除外。
+- 改代码前先阅读相关源码、`docs/journal/更新日志/` 与 `docs/journal/学习笔记/` 下**最新月份文件**的近期记录，确认当前实现，不按旧计划假定功能状态。不再创建单文件版 `更新日志.md` 或 `学习笔记.md`，也不使用旧乱码路径或创建重复日志。
+- **每次实际更改代码（新增功能、修复、优化或重构）后，必须在当月 `docs/journal/更新日志/YYYY-MM.md` 追加非常详细的更新日志**，不覆盖原有历史，包含：实际日期（按用户在日本的当地日期，只写年月日）、所属阶段/范围、问题及触发条件、原因与设计取舍、**逐文件具体改动清单（文件路径、核心函数/字段变动及原因）**、行为变化、验证命令及结果、数据/兼容/部署与回退影响、已知限制和下一步；绝不能只写“优化完成”或一笔带过。
+- 同时在当月 `docs/journal/学习笔记/YYYY-MM.md` 追加原理讲解、必要例子与模块配合说明，不覆盖原有历史。单纯讨论、解释和阅读代码不追加更新日志或学习笔记，用户明确要求的文档整理除外。
 - 如文件路径发生变化，先检查目录和文件内容确认记录入口，不能直接创建替代文件。历史记录中的旧文件名仅表示当时路径，以本规则中的现行路径为准。
 - 没有执行的测试明确写“未执行”；静态检查、类型检查、构建、行为测试、真实模型测试分别说明，不能互相代替。
 - 若涉及现有专项方案，同步对应方案的进度和验收状态。尚未实现的建议不能标成完成。
@@ -28,12 +28,12 @@
 | **层 3c · 评测与题库** | `docs/evals/*.md` | `E01`、`T01–T07` 等现行评测规范与验收标准（`status: current`）。 |
 | **层 3d · 历史档案** | `docs/history/*.md` | 历史按日期演进记录与故障复盘（`status: superseded \| archived`, `truth_source: false`），只读仅供溯源。 |
 | **静态图件 / 外部参考** | `docs/diagrams/`、`docs/external/dsh/` | 静态里程碑图件归档（日常改动默认使用文内 Mermaid，不再强制重画 3600px PNG）；DSH 外部调研严格只读（`truth_source: false`）。 |
-| **保留未动目录** | `docs/journal/`、`docs/archives/ui-experiments/`、`docs/assets/{icons,readme}/` | 开发日志/学习笔记、前端实验品、图标库与根 `README.md` 截图，均原位保留。 |
+| **保留未动目录** | `docs/journal/{更新日志,学习笔记}/YYYY-MM.md`、`docs/archives/ui-experiments/`、`docs/assets/{icons,readme}/` | 按月拆分的开发日志/学习笔记、前端实验品、图标库与根 `README.md` 截图。 |
 
 ### 2. AI 强制检索协议与 Frontmatter 规范
 
-- 检索项目文档时，**先读 `docs/index.json`**，默认只加载 `status: "current"` 且 `truth_source: true`、命中目标 `packages` 的 `docs/domains/*/SPEC.md` 与对应 `docs/_generated/*.md`。
-- 优先按 `by_package_kind` 区分 spec、reference、adr、eval。按文件、符号或章节标题运行 `pnpm docs:find 关键词`，追加 `--read` 可查看首个命中章节。旧 `by_package` 保留兼容。
+- 检索项目文档时，**先读轻量 `docs/index.json`**（`schema_version: 2`，含 `app_version` 与 `by_package_kind`），默认只加载 `status: "current"` 且 `truth_source: true`、命中目标 `packages` 的 `docs/domains/*/SPEC.md` 与对应 `docs/_generated/*.md`。历史与外部档案索引单独位于 `docs/_generated/archive-index.json`。
+- 优先按 `by_package_kind` 区分 spec、reference、adr、eval。按包名、领域简称、文件路径、HTTP 路由、符号（大小写不敏感）、正文关键词或 ADR/Eval 编号运行零外部依赖 CLI `pnpm docs:find 关键词`（`scripts/docs-find.ts`），追加 `--read` 可查看首个命中章节。旧 `by_package` 保留兼容。
 - **严禁**将 `status: "superseded"`、`archived`、`proposed`（RFC）或 `external`（DSH）文档当作现行源码实现。
 - 所有手写文档（除 `docs/journal/` 外）顶部必须包含单层 YAML Frontmatter：`title`、`domain`、`kind`、`status`、`truth_source`、`packages`、`updated`（被替代时必填 `superseded_by`）。
 
@@ -41,9 +41,9 @@
 
 | 变更类型 | 必须写入的目标位置与章节 | 必须写入的具体内容 | 禁止写入 / 必跑命令 |
 | --- | --- | --- | --- |
-| **1. 日常 Bug 修复 / 小功能 / 样式微调** | ① `docs/journal/更新日志.md`（末尾追加）<br>② `docs/journal/学习笔记.md`（末尾追加） | 日期、触发条件、设计取舍、逐文件改动清单、行为变化、验证命令与结果、数据/兼容/回退影响及已知限制；学习笔记补充原理、例子与模块配合。 | 不新建分支日文档；若同时改了 `protocol`/路由/工具/`task-machine.ts`，必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **1. 日常 Bug 修复 / 小功能 / 样式微调** | ① `docs/journal/更新日志/YYYY-MM.md`（当月末尾追加）<br>② `docs/journal/学习笔记/YYYY-MM.md`（当月末尾追加） | 日期、触发条件、设计取舍、逐文件改动清单、行为变化、验证命令与结果、数据/兼容/回退影响及已知限制；学习笔记补充原理、例子与模块配合。 | 不新建分支日文档或旧单文件；若同时改了 `protocol`/路由/工具/`task-machine.ts`，必跑 `pnpm docs:generate && pnpm check:docs`。 |
 | **2. 改动协议 / 路由 / 内置工具 / 状态机**（`packages/protocol`、`apps/server/src/routes*`、`packages/tools`、`task-machine.ts`） | 仅改源码注释/JSDoc 与 `transitionNotes`（然后生成 `docs/_generated/*`） | 在 TS 源码本身写清字段语义、默认值、兼容行为及状态转换守卫说明（`task-machine.ts` 的 `transitionNotes`）。 | **严禁手改 `docs/_generated/*`**；必跑 `pnpm docs:generate && pnpm check:docs`。 |
-| **3. 改动模块架构 / 调用链 / 并发锁 / 取消 / 权限 / 存储 / 恢复机制** | 对应域 `docs/domains/<domain>/SPEC.md`（覆盖更新）<br>+ 按需同步 `更新日志.md` 与 `学习笔记.md` | 按四段更新：① **职责与文件级模块地图**（真实存在的源码路径与分工）；② **架构拓扑与时序/状态 Mermaid 图**（含异常/阻断/异步反馈流）；③ **核心不变量、并发/锁/事务/失败与恢复路径**（区分同步调用 vs 异步事件、控制流 vs 数据流、内存态 vs 持久化）；④ **已知坑与关联文档**。 | 禁止手抄全量 TS 字段表/函数列表；严禁把未实现设计写成已实现；必跑 `pnpm docs:generate && pnpm check:docs`。 |
+| **3. 改动模块架构 / 调用链 / 并发锁 / 取消 / 权限 / 存储 / 恢复机制** | 对应域 `docs/domains/<domain>/SPEC.md`（覆盖更新）<br>+ 按需同步当月 `更新日志/YYYY-MM.md` 与 `学习笔记/YYYY-MM.md` | 按四段更新：① **职责与文件级模块地图**（真实存在的源码路径与分工）；② **架构拓扑与时序/状态 Mermaid 图**（含异常/阻断/异步反馈流）；③ **核心不变量、并发/锁/事务/失败与恢复路径**（区分同步调用 vs 异步事件、控制流 vs 数据流、内存态 vs 持久化）；④ **已知坑与关联文档**。 | 禁止手抄全量 TS 字段表/函数列表；严禁把未实现设计写成已实现；必跑 `pnpm docs:generate && pnpm check:docs`。 |
 | **4. 重大架构选型或替代旧方案** | 新建 `docs/adr/ADR-NNNN-<slug>.md`；旧 ADR 改状态 | 背景、候选备选方案与对比、最终决策、收益/代价与适用边界；如替代旧决策，将旧 ADR 的 `status` 改为 `superseded` 并填写 `superseded_by`。 | 禁止直接删除或篡改旧 ADR 正文；必跑 `pnpm docs:generate && pnpm check:docs`。 |
 | **5. 尚未落地的目标架构或大方案** | 新建/更新 `docs/rfcs/RFC-NNNN-<slug>.md` | 目标设计、与现行源码的差异清单、分阶段实施切面、风险与验收条件；顶部标明 `status: proposed`、`truth_source: false`。 | **严禁混写进 `SPEC.md`**；必跑 `pnpm docs:generate && pnpm check:docs`。 |
 | **6. 新增 / 修改评测用例与验收标准** | `docs/evals/*.md`（对应题库文件） | 前置条件、提示词、标准答案、评分项、一票否决项及验证边界。 | 禁止把未执行的评测标记为已通过；必跑 `pnpm docs:generate && pnpm check:docs`。 |
@@ -81,13 +81,13 @@
 - **ADR（`docs/adr/ADR-NNNN-<slug>.md`）**：必填背景、候选方案对比表、最终决策、收益/代价、适用边界；替代旧决策时仅将旧 ADR 的 `status` 改为 `superseded` 并填写 `superseded_by`。
 - **RFC（`docs/rfcs/RFC-NNNN-<slug>.md`）**：必填目标架构、与现行源码的差异清单、分阶段实施切面、风险与验收条件；顶部固定 `status: proposed`、`truth_source: false`，**严禁混写进 `SPEC.md`**。
 - **评测（`docs/evals/*.md`）**：必填前置条件、提示词、标准答案、评分表、一票否决项及验证边界，未执行项严禁标为通过。
-- **更新日志与学习笔记（`docs/journal/`）**：只追加不覆盖；日志必须写逐文件改动、触发条件、验证命令与实测结果、兼容/回退影响；学习笔记侧重原理、例子与模块配合。
+- **更新日志与学习笔记（`docs/journal/{更新日志,学习笔记}/YYYY-MM.md`）**：按月追加、不覆盖历史月份；日志必须写逐文件改动、触发条件、验证命令与实测结果、兼容/回退影响；学习笔记侧重原理、例子与模块配合。
 - **文档验收红线**：① 每次变更文档或 `protocol`/路由/工具/`task-machine.ts` 后必跑 `pnpm docs:generate && pnpm check:docs`；② `SPEC.md` 中每一个反引号源码路径必须实盘存在；③ 严禁把静态推测或未落地 RFC 写成已实现能力。
 
 ### 4. 开发执行流程与门禁
 
-1. 先查 `docs/index.json` 定位目标域 `SPEC.md` 与相关源码及近期开发记录（`docs/journal/更新日志.md`、`docs/journal/学习笔记.md`）。
-2. 完成代码或文档修改后，按上表确定文档写入区域；实际代码修改同步追加 `更新日志.md` 与 `学习笔记.md`（与上方「优化记录」保持一致）。
+1. 先查 `docs/index.json`（或运行 `pnpm docs:find`）定位目标域 `SPEC.md` 与相关源码及最新月份的开发记录（`docs/journal/更新日志/YYYY-MM.md`、`docs/journal/学习笔记/YYYY-MM.md`）。
+2. 完成代码或文档修改后，按上表确定文档写入区域；实际代码修改同步追加当月 `更新日志/YYYY-MM.md` 与 `学习笔记/YYYY-MM.md`（与上方「优化记录」保持一致）。
 3. 执行相关行为测试、类型检查、构建，以及 `pnpm docs:generate && pnpm check:docs`（改了文档或协议/路由/工具/状态机时必跑）。
 4. `packages/subagent/subagent-contract/test/task-machine.test.mjs` 已与 `docs/` 解耦，权威转换规则及说明直接位于 `packages/subagent/subagent-contract/src/task-machine.ts`（`transitions` + `transitionNotes`）。
 5. 未经实际测试验证的结论明确标记为静态分析或待验证；最终交付说明列出代码变更、文档变更、验证结果及遗留问题。
@@ -120,7 +120,7 @@ packages/agent-registry/
 - 数据字段说明含义、默认值和兼容行为；涉及权限、事务、迁移和历史版本时解释失败路径及数据影响。
 - 区分当前视图和全部历史、引用和正文、记录保留和真实文件回滚；不能把尚未实现的能力写成已实现。
 - 修改行为时同步更新相关旧注释，避免代码已变、说明仍停留在旧版本；不为增加篇幅添加重复注释。
-- 更新日志（`docs/journal/更新日志.md`）负责完整记录每次代码变更的逐文件细节、行为变化、验证结果与数据/回退边界；学习笔记（`docs/journal/学习笔记.md`）侧重解释设计原理、例子与模块配合。
+- 更新日志（`docs/journal/更新日志/YYYY-MM.md`）负责完整记录每次代码变更的逐文件细节、行为变化、验证结果与数据/回退边界；学习笔记（`docs/journal/学习笔记/YYYY-MM.md`）侧重解释设计原理、例子与模块配合。
 
 ## UI 一致性
 
@@ -133,7 +133,7 @@ packages/agent-registry/
 
 - 用户要求的是 Codex 原生文件变更展示：修改的代码文件、增加/删除行数以及可展开的代码差异。
 - 优先使用逐文件补丁修改，便于原生变更记录；不另建修改说明 MD，不用文档链接代替代码差异，也不自动打开此类文档。
-- 原生展示由客户端提供，不能伪造增删行数或声称用户已看到。详细代码变更记录必须写入 `docs/journal/更新日志.md`（原理解释同步记入 `docs/journal/学习笔记.md`），不能用文档链接代替原生差异展示。
+- 原生展示由客户端提供，不能伪造增删行数或声称用户已看到。详细代码变更记录必须写入当月 `docs/journal/更新日志/YYYY-MM.md`（原理解释同步记入当月 `docs/journal/学习笔记/YYYY-MM.md`），不能用文档链接代替原生差异展示。
 
 
 ## GitHub 同步

@@ -105,6 +105,14 @@ const {
   thoughtLine,
   summarize,
   currentPhase,
+  currentPhaseEn,
+  stripMarkdownLine,
+  summarizeEn,
+  latestThoughtPreview,
+  fmtWorkedDuration,
+  traceTokenStats,
+  fmtCompactTokens,
+  buildTurnSegments,
   waitingModel,
   extractPlanTodos,
   stepsProgress,
@@ -609,6 +617,130 @@ test("buildSessionContext 对 create_artifact 新建文件回退统计增删行�
   assert.equal(ctx.changes.files[0].del, 0);
   assert.equal(ctx.changes.totalAdd, 4);
   assert.equal(ctx.changes.totalDel, 0);
+});
+
+test("buildSessionContext 对新建后多次 edit 及无 fileCreated 的重交 artifact 均计算净增删", () => {
+  const messages = [
+    { id: "u1", role: "user", content: "做天气页", createdAt: 1 },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      createdAt: 2,
+      toolCalls: [
+        { id: "w1", name: "write_file", arguments: JSON.stringify({ path: "weather.html", content: "a\nb\nc\n" }) },
+        { id: "e1", name: "edit_file", arguments: JSON.stringify({ path: "weather.html", old_string: "b", new_string: "b1\nb2" }) },
+        { id: "c1", name: "create_artifact", arguments: JSON.stringify({ content: "<html>\n</html>" }) },
+      ],
+    },
+    { id: "t1", role: "tool", toolCallId: "w1", content: JSON.stringify({ path: "weather.html", created: true }), createdAt: 3 },
+    { id: "t2", role: "tool", toolCallId: "e1", content: JSON.stringify({ path: "weather.html", line: 2 }), createdAt: 4 },
+    { id: "t3", role: "tool", toolCallId: "c1", artifactId: "art2", content: "{}", createdAt: 5 },
+  ];
+  const artifacts = [{
+    id: "art2",
+    kind: "html",
+    title: "天气页面",
+    content: "<html>\n<body>hi</body>\n</html>",
+    file: "output/s1/天气页面.html",
+    sourceToolCallId: "c1",
+    createdAt: 5,
+  }];
+  const ctx = buildSessionContext({ messages, artifacts, outputs: [], used: [], subagentsCount: 0 });
+  const byPath = new Map(ctx.changes.files.map((f) => [f.path, f]));
+  assert.equal(byPath.get("weather.html").add, 4);
+  assert.equal(byPath.get("weather.html").del, 0);
+  assert.equal(byPath.get("output/s1/天气页面.html").add, 3);
+  assert.equal(byPath.get("output/s1/天气页面.html").del, 0);
+  assert.equal(ctx.changes.totalAdd, 7);
+  assert.equal(ctx.changes.totalDel, 0);
+});
+
+test("buildSessionContext 对 create_artifact 后再 edit_file 的文件汇总为新建净行数", () => {
+  const path = "output/s1/看板.html";
+  const html = "<html>\n<body>\n<h1>a</h1>\n</body>\n</html>";
+  const messages = [
+    { id: "u1", role: "user", content: "创建", createdAt: 1 },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      createdAt: 2,
+      toolCalls: [
+        { id: "ca1", name: "create_artifact", arguments: JSON.stringify({ content: html }) },
+        { id: "e1", name: "edit_file", arguments: JSON.stringify({ path, old_string: "<h1>a</h1>", new_string: "<h1>b</h1>\n<p>ok</p>" }) },
+      ],
+    },
+    { id: "t1", role: "tool", toolCallId: "ca1", artifactId: "art-k", content: "{}", createdAt: 3 },
+    { id: "t2", role: "tool", toolCallId: "e1", content: JSON.stringify({ path, line: 3 }), createdAt: 4 },
+  ];
+  const artifacts = [{
+    id: "art-k",
+    kind: "html",
+    title: "看板",
+    content: html,
+    file: path,
+    fileCreated: true,
+    sourceToolCallId: "ca1",
+    createdAt: 3,
+  }];
+  const ctx = buildSessionContext({ messages, artifacts, outputs: [], used: [], subagentsCount: 0 });
+  assert.equal(ctx.changes.files.length, 1);
+  assert.equal(ctx.changes.files[0].isNew, true);
+  assert.equal(ctx.changes.files[0].add, 6);
+  assert.equal(ctx.changes.files[0].del, 0);
+  assert.equal(ctx.changes.totalAdd, 6);
+  assert.equal(ctx.changes.totalDel, 0);
+});
+
+const { buildChangedFileTree, filterChangesByMode } = loadTs("../src/components/workspace/changes-helpers.ts");
+
+test("buildChangedFileTree 按目录嵌套并折叠单链空目录且排序稳定", () => {
+  const tree = buildChangedFileTree([
+    { path: "web/compare.js", add: 18, del: 9, isNew: false },
+    { path: "web/app.js", add: 6, del: 1, isNew: false },
+    { path: "output/smy8d1iu0zxb639/天气页面.html", add: 120, del: 0, isNew: true },
+    { path: "app.py", add: 8, del: 2, isNew: false },
+  ]);
+  assert.equal(tree.length, 3);
+  assert.equal(tree[0].kind, "dir");
+  assert.equal(tree[0].name, "output/smy8d1iu0zxb639");
+  assert.equal(tree[0].children.length, 1);
+  assert.equal(tree[1].kind, "dir");
+  assert.equal(tree[1].name, "web");
+  assert.deepEqual(tree[1].children.map((n) => n.name), ["app.js", "compare.js"]);
+  assert.equal(tree[2].kind, "file");
+  assert.equal(tree[2].name, "app.py");
+});
+
+test("filterChangesByMode 正确区分 agent / turn / created 三种变更视图", () => {
+  const messages = [
+    { id: "u1", role: "user", content: "init", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "w1", name: "write_file", arguments: '{"path":"a.txt","content":"1\\n2\\n"}' }] },
+    { id: "t1", role: "tool", toolCallId: "w1", content: '{"path":"a.txt","created":true}', createdAt: 3 },
+    { id: "u2", role: "user", content: "update", createdAt: 10 },
+    { id: "a2", role: "assistant", content: "", createdAt: 11, toolCalls: [{ id: "w2", name: "write_file", arguments: '{"path":"a.txt","content":"1\\n22\\n3\\n"}' }] },
+    { id: "t2", role: "tool", toolCallId: "w2", content: '{"path":"a.txt","created":false}', createdAt: 12 },
+  ];
+  const allFiles = [
+    { path: "a.txt", add: 3, del: 0, isNew: true },
+    { path: "legacy.ts", add: 2, del: 1, isNew: false },
+  ];
+
+  const agent = filterChangesByMode("agent", allFiles, messages);
+  assert.equal(agent.files.length, 2);
+  assert.equal(agent.totalAdd, 5);
+  assert.equal(agent.totalDel, 1);
+
+  const created = filterChangesByMode("created", allFiles, messages);
+  assert.equal(created.files.length, 1);
+  assert.equal(created.files[0].path, "a.txt");
+
+  const turn = filterChangesByMode("turn", allFiles, messages);
+  assert.equal(turn.files.length, 1);
+  assert.equal(turn.files[0].path, "a.txt");
+  assert.equal(turn.files[0].add, 2);
+  assert.equal(turn.files[0].del, 1);
 });
 
 const { buildDiffSegments, resolveFoldWindow } = loadTs("../src/lib/diff.ts");
@@ -1244,4 +1376,161 @@ test("isCommandApprovalMode 准确校验权限模式且覆盖/继承计算正确
   assert.equal(pick("readonly", "readonly"), null);
   assert.equal(pick("auto", "readonly"), "auto");
   assert.equal(pick("ask", "auto"), "ask");
+});
+
+test("currentPhaseEn、summarizeEn、latestThoughtPreview 与 fmtWorkedDuration 符合图一/图二规范", () => {
+  assert.equal(stripMarkdownLine("**Check auth**: verify refresh flow"), "Check auth: verify refresh flow");
+  assert.equal(
+    currentPhaseEn(
+      [{ id: "a1", role: "assistant", content: "", toolCalls: [{ id: "c1", name: "read_file", arguments: '{"path":"auth.ts"}' }], durationMs: 5 }],
+      [{ id: "c1", name: "read_file", arguments: '{"path":"auth.ts"}' }],
+      new Map(),
+      { c1: 100 },
+      (name) => (name === "read_file" ? "Reading" : undefined),
+    ),
+    "Reading auth.ts",
+  );
+  // 思考态极简显示 Thinking…，不再把长思考正文塞进顶栏与下方预览/盒内重复。
+  assert.equal(
+    currentPhaseEn(
+      [{ id: "a1", role: "assistant", content: "", reasoningSummary: "**Inspect config**: check timeout", reasoningFormat: "raw" }],
+      [],
+      new Map(),
+      {},
+      () => undefined,
+    ),
+    "Thinking…",
+  );
+  assert.equal(
+    currentPhaseEn(
+      [{ id: "a1", role: "assistant", content: "", reasoning: "raw", reasoningFormat: "raw" }],
+      [],
+      new Map(),
+      {},
+      () => undefined,
+    ),
+    "Thinking…",
+  );
+  assert.equal(
+    currentPhaseEn(
+      [{ id: "a1", role: "assistant", content: "Streaming reply" }],
+      [],
+      new Map(),
+      {},
+      () => undefined,
+    ),
+    "Writing response…",
+  );
+  assert.equal(
+    currentPhaseEn(
+      [{ id: "a1", role: "assistant", content: "【规划】先检查数据结构" }],
+      [],
+      new Map(),
+      {},
+      () => undefined,
+    ),
+    "Planning…",
+  );
+  assert.equal(
+    currentPhaseEn(
+      [{ id: "a1", role: "assistant", content: "   \n" }],
+      [],
+      new Map(),
+      {},
+      () => undefined,
+    ),
+    "Thinking…",
+  );
+  assert.equal(summarizeEn([{ reasoningMs: 2400 }], [], 0, () => undefined), "Thought for 2.4s");
+  assert.equal(summarizeEn([{}], [], 0, () => undefined), "Thought");
+  assert.equal(
+    summarizeEn(
+      [],
+      ["edit_file", "edit_file", "write_file", "run_command", "run_command", "run_python", "run_command"].map((name, i) => ({ id: `c${i}`, name, arguments: "{}" })),
+      0,
+      () => undefined,
+    ),
+    "Edited 3 files, ran 4 commands",
+  );
+  assert.equal(
+    summarizeEn(
+      [],
+      ["read_file", "edit_file", "run_command", "grep"].map((name, i) => ({ id: `c${i}`, name, arguments: "{}" })),
+      1,
+      () => undefined,
+      2,
+    ),
+    "Read 1 file, edited 1 file, ran 1 command, +1 more, 1 failed, 2 fix rounds",
+  );
+
+  // latestThoughtPreview 取末尾最新行，不卡死在开头
+  assert.equal(latestThoughtPreview("第一行\n\n第二行\n第三行\n第四行", 2), "第三行\n第四行");
+  assert.equal(latestThoughtPreview("单行", 3), "单行");
+
+  // fmtWorkedDuration 区分运行中与完成态格式
+  assert.equal(fmtWorkedDuration(4.24, true), "4.2s");
+  assert.equal(fmtWorkedDuration(4.24, false), "4s");
+  assert.equal(fmtWorkedDuration(0.2, false), "1s");
+  assert.equal(fmtWorkedDuration(135, false), "2m 15s");
+  assert.equal(fmtWorkedDuration(120, false), "2m");
+});
+
+test("traceTokenStats 与 fmtCompactTokens 支持精确值、流式估算且分段不重复计入", () => {
+  assert.equal(fmtCompactTokens(0), "");
+  assert.equal(fmtCompactTokens(420), "420 tokens");
+  assert.equal(fmtCompactTokens(1420), "1.4k tokens");
+  assert.equal(fmtCompactTokens(2000), "2k tokens");
+  assert.equal(fmtCompactTokens(1_250_000), "1.25M tokens");
+
+  const statsExact = traceTokenStats([
+    { id: "a1", role: "assistant", content: "", usage: { inputTokens: 1000, outputTokens: 250, reasoningTokens: 120 } },
+    { id: "a2", role: "assistant", content: "", usage: { inputTokens: 400, outputTokens: 100 } },
+  ]);
+  assert.deepEqual(statsExact, { input: 1400, output: 350, reasoning: 120, total: 1750, estimated: false });
+
+  const statsLive = traceTokenStats([{ id: "a1", role: "assistant", content: "hello world", reasoning: "思考过程" }]);
+  assert.ok(statsLive.total > 0 && statsLive.estimated === true);
+});
+
+test("buildTurnSegments 按 Claude 风格按正文切段并避免同一 assistant 重复计算 usage", () => {
+  const segs = buildTurnSegments([
+    { id: "a0", role: "assistant", content: "【规划】\n目标：修 Bug", createdAt: 1, durationMs: 10 },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "已定位原因，接下来修改 auth.ts。",
+      reasoning: "检查 auth.ts",
+      reasoningSummary: "**排查**：发现并发刷新竞态。",
+      reasoningFormat: "raw",
+      toolCalls: [{ id: "c1", name: "edit_file", arguments: "{}" }],
+      usage: { inputTokens: 500, outputTokens: 120 },
+      createdAt: 2,
+      durationMs: 20,
+    },
+    { id: "t1", role: "tool", toolCallId: "c1", content: "ok", createdAt: 3 },
+    { id: "a2", role: "assistant", content: "修复已完成，测试全部通过。", createdAt: 4, durationMs: 30 },
+  ], false);
+
+  assert.deepEqual(segs.map((s) => s.kind), ["trace", "text", "trace", "text"]);
+  assert.equal(segs[0].steps.length, 2); // 【规划】 + a1:think
+  assert.equal(segs[0].steps[1].id, "a1:think");
+  assert.equal(segs[1].text, "已定位原因，接下来修改 auth.ts。");
+  assert.equal(segs[1].isFinal, false);
+  assert.equal(segs[2].steps[0].id, "a1:tools");
+  assert.equal(segs[2].steps[0].usage, undefined, "工具虚拟片不应重复累加 usage");
+  assert.equal(segs[3].text, "修复已完成，测试全部通过。");
+  assert.equal(segs[3].isFinal, true);
+
+  // 空步骤 live 初始化占位
+  const emptyLive = buildTurnSegments([], true);
+  assert.equal(emptyLive.length, 1);
+  assert.equal(emptyLive[0].kind, "trace");
+  assert.equal(emptyLive[0].live, true);
+
+  // 尾部 text 已结束但带工具调用时，自动追加 live:next 等待下一步模型
+  const waitingNext = buildTurnSegments([
+    { id: "a1", role: "assistant", content: "准备读取文件。", toolCalls: [{ id: "c1", name: "read_file", arguments: "{}" }], durationMs: 10 },
+  ], true);
+  assert.equal(waitingNext.at(-1)?.kind, "trace");
+  assert.equal(waitingNext.at(-1)?.live, true);
 });

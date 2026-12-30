@@ -84,6 +84,8 @@ export function ActivityPanel(props: {
           <TurnFileChanges
             steps={lastTurnSteps}
             artifacts={artifacts}
+            allMessages={messages}
+            defaultOpen
             onOpenView={(view) => props.onOpenView(view, view.type === "file" ? view.path.split("/").pop() || view.path : undefined)}
             emptyMessage="最近一轮没有修改工作区文件。"
           />

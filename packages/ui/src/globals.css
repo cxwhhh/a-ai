@@ -360,10 +360,15 @@
 .file-ext-badge.tone-ts { color: light-dark(#2563eb, #60a5fa); }
 .file-ext-badge.tone-js { color: light-dark(#b45309, #facc15); }
 .file-ext-badge.tone-md { color: light-dark(#0284c7, #38bdf8); }
-.file-ext-badge.tone-css { color: light-dark(#2563eb, #60a5fa); }
+.file-ext-badge.tone-css { color: light-dark(#7c3aed, #a78bfa); }
+.file-ext-badge.tone-py { color: light-dark(#0d9488, #2dd4bf); }
 .file-ext-badge.tone-json { color: light-dark(#c2410c, #fbbf24); }
 .file-ext-badge.tone-html { color: light-dark(#ea580c, #fb923c); }
 .file-ext-badge.tone-sh { color: light-dark(#059669, #34d399); }
+.file-ext-badge.tone-cfg { color: light-dark(#9333ea, #c084fc); }
+.file-ext-badge.tone-sql { color: light-dark(#0891b2, #22d3ee); }
+.file-ext-badge.tone-img { color: light-dark(#db2777, #f472b6); }
+.file-ext-badge.tone-doc { color: light-dark(#b45309, #f59e0b); }
 .file-ext-badge.tone-muted { color: var(--fg-3); }
 .viewer-icon.kind-ico { color: var(--k-fg); background: var(--k-bg); border-color: transparent; }
 

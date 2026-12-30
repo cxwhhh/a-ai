@@ -114,9 +114,9 @@ for (const rel of linkFiles) {
   }
 }
 
-// 3. 校验现行 SPEC.md 反引号中的源码路径真实存在
+// 3. 校验现行 SPEC.md 反引号中的源码路径真实存在（含 vendor/）
 const specFiles = listMd("docs/domains");
-const codePathPat = /`((?:packages|apps|scripts)\/[A-Za-z0-9_.\-/[\]]+\.(?:ts|tsx|mjs|cjs|js))`/g;
+const codePathPat = /`((?:packages|apps|scripts|vendor)\/[A-Za-z0-9_.\-/[\]]+\.(?:ts|tsx|mjs|cjs|js))`/g;
 let checkedCodePaths = 0;
 for (const rel of specFiles) {
   const raw = fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -131,12 +131,37 @@ for (const rel of specFiles) {
   }
 }
 
-// 4. 校验自动生成产物无漂移
+// 4. 校验按月拆分的日志/学习笔记目录布局
+for (const legacy of ["docs/journal/更新日志.md", "docs/journal/学习笔记.md"]) {
+  if (fs.existsSync(path.join(ROOT, legacy))) {
+    errors.push(`[journal] 检测到已废弃的单文件 ${legacy}，请统一按月放入同名子目录 YYYY-MM.md`);
+  }
+}
+for (const dir of ["docs/journal/更新日志", "docs/journal/学习笔记"]) {
+  const full = path.join(ROOT, dir);
+  if (!fs.existsSync(full) || !fs.statSync(full).isDirectory()) {
+    errors.push(`[journal] 缺少按月目录: ${dir}`);
+    continue;
+  }
+  const entries = fs.readdirSync(full).filter(f => f.endsWith(".md"));
+  if (!entries.length) errors.push(`[journal] 目录为空: ${dir}`);
+  for (const name of entries) {
+    if (!/^\d{4}-\d{2}\.md$/.test(name)) errors.push(`[journal] 文件名必须符合 YYYY-MM.md: ${dir}/${name}`);
+  }
+}
+
+// 5. 校验自动生成产物无漂移及 schema_version
 const generated = buildAllGenerated(facts);
 for (const g of generated) {
   const abs = path.join(ROOT, g.relPath);
   if (!fs.existsSync(abs) || fs.readFileSync(abs, "utf8") !== g.content) {
     errors.push(`[drift] 生成产物已过期，请运行 pnpm docs:generate: ${g.relPath}`);
+  }
+  if (["docs/index.json", "docs/_generated/sections.json", "docs/_generated/archive-index.json"].includes(g.relPath)) {
+    const parsed = JSON.parse(g.content) as { schema_version?: number };
+    if (parsed.schema_version !== 2) {
+      errors.push(`[schema] ${g.relPath} schema_version 必须为 2，实际为 ${String(parsed.schema_version)}`);
+    }
   }
 }
 

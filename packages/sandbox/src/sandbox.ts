@@ -210,6 +210,12 @@ export function sandboxEnv(root: string, readonly = false): Record<string, strin
     PIP_DISABLE_PIP_VERSION_CHECK: "1",
     PYTHONIOENCODING: "utf-8",
     PYTHONUNBUFFERED: "1", // Python 脚本的 print 立刻输出，前端才能实时看到
+    // 禁止生成 __pycache__；本地执行时把缓存导向系统临时目录，避免 macOS Apple Python 在工作区写出 Library/Caches/com.apple.python。
+    PYTHONDONTWRITEBYTECODE: "1",
+    ...(docker ? {} : {
+      PYTHONPYCACHEPREFIX: path.join(os.tmpdir(), "aai-pycache"),
+      XDG_CACHE_HOME: path.join(os.tmpdir(), "aai-cache"),
+    }),
   };
 }
 

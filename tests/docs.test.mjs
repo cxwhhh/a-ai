@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import ts from "typescript";
 import { files, read, root, packages, collectFacts } from "../scripts/docs-source.ts";
@@ -103,5 +104,41 @@ test("运行参考覆盖迁移表、显式索引、工具分级、事件、依�
   assert.match(get("runtime-events"), /### turn-end/);
   assert.match(get("package-dependencies"), /`packages\/subagent` .*`packages\/storage`/);
   assert.match(get("configuration"), /A_SUBAGENT_GOAL_TASKS/);
+  assert.doesNotMatch(get("configuration"), /^\| `(?:k|key)` \|/m);
+  const envRows = get("configuration").split("\n").filter(line => line.startsWith("| `") && !line.startsWith("| `变量"));
+  assert.equal(envRows.length, new Set(envRows).size, "configuration.md 存在重复环境变量行");
+  assert.match(get("package-dependencies"), /运行期直接依赖/);
+  assert.match(get("package-dependencies"), /仅类型依赖/);
+  assert.match(get("package-dependencies"), /包间循环依赖检测/);
   assert.match(get("test-catalog"), /tests\/docs.test.mjs/);
+});
+
+test("零依赖 docs-find.ts 支持大小写无关符号、领域简称、HTTP 路由、正文中文词与 ADR 检索", () => {
+  const src = read("scripts/docs-find.ts");
+  const sf = ts.createSourceFile("scripts/docs-find.ts", src, ts.ScriptTarget.Latest, true);
+  for (const stmt of sf.statements) {
+    if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
+      assert.ok(stmt.moduleSpecifier.text.startsWith("node:"), `docs-find.ts 不得依赖外部包: ${stmt.moduleSpecifier.text}`);
+    }
+  }
+  assert.match(src, /schema_version !== 2/);
+
+  const indexRaw = docs.get("docs/index.json");
+  const index = JSON.parse(indexRaw);
+  assert.equal(index.schema_version, 2);
+  assert.ok(index.app_version);
+  assert.equal(index.archive_index, "docs/_generated/archive-index.json");
+  assert.ok(indexRaw.split("\n").length < 800, `docs/index.json 行数应小于 800，实际 ${indexRaw.split("\n").length}`);
+
+  assert.equal(search("subagent").matches[0].path, "docs/domains/subagent/SPEC.md");
+  assert.equal(search("writelockcoordinator").matches[0].anchor, "写锁与路径冲突");
+  assert.equal(search("/api/chat").matches[0].path, "docs/_generated/http-routes.md");
+  assert.equal(search("POST /api/chat").matches[0].path, "docs/_generated/http-routes.md");
+  assert.equal(search("临时授权").matches[0].path, "docs/domains/runtime/SPEC.md");
+  assert.equal(search("ADR-0002").matches[0].path, "docs/adr/ADR-0002-workflow-state-machine.md");
+});
+
+test("完整文档门禁 check-docs.ts 执行通过", () => {
+  const out = execFileSync(process.execPath, ["--experimental-strip-types", "scripts/check-docs.ts"], { encoding: "utf8" });
+  assert.match(out, /文档门禁检查通过/);
 });

@@ -52,7 +52,7 @@ function loadTs(relPath) {
 
 const { cx } = loadTs("../src/utils/cx.ts");
 const { isSvg } = loadTs("../src/lib/svg.ts");
-const { diffLines, countDiff, fileChanges, originalOf } = loadTs("../src/lib/diff.ts");
+const { diffLines, countDiff, fileChanges, originalOf, computeFileChangeStats } = loadTs("../src/lib/diff.ts");
 const { isFileName, rehypeFileChips, resolveFileName } = loadTs("../src/lib/file-chips.ts");
 const { langOf, highlight, highlightLines } = loadTs("../src/lib/highlight.ts");
 const { createLiveStore } = loadTs("../src/lib/live.ts");
@@ -126,6 +126,145 @@ test("fileChanges 与 originalOf 追踪同一对话内的文件修改历史并�
   assert.equal(originalOf("v2\n", noteChanges), "");
 });
 
+test("computeFileChangeStats 精确计算净增删、跨轮基线、编辑合并及 create_artifact 回退", () => {
+  // 1. 新建文件后连续 edit_file（含 replace_all 与 $& / $$ 特殊字符）→ 净增删为 { add: 最终行数, del: 0 }
+  const newFileMsgs = [
+    {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      createdAt: 1,
+      toolCalls: [
+        { id: "w1", name: "write_file", arguments: JSON.stringify({ path: "weather.html", content: "l1\nprice $&\nl3\n" }) },
+        { id: "e1", name: "edit_file", arguments: JSON.stringify({ path: "weather.html", old_string: "l3", new_string: "l3a\nl3b" }) },
+        { id: "e2", name: "edit_file", arguments: JSON.stringify({ path: "weather.html", old_string: "l", new_string: "L", replace_all: true }) },
+      ],
+    },
+    { id: "t1", role: "tool", toolCallId: "w1", content: JSON.stringify({ status: "ok", path: "weather.html", created: true }), createdAt: 2 },
+    { id: "t2", role: "tool", toolCallId: "e1", content: JSON.stringify({ status: "ok", path: "weather.html", line: 3 }), createdAt: 3 },
+    { id: "t3", role: "tool", toolCallId: "e2", content: JSON.stringify({ status: "ok", path: "weather.html", line: 1 }), createdAt: 4 },
+  ];
+  assert.deepEqual(computeFileChangeStats(newFileMsgs, "weather.html"), { add: 4, del: 0 });
+
+  // 2. 已有文件无全文基线：同区域重叠编辑合并，不重叠编辑分别累加
+  const existingEditMsgs = [
+    {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      createdAt: 1,
+      toolCalls: [
+        { id: "e1", name: "edit_file", arguments: JSON.stringify({ path: "app.ts", old_string: "a = 1;\nb = 2;", new_string: "a = 10;\nb = 2;" }) },
+        { id: "e2", name: "edit_file", arguments: JSON.stringify({ path: "app.ts", old_string: "a = 10;", new_string: "a = 1;" }) },
+        { id: "e3", name: "edit_file", arguments: JSON.stringify({ path: "app.ts", old_string: "z = 9;", new_string: "z = 99;\nw = 0;" }) },
+      ],
+    },
+    { id: "t1", role: "tool", toolCallId: "e1", content: JSON.stringify({ status: "ok", path: "app.ts", line: 5 }), createdAt: 2 },
+    { id: "t2", role: "tool", toolCallId: "e2", content: JSON.stringify({ status: "ok", path: "app.ts", line: 5 }), createdAt: 3 },
+    { id: "t3", role: "tool", toolCallId: "e3", content: JSON.stringify({ status: "ok", path: "app.ts", line: 20 }), createdAt: 4 },
+  ];
+  assert.deepEqual(computeFileChangeStats(existingEditMsgs, "app.ts"), { add: 2, del: 1 });
+
+  // 3. 跨轮覆盖写：第 1 轮 write_file，第 2 轮 write_file (created: false) 需回溯第 1 轮基线
+  const turn1 = [
+    { id: "u1", role: "user", content: "init", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "w1", name: "write_file", arguments: JSON.stringify({ path: "data.txt", content: "one\ntwo\n" }) }] },
+    { id: "t1", role: "tool", toolCallId: "w1", content: JSON.stringify({ status: "ok", path: "data.txt", created: true }), createdAt: 3 },
+  ];
+  const turn2 = [
+    { id: "u2", role: "user", content: "update", createdAt: 10 },
+    { id: "a2", role: "assistant", content: "", createdAt: 11, toolCalls: [{ id: "w2", name: "write_file", arguments: JSON.stringify({ path: "data.txt", content: "one\nTWO\nthree\n" }) }] },
+    { id: "t2", role: "tool", toolCallId: "w2", content: JSON.stringify({ status: "ok", path: "data.txt", created: false }), createdAt: 12 },
+  ];
+  assert.deepEqual(computeFileChangeStats(turn2, "data.txt", undefined, [...turn1, ...turn2]), { add: 2, del: 1 });
+
+  // 4. create_artifact 单次、同轮重交（无 fileCreated）与跨轮更新
+  const artTurn1 = [
+    { id: "u1", role: "user", content: "page", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "c1", name: "create_artifact", arguments: JSON.stringify({ content: "<html>\n<body>v1</body>\n</html>" }) }] },
+    { id: "t1", role: "tool", toolCallId: "c1", artifactId: "art1", content: "{}", createdAt: 3 },
+  ];
+  const artTurn2 = [
+    { id: "u2", role: "user", content: "refine", createdAt: 10 },
+    { id: "a2", role: "assistant", content: "", createdAt: 11, toolCalls: [{ id: "c2", name: "create_artifact", arguments: JSON.stringify({ content: "<html>\n<body>v2</body>\n<footer>ok</footer>\n</html>" }) }] },
+    { id: "t2", role: "tool", toolCallId: "c2", artifactId: "art1", content: "{}", createdAt: 12 },
+  ];
+  const art = {
+    id: "art1",
+    kind: "html",
+    title: "天气页面",
+    content: "<html>\n<body>v2</body>\n<footer>ok</footer>\n</html>",
+    file: "output/s1/天气页面.html",
+    sourceToolCallId: "c2",
+    createdAt: 3,
+  };
+  assert.deepEqual(computeFileChangeStats(artTurn1, "output/s1/天气页面.html", art, artTurn1), { add: 3, del: 0 });
+  assert.deepEqual(computeFileChangeStats(artTurn1, "output/s1/天气页面.html", art, [...artTurn1, ...artTurn2]), { add: 3, del: 0 });
+  assert.deepEqual(computeFileChangeStats(artTurn2, "output/s1/天气页面.html", art, [...artTurn1, ...artTurn2]), { add: 2, del: 1 });
+
+  // 5. 无前序基线且 created: false 覆盖未知旧文件 → 返回 null（不伪造增删数）
+  const unknownOverwrite = [
+    { id: "a1", role: "assistant", content: "", createdAt: 1, toolCalls: [{ id: "w1", name: "write_file", arguments: JSON.stringify({ path: "legacy.txt", content: "abc\n" }) }] },
+    { id: "t1", role: "tool", toolCallId: "w1", content: JSON.stringify({ status: "ok", path: "legacy.txt", created: false }), createdAt: 2 },
+  ];
+  assert.equal(computeFileChangeStats(unknownOverwrite, "legacy.txt"), null);
+});
+
+test("create_artifact 新建后同轮或跨轮 edit_file 均准确识别新建基线与净增删", () => {
+  const path = "output/s1/月支出统计看板.html";
+  const initialHtml = "<!doctype html>\n<html>\n<body>\n<h1>old</h1>\n</body>\n</html>";
+  const artifact = {
+    id: "art-dash",
+    kind: "html",
+    title: "月支出统计看板",
+    content: initialHtml,
+    file: path,
+    fileCreated: true,
+    sourceToolCallId: "ca1",
+    createdAt: 3,
+  };
+
+  // 同轮：create_artifact 后紧跟两次 edit_file（新增 2 行、改写 1 行）→ 净增删为 { add: 8, del: 0 }，originalOf 为 ""
+  const sameTurn = [
+    { id: "u1", role: "user", content: "做月支出看板", createdAt: 1 },
+    {
+      id: "a1",
+      role: "assistant",
+      content: "",
+      createdAt: 2,
+      toolCalls: [
+        { id: "ca1", name: "create_artifact", arguments: JSON.stringify({ title: "月支出统计看板", kind: "html", content: initialHtml }) },
+        { id: "e1", name: "edit_file", arguments: JSON.stringify({ path, old_string: "<h1>old</h1>", new_string: "<h1>new</h1>\n<p>m1</p>" }) },
+        { id: "e2", name: "edit_file", arguments: JSON.stringify({ path, old_string: "<p>m1</p>", new_string: "<p>m1</p>\n<p>m2</p>" }) },
+      ],
+    },
+    { id: "t1", role: "tool", toolCallId: "ca1", artifactId: "art-dash", content: "{}", createdAt: 3 },
+    { id: "t2", role: "tool", toolCallId: "e1", content: JSON.stringify({ status: "ok", path, line: 4 }), createdAt: 4 },
+    { id: "t3", role: "tool", toolCallId: "e2", content: JSON.stringify({ status: "ok", path, line: 5 }), createdAt: 5 },
+  ];
+  const ch = fileChanges(sameTurn, path, artifact);
+  assert.equal(ch.length, 3);
+  assert.equal(ch[0].isNew, true);
+  assert.equal(originalOf("<!doctype html>\n<html>\n<body>\n<h1>new</h1>\n<p>m1</p>\n<p>m2</p>\n</body>\n</html>", ch), "");
+  assert.deepEqual(computeFileChangeStats(sameTurn, path, artifact, sameTurn), { add: 8, del: 0 });
+
+  // 跨轮：第 1 轮 create_artifact，第 2 轮 edit_file 修改该落盘文件
+  const turn1 = [
+    { id: "u1", role: "user", content: "创建", createdAt: 1 },
+    { id: "a1", role: "assistant", content: "", createdAt: 2, toolCalls: [{ id: "ca1", name: "create_artifact", arguments: JSON.stringify({ content: initialHtml }) }] },
+    { id: "t1", role: "tool", toolCallId: "ca1", artifactId: "art-dash", content: "{}", createdAt: 3 },
+  ];
+  const turn2 = [
+    { id: "u2", role: "user", content: "修正数据", createdAt: 10 },
+    { id: "a2", role: "assistant", content: "", createdAt: 11, toolCalls: [{ id: "e1", name: "edit_file", arguments: JSON.stringify({ path, old_string: "<h1>old</h1>", new_string: "<h1>new</h1>\n<p>m1</p>" }) }] },
+    { id: "t2", role: "tool", toolCallId: "e1", content: JSON.stringify({ status: "ok", path, line: 4 }), createdAt: 12 },
+  ];
+  const all = [...turn1, ...turn2];
+  assert.deepEqual(computeFileChangeStats(turn1, path, artifact, all), { add: 6, del: 0 });
+  assert.deepEqual(computeFileChangeStats(turn2, path, artifact, all), { add: 2, del: 1 });
+  assert.deepEqual(computeFileChangeStats(all, path, artifact, all), { add: 7, del: 0 });
+});
+
 test("file-chips 识别文件名、跳过代码/链接节点并按对话上下文解析打开目标", () => {
   assert.equal(isFileName("src/main.py"), true);
   assert.equal(isFileName("复利表.md"), true);
@@ -174,6 +313,24 @@ test("文件名解析优先采用子任务回传和成功写入路径，保留�
   assert.equal(open(".\\03-log-generator.js"), "03-log-generator.js");
   messages.push({ role: "tool", content: "", outputFiles: ["app/03-log-generator.js"] });
   assert.equal(open("03-log-generator.js"), "03-log-generator.js");
+});
+
+test("resolveFileName 从命令、脚本和正文中提取唯一的子目录路径且遇多义不猜测", () => {
+  const single = [
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [{ id: "py1", name: "run_python", arguments: JSON.stringify({ code: 'open("build/summary.json", "w").write("{}")' }) }],
+    },
+    { role: "tool", toolCallId: "py1", content: "已写入 build/summary.json" },
+  ];
+  assert.deepEqual(resolveFileName("summary.json", single, []), { type: "file", path: "build/summary.json" });
+  assert.deepEqual(resolveFileName("./summary.json", single, []), { type: "file", path: "summary.json" });
+
+  const ambiguous = [
+    { role: "assistant", content: "对比了 a/summary.json 和 b/summary.json" },
+  ];
+  assert.deepEqual(resolveFileName("summary.json", ambiguous, []), { type: "file", path: "summary.json" });
 });
 
 test("已卸载的编辑结果保留工作区路径和行号，变更与文件名解析指向同一文件", () => {

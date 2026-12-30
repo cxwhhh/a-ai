@@ -42,6 +42,12 @@ export function inspectRuntime(): ReturnType<typeof probe> {
 export const packages = ["apps", "packages"].flatMap(dir =>
   fs.readdirSync(path.join(root, dir), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => dir + "/" + e.name)
 ).sort();
+// 从根 package.json 读取版本与 Node 引擎约束，供 index.json 与 docs/README.md 引用。
+const pkgJson = JSON.parse(read("package.json")) as { version?: string; engines?: { node?: string } };
+export const packageMeta = {
+  version: String(pkgJson.version ?? "0.0.0"),
+  nodeEngine: String(pkgJson.engines?.node ?? ""),
+};
 export function owner(file: string) {
   return file.startsWith("vendor/cordis/") ? "vendor/cordis" : file.split("/").slice(0, 2).join("/");
 }
@@ -51,6 +57,76 @@ export function walk(node: ts.Node, visit: (n: ts.Node) => void) {
   node.forEachChild(child => walk(child, visit));
 }
 
+export interface DependencyCycle {
+  members: string[];
+  sample: string[];
+}
+
+// Tarjan 强连通分量 + BFS 构造确定性最短样例环，区分运行期环与仅类型环。
+export function findDependencyCycles(graph: Map<string, Set<string>>): DependencyCycle[] {
+  const nodes = [...new Set([...graph.keys(), ...[...graph.values()].flatMap(s => [...s])])].sort();
+  let nextIndex = 0;
+  const index = new Map<string, number>();
+  const lowlink = new Map<string, number>();
+  const onStack = new Set<string>();
+  const stack: string[] = [];
+  const sccs: string[][] = [];
+
+  function strongConnect(v: string) {
+    index.set(v, nextIndex);
+    lowlink.set(v, nextIndex);
+    nextIndex++;
+    stack.push(v);
+    onStack.add(v);
+    const neighbors = [...(graph.get(v) ?? [])].sort();
+    for (const w of neighbors) {
+      if (!index.has(w)) {
+        strongConnect(w);
+        lowlink.set(v, Math.min(lowlink.get(v)!, lowlink.get(w)!));
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v)!, index.get(w)!));
+      }
+    }
+    if (lowlink.get(v) === index.get(v)) {
+      const comp: string[] = [];
+      while (true) {
+        const w = stack.pop()!;
+        onStack.delete(w);
+        comp.push(w);
+        if (w === v) break;
+      }
+      if (comp.length >= 2 || graph.get(v)?.has(v)) sccs.push(comp.sort());
+    }
+  }
+
+  for (const n of nodes) if (!index.has(n)) strongConnect(n);
+
+  function sampleCycle(members: string[]): string[] {
+    const memberSet = new Set(members);
+    const start = members[0];
+    if (graph.get(start)?.has(start) && members.length === 1) return [start, start];
+    const queue: string[][] = [[start]];
+    const visited = new Set<string>([start]);
+    while (queue.length) {
+      const trail = queue.shift()!;
+      const curr = trail[trail.length - 1];
+      const nexts = [...(graph.get(curr) ?? [])].filter(n => memberSet.has(n)).sort();
+      for (const next of nexts) {
+        if (next === start) return [...trail, start];
+        if (!visited.has(next)) {
+          visited.add(next);
+          queue.push([...trail, next]);
+        }
+      }
+    }
+    return [...members, start];
+  }
+
+  return sccs
+    .sort((a, b) => a[0].localeCompare(b[0]) || a.length - b.length)
+    .map(members => ({ members, sample: sampleCycle(members) }));
+}
+
 // 生产依赖和测试目录分开收集，测试标题与 import 只能说明声明关系，不能代替覆盖率或执行结果。
 export function inspectSources() {
   const symbols = new Map<string, Set<string>>();
@@ -58,8 +134,17 @@ export function inspectSources() {
   const constants = new Map<string, Set<string>>();
   const capacity = new Map<string, number>();
   const imports = new Map<string, Set<string>>();
+  const runtimeImports = new Map<string, Set<string>>();
+  const typeImports = new Map<string, Set<string>>();
   const defaults = new Map<string, Set<string>>();
+  const settingsSet = new Set<string>();
   const settings: string[] = [];
+  const pushSetting = (row: string) => {
+    if (!settingsSet.has(row)) {
+      settingsSet.add(row);
+      settings.push(row);
+    }
+  };
   const tests: string[] = [];
   const actions = new Set<string>();
   const sources = ["apps", "packages", "vendor/cordis", "tests", "scripts"].flatMap(files);
@@ -71,16 +156,36 @@ export function inspectSources() {
     const names = new Set<string>();
     const functions = new Set<string>();
     const targets = new Set<string>();
+    const runtimeTargets = new Set<string>();
+    const typeTargets = new Set<string>();
     const titles: string[] = [];
     const business = file.includes("/src/") && !file.startsWith("scripts/");
-    function dependency(spec: string) {
+    function dependency(spec: string, typeOnly = false) {
       const target = spec.startsWith(".") ? owner(path.posix.join(path.posix.dirname(file), spec))
         : spec === "@A-ai/cordis" ? "vendor/cordis" : "";
-      if (target && (packages.includes(target) || target.startsWith("vendor/"))) targets.add(target);
+      if (target && (packages.includes(target) || target.startsWith("vendor/"))) {
+        targets.add(target);
+        if (typeOnly) typeTargets.add(target);
+        else runtimeTargets.add(target);
+      }
     }
     walk(sf, n => {
-      if (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) {
-        if (n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) dependency(n.moduleSpecifier.text);
+      if (ts.isImportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
+        const clause = n.importClause;
+        const typeOnly = Boolean(
+          clause?.isTypeOnly ||
+          (clause && !clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings) &&
+            clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every(el => el.isTypeOnly)),
+        );
+        dependency(n.moduleSpecifier.text, typeOnly);
+      }
+      if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
+        const typeOnly = Boolean(
+          n.isTypeOnly ||
+          (n.exportClause && ts.isNamedExports(n.exportClause) &&
+            n.exportClause.elements.length > 0 && n.exportClause.elements.every(el => el.isTypeOnly)),
+        );
+        dependency(n.moduleSpecifier.text, typeOnly);
       }
       if (ts.isCallExpression(n)) {
         const fn = n.expression.getText(sf);
@@ -88,7 +193,7 @@ export function inspectSources() {
         if (["import", "require", "load"].includes(fn) && n.arguments[0] && ts.isStringLiteral(n.arguments[0])) {
           const spec = n.arguments[0].text;
           if (test && fn === "load" && /^(apps|packages)\//.test(spec)) targets.add(owner(spec));
-          else if (fn !== "load") dependency(spec);
+          else if (fn !== "load") dependency(spec, false);
         }
         if (test && /^(test|it)(\.|$)/.test(fn) && n.arguments[0]) titles.push(n.arguments[0].getText(sf));
       }
@@ -125,11 +230,13 @@ export function inspectSources() {
       // 动态 process.env[key] 在限额表中按名称迭代，补上表中的实际键。
       if (ts.isStringLiteral(n) && /^A_SUBAGENT_GOAL_[A-Z_]+$/.test(n.text) && ts.isArrayLiteralExpression(n.parent)) {
         const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
-        settings.push(`| ${code(n.text)} | 按目标限额表读取 | ${code(file + ":" + line)} |`);
+        pushSetting(`| ${code(n.text)} | 按目标限额表读取 | ${code(file + ":" + line)} |`);
       }
       if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
         if (n.expression.getText(sf) !== "process.env") return;
-        const key = ts.isPropertyAccessExpression(n) ? n.name.text : n.argumentExpression.getText(sf);
+        // 下标访问仅收录字符串字面量键，避免把循环变量 k/key 误记为环境变量名。
+        if (ts.isElementAccessExpression(n) && !ts.isStringLiteralLike(n.argumentExpression)) return;
+        const key = ts.isPropertyAccessExpression(n) ? n.name.text : (n.argumentExpression as ts.StringLiteralLike).text;
         const p = n.parent;
         const fallback = ts.isBinaryExpression(p) && p.left === n &&
           [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(p.operatorToken.kind) ? p.right : undefined;
@@ -139,7 +246,7 @@ export function inspectSources() {
           defaults.set(key, set);
         }
         const line = sf.getLineAndCharacterOfPosition(n.getStart()).line + 1;
-        settings.push(`| ${code(key)} | ${fallback ? code(fallback.getText(sf)) : "见使用处"} | ${code(file + ":" + line)} |`);
+        pushSetting(`| ${code(key)} | ${fallback ? code(fallback.getText(sf)) : "见使用处"} | ${code(file + ":" + line)} |`);
       }
     });
     if (test) {
@@ -152,9 +259,21 @@ export function inspectSources() {
       const dependencies = imports.get(pkg) ?? new Set<string>();
       for (const t of targets) if (t !== pkg) dependencies.add(t);
       imports.set(pkg, dependencies);
+      const rtDeps = runtimeImports.get(pkg) ?? new Set<string>();
+      for (const t of runtimeTargets) if (t !== pkg) rtDeps.add(t);
+      runtimeImports.set(pkg, rtDeps);
+      const tyDeps = typeImports.get(pkg) ?? new Set<string>();
+      for (const t of typeTargets) if (t !== pkg) tyDeps.add(t);
+      typeImports.set(pkg, tyDeps);
     }
   }
-  return { symbols, callables, constants, capacity, imports, defaults, settings, tests, actions };
+  // 仅类型依赖去掉已被运行期值导入覆盖的包，使表内两列互斥清晰。
+  for (const [pkg, rtDeps] of runtimeImports) {
+    const tyDeps = typeImports.get(pkg);
+    if (!tyDeps) continue;
+    for (const dep of rtDeps) tyDeps.delete(dep);
+  }
+  return { symbols, callables, constants, capacity, imports, runtimeImports, typeImports, defaults, settings, tests, actions };
 }
 
 export type Facts = ReturnType<typeof inspectSources> & ReturnType<typeof probe>;
@@ -167,18 +286,23 @@ function reference(title: string, lines: string[]) {
 }
 
 export function references(facts: Facts) {
-  const { tables, tools, events, imports, settings, tests } = facts;
+  const { tables, tools, events, imports, runtimeImports, typeImports, settings, tests } = facts;
   const shared = "packages/protocol/src/lib/shared.ts";
   const sf = ts.createSourceFile(shared, read(shared), ts.ScriptTarget.Latest, true);
   const sse = sf.statements.find(n => ts.isTypeAliasDeclaration(n) && n.name.text === "AgentEvent");
   if (!sse) throw new Error("缺少 SSE 事件联合类型 AgentEvent");
+  const runtimeCycles = findDependencyCycles(runtimeImports);
+  const combinedCycles = findDependencyCycles(imports);
+  const fmtCycles = (cycles: DependencyCycle[]) => cycles.length
+    ? cycles.map((c, idx) => `- SCC #${idx + 1}（${c.members.length} 个包）：${c.members.map(code).join("、")}\n  - 最短样例环：${c.sample.map(code).join(" -> ")}`)
+    : ["- 无"];
   return {
     "database-schema": reference("SQLite 数据库结构", [
       `空库执行 db.ts 建表及迁移后共 ${tables.length} 张业务表。以下为 sqlite_schema 的完整建表语句与显式索引，隐式唯一索引见表约束。`, "",
       ...tables.flatMap(t => ["## " + t.name, "", "```sql", t.sql, "```", ""]),
     ]),
     configuration: reference("配置读取点与默认值", [
-      "## 环境变量", "", "记录生产源码直接读取 process.env 的位置、空值或假值回退表达式。动态键保留原表达式。实际优先级还受部署、平台和数据库影响。", "",
+      "## 环境变量", "", "记录生产源码直接读取 process.env 的位置、空值或假值回退表达式。仅收录属性访问与字符串字面量下标，动态键（如 A_SUBAGENT_GOAL_*）另按限额表补录并按行去重。实际优先级还受部署、平台和数据库影响。", "",
       "| 变量或键表达式 | 直接回退表达式 | 源码 |", "| --- | --- | --- |", ...settings.sort(), "",
       "## 子任务初始容量", "", "来自 ChildCapacity 构造函数。实例可在运行期调整，连接自身还可指定限额。", "",
       ...[...facts.capacity].map(([key, value]) => "- " + code(key + "=" + value)), "",
@@ -186,9 +310,16 @@ export function references(facts: Facts) {
       "```json", JSON.stringify(facts.settingsDefaults, null, 2), "```",
     ]),
     "package-dependencies": reference("包间直接依赖", [
-      "扫描生产 src 下相对导入、再导出、字面量动态导入和 require，含类型依赖。各行按顶层包合并，运行时注入需结合装配代码阅读。", "",
-      "| 包 | 直接依赖 |", "| --- | --- |",
-      ...[...imports.keys()].sort().map(pkg => `| ${code(pkg)} | ${[...imports.get(pkg)!].sort().map(code).join("、") || "—"} |`),
+      "扫描生产 src 下相对导入、再导出、字面量动态导入和 require，按顶层包合并，并拆分为「运行期直接依赖」（值导入 / 副作用导入 / 动态导入 / require）与「仅类型依赖」（`import type` / `export type` 且无值导入覆盖）。运行时注入需结合装配代码阅读。", "",
+      "| 包 | 运行期直接依赖 | 仅类型依赖 |", "| --- | --- | --- |",
+      ...[...imports.keys()].sort().map(pkg => {
+        const rt = [...(runtimeImports.get(pkg) ?? [])].sort().map(code).join("、") || "—";
+        const ty = [...(typeImports.get(pkg) ?? [])].sort().map(code).join("、") || "—";
+        return `| ${code(pkg)} | ${rt} | ${ty} |`;
+      }), "",
+      "## 包间循环依赖检测", "",
+      "### 运行期循环依赖（Runtime）", "", ...fmtCycles(runtimeCycles), "",
+      "### 含类型导入的全量循环依赖（Runtime + Type-Only）", "", ...fmtCycles(combinedCycles),
     ]),
     "runtime-events": reference("运行事件与消息", [
       "## SSE 推送", "", "来自 packages/protocol/src/lib/shared.ts。完整消息、作用域与队列结构见[协议](./protocol-types.md)。", "",

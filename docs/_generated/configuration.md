@@ -4,7 +4,7 @@
 
 ## 环境变量
 
-记录生产源码直接读取 process.env 的位置、空值或假值回退表达式。动态键保留原表达式。实际优先级还受部署、平台和数据库影响。
+记录生产源码直接读取 process.env 的位置、空值或假值回退表达式。仅收录属性访问与字符串字面量下标，动态键（如 A_SUBAGENT_GOAL_*）另按限额表补录并按行去重。实际优先级还受部署、平台和数据库影响。
 
 | 变量或键表达式 | 直接回退表达式 | 源码 |
 | --- | --- | --- |
@@ -12,7 +12,6 @@
 | `ALL_PROXY` | 见使用处 | `packages/sandbox/src/public-fetch.ts:257` |
 | `A_AI_PASSWORD` | 见使用处 | `apps/cli/src/main.ts:24` |
 | `A_AI_PASSWORD` | 见使用处 | `apps/cli/src/main.ts:26` |
-| `A_AI_SESSION` | 见使用处 | `apps/cli/src/main.ts:23` |
 | `A_AI_SESSION` | 见使用处 | `apps/cli/src/main.ts:23` |
 | `A_AI_USERNAME` | 见使用处 | `apps/cli/src/main.ts:24` |
 | `A_AI_USERNAME` | 见使用处 | `apps/cli/src/main.ts:26` |
@@ -35,38 +34,38 @@
 | `A_PRIVATE_MODEL_ORIGINS` | `""` | `packages/llm/src/providers/provider-fetch.ts:42` |
 | `A_PYTHON` | `"python3"` | `packages/agent-loop/src/env.ts:63` |
 | `A_PYTHON` | `"python3"` | `packages/tools/src/run-python.ts:66` |
-| `A_SANDBOX_CGROUP` | 见使用处 | `packages/sandbox/src/sandbox.ts:557` |
-| `A_SANDBOX_CLEANUP_ON_CLOSE` | 见使用处 | `packages/sandbox/src/sandbox.ts:798` |
-| `A_SANDBOX_CPUS` | `"1"` | `packages/sandbox/src/sandbox.ts:366` |
-| `A_SANDBOX_CPUS` | `"1"` | `packages/sandbox/src/sandbox.ts:778` |
-| `A_SANDBOX_DATA_VOLUME` | 见使用处 | `packages/sandbox/src/sandbox.ts:329` |
-| `A_SANDBOX_DATA_VOLUME` | 见使用处 | `packages/sandbox/src/sandbox.ts:758` |
+| `A_SANDBOX_CGROUP` | 见使用处 | `packages/sandbox/src/sandbox.ts:563` |
+| `A_SANDBOX_CLEANUP_ON_CLOSE` | 见使用处 | `packages/sandbox/src/sandbox.ts:804` |
+| `A_SANDBOX_CPUS` | `"1"` | `packages/sandbox/src/sandbox.ts:372` |
+| `A_SANDBOX_CPUS` | `"1"` | `packages/sandbox/src/sandbox.ts:784` |
+| `A_SANDBOX_DATA_VOLUME` | 见使用处 | `packages/sandbox/src/sandbox.ts:335` |
+| `A_SANDBOX_DATA_VOLUME` | 见使用处 | `packages/sandbox/src/sandbox.ts:764` |
 | `A_SANDBOX_DIRS` | `""` | `packages/sandbox/src/sandbox.ts:91` |
-| `A_SANDBOX_IMAGE` | `"a-ai-sandbox:latest"` | `packages/sandbox/src/sandbox.ts:586` |
+| `A_SANDBOX_IMAGE` | `"a-ai-sandbox:latest"` | `packages/sandbox/src/sandbox.ts:592` |
 | `A_SANDBOX_IMAGE` | 见使用处 | `packages/sandbox/src/sandbox.ts:119` |
-| `A_SANDBOX_MAX_CONCURRENT` | `0` | `packages/sandbox/src/sandbox.ts:905` |
-| `A_SANDBOX_MEMORY` | `"1G"` | `packages/sandbox/src/sandbox.ts:560` |
-| `A_SANDBOX_MEMORY` | `"1g"` | `packages/sandbox/src/sandbox.ts:366` |
-| `A_SANDBOX_MEMORY` | `"1g"` | `packages/sandbox/src/sandbox.ts:778` |
-| `A_SANDBOX_NAMESPACE` | `"1"` | `packages/sandbox/src/sandbox.ts:589` |
+| `A_SANDBOX_MAX_CONCURRENT` | `0` | `packages/sandbox/src/sandbox.ts:911` |
+| `A_SANDBOX_MEMORY` | `"1G"` | `packages/sandbox/src/sandbox.ts:566` |
+| `A_SANDBOX_MEMORY` | `"1g"` | `packages/sandbox/src/sandbox.ts:372` |
+| `A_SANDBOX_MEMORY` | `"1g"` | `packages/sandbox/src/sandbox.ts:784` |
+| `A_SANDBOX_NAMESPACE` | `"1"` | `packages/sandbox/src/sandbox.ts:595` |
 | `A_SANDBOX_NETWORK` | 见使用处 | `packages/sandbox/src/sandbox-network.ts:13` |
 | `A_SANDBOX_NETWORK` | 见使用处 | `packages/sandbox/src/sandbox-network.ts:26` |
 | `A_SANDBOX_NETWORK` | 见使用处 | `packages/sandbox/src/sandbox.ts:132` |
-| `A_SANDBOX_SECCOMP_BPF` | 见使用处 | `packages/sandbox/src/sandbox.ts:546` |
-| `A_SANDBOX_VOLUME_ROOT` | `DATA_DIR` | `packages/sandbox/src/sandbox.ts:330` |
-| `A_SANDBOX_VOLUME_ROOT` | `DATA_DIR` | `packages/sandbox/src/sandbox.ts:760` |
+| `A_SANDBOX_SECCOMP_BPF` | 见使用处 | `packages/sandbox/src/sandbox.ts:552` |
+| `A_SANDBOX_VOLUME_ROOT` | `DATA_DIR` | `packages/sandbox/src/sandbox.ts:336` |
+| `A_SANDBOX_VOLUME_ROOT` | `DATA_DIR` | `packages/sandbox/src/sandbox.ts:766` |
 | `A_SANDBOX` | `"auto"` | `packages/sandbox/src/sandbox.ts:115` |
 | `A_STORAGE_MANAGER_DIR` | `path.join(DATA_DIR, "storage-manager")` | `packages/runtime/src/bootstrap.ts:32` |
 | `A_STORAGE_MANAGER_DIR` | `path.join(DATA_DIR, "storage-manager")` | `packages/tools/src/isolated-command-workspace.ts:56` |
-| `A_STORAGE_MAX_RUN_CONTAINERS` | `4` | `packages/sandbox/src/sandbox.ts:688` |
+| `A_STORAGE_MAX_RUN_CONTAINERS` | `4` | `packages/sandbox/src/sandbox.ts:694` |
 | `A_SUBAGENT_ENGINE` | `"workflow"` | `packages/subagent/subagent-orchestration/src/workflow-engine.ts:57` |
 | `A_SUBAGENT_GOAL_STEPS` | 按目标限额表读取 | `packages/subagent/subagent-recovery/src/ownership-claim.ts:499` |
 | `A_SUBAGENT_GOAL_TASKS` | 按目标限额表读取 | `packages/subagent/subagent-recovery/src/ownership-claim.ts:497` |
 | `A_SUBAGENT_GOAL_TOKENS` | 按目标限额表读取 | `packages/subagent/subagent-recovery/src/ownership-claim.ts:498` |
 | `A_SUBAGENT_GOAL_TOKENS` | 见使用处 | `packages/subagent/subagent-contract/src/role-budget.ts:57` |
 | `A_SUBAGENT_GOAL_TOOL_CALLS` | 按目标限额表读取 | `packages/subagent/subagent-recovery/src/ownership-claim.ts:500` |
-| `A_TERMINAL_MAX_BACKGROUND` | `2` | `packages/sandbox/src/sandbox.ts:658` |
-| `A_TERMINAL_MAX_BACKGROUND` | `2` | `packages/sandbox/src/sandbox.ts:900` |
+| `A_TERMINAL_MAX_BACKGROUND` | `2` | `packages/sandbox/src/sandbox.ts:664` |
+| `A_TERMINAL_MAX_BACKGROUND` | `2` | `packages/sandbox/src/sandbox.ts:906` |
 | `A_TEST_STORAGE_DIR` | `path.join(root, "aai-test-storage")` | `packages/storage-manager/src/index.ts:277` |
 | `A_TZ` | `"Asia/Tokyo"` | `packages/agent-loop/src/env.ts:17` |
 | `A_UPDATES_DIR` | `path.join(/*turbopackIgnore: true*/ process.cwd(), "updates")` | `apps/server/src/routes/updates/[file]/route.ts:17` |
@@ -90,7 +89,7 @@
 | `NO_PROXY` | `process.env.no_proxy` | `packages/sandbox/src/public-fetch.ts:254` |
 | `NO_PROXY` | `process.env.no_proxy` | `packages/sandbox/src/public-fetch.ts:299` |
 | `NO_PROXY` | `process.env.no_proxy` | `packages/sandbox/src/public-fetch.ts:331` |
-| `PATH` | `""` | `packages/sandbox/src/sandbox.ts:438` |
+| `PATH` | `""` | `packages/sandbox/src/sandbox.ts:444` |
 | `PATH` | `"/usr/local/bin:/usr/bin:/bin"` | `packages/sandbox/src/sandbox.ts:185` |
 | `PATH` | 见使用处 | `apps/desktop/src/main.cjs:74` |
 | `PORT` | `3000` | `apps/server/src/main.ts:26` |
@@ -103,9 +102,6 @@
 | `all_proxy` | 见使用处 | `packages/sandbox/src/public-fetch.ts:257` |
 | `http_proxy` | 见使用处 | `packages/sandbox/src/public-fetch.ts:257` |
 | `https_proxy` | 见使用处 | `packages/sandbox/src/public-fetch.ts:256` |
-| `k` | 见使用处 | `packages/sandbox/src/sandbox.ts:223` |
-| `key` | 见使用处 | `packages/subagent/subagent-recovery/src/ownership-claim.ts:502` |
-| `key` | 见使用处 | `packages/subagent/subagent-recovery/src/ownership-claim.ts:512` |
 | `no_proxy` | 见使用处 | `packages/sandbox/src/public-fetch.ts:250` |
 | `no_proxy` | 见使用处 | `packages/sandbox/src/public-fetch.ts:254` |
 | `no_proxy` | 见使用处 | `packages/sandbox/src/public-fetch.ts:299` |

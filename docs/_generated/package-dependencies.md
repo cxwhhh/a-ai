@@ -2,39 +2,53 @@
 
 # 包间直接依赖
 
-扫描生产 src 下相对导入、再导出、字面量动态导入和 require，含类型依赖。各行按顶层包合并，运行时注入需结合装配代码阅读。
+扫描生产 src 下相对导入、再导出、字面量动态导入和 require，按顶层包合并，并拆分为「运行期直接依赖」（值导入 / 副作用导入 / 动态导入 / require）与「仅类型依赖」（`import type` / `export type` 且无值导入覆盖）。运行时注入需结合装配代码阅读。
 
-| 包 | 直接依赖 |
-| --- | --- |
-| `apps/cli` | `packages/protocol` |
-| `apps/desktop` | — |
-| `apps/server` | `packages/agent-core`、`packages/application`、`packages/conversation-trace`、`packages/llm`、`packages/memory`、`packages/permissions`、`packages/protocol`、`packages/runtime`、`packages/sandbox`、`packages/session`、`packages/session-projection`、`packages/skills`、`packages/storage`、`packages/storage-manager`、`packages/subagent`、`packages/system-prompt`、`packages/telemetry`、`packages/terminal-runtime`、`packages/tool-runtime`、`packages/tools`、`packages/workspace` |
-| `apps/web` | `packages/ui` |
-| `packages/agent-core` | `packages/llm`、`packages/protocol`、`packages/session`、`packages/tool-runtime`、`vendor/cordis` |
-| `packages/agent-loop` | `packages/agent-core`、`packages/application`、`packages/context-engine`、`packages/conversation-trace`、`packages/llm`、`packages/permissions`、`packages/protocol`、`packages/sandbox`、`packages/session`、`packages/storage`、`packages/storage-manager`、`packages/subagent`、`packages/system-prompt`、`packages/telemetry`、`packages/tool-runtime`、`packages/tools`、`packages/verifier`、`packages/workspace` |
-| `packages/agent-registry` | `packages/agent-core` |
-| `packages/application` | `packages/agent-core`、`packages/agent-loop`、`packages/agent-registry`、`packages/conversation-trace`、`packages/llm`、`packages/memory`、`packages/protocol`、`packages/sandbox`、`packages/scheduler`、`packages/session`、`packages/skills`、`packages/storage`、`packages/storage-manager`、`packages/subagent`、`packages/tools`、`packages/workspace` |
-| `packages/context-engine` | `packages/llm`、`packages/protocol`、`packages/session`、`packages/storage`、`packages/verifier` |
-| `packages/conversation-trace` | `packages/agent-core`、`packages/agent-loop`、`packages/context-engine`、`packages/llm`、`packages/protocol`、`packages/session`、`packages/session-projection`、`packages/storage`、`packages/subagent`、`packages/tool-runtime` |
-| `packages/llm` | `packages/agent-loop`、`packages/protocol`、`packages/sandbox`、`packages/storage`、`packages/verifier` |
-| `packages/memory` | `packages/application`、`packages/context-engine`、`packages/llm`、`packages/protocol`、`packages/storage` |
-| `packages/permissions` | `packages/telemetry` |
-| `packages/protocol` | `packages/llm`、`packages/storage`、`packages/ui` |
-| `packages/runtime` | `packages/agent-core`、`packages/agent-registry`、`packages/application`、`packages/conversation-trace`、`packages/llm`、`packages/protocol`、`packages/sandbox`、`packages/scheduler`、`packages/session`、`packages/storage`、`packages/storage-manager`、`packages/subagent`、`packages/tool-runtime`、`packages/tools`、`packages/workspace`、`vendor/cordis` |
-| `packages/sandbox` | `packages/storage`、`packages/storage-manager` |
-| `packages/scheduler` | `packages/agent-core`、`packages/protocol` |
-| `packages/session` | `packages/agent-core`、`packages/protocol`、`packages/session-projection`、`packages/storage`、`packages/workspace` |
-| `packages/session-projection` | `packages/agent-core`、`packages/protocol`、`packages/session`、`packages/storage` |
-| `packages/skills` | `packages/application`、`packages/context-engine`、`packages/llm`、`packages/memory`、`packages/protocol`、`packages/storage`、`packages/tools` |
-| `packages/storage` | `packages/application`、`packages/llm`、`packages/protocol`、`packages/session`、`packages/tools` |
-| `packages/storage-manager` | — |
-| `packages/subagent` | `packages/agent-loop`、`packages/application`、`packages/context-engine`、`packages/conversation-trace`、`packages/llm`、`packages/permissions`、`packages/protocol`、`packages/sandbox`、`packages/skills`、`packages/storage`、`packages/tool-runtime`、`packages/workspace` |
-| `packages/system-prompt` | — |
-| `packages/telemetry` | `packages/storage` |
-| `packages/terminal-runtime` | `packages/sandbox`、`packages/storage`、`packages/storage-manager`、`packages/telemetry`、`packages/tool-runtime` |
-| `packages/tool-runtime` | `packages/llm`、`packages/protocol`、`packages/tools`、`vendor/cordis` |
-| `packages/tools` | `packages/application`、`packages/memory`、`packages/protocol`、`packages/sandbox`、`packages/skills`、`packages/storage`、`packages/storage-manager`、`packages/telemetry`、`packages/terminal-runtime`、`packages/tool-runtime`、`packages/workspace` |
-| `packages/ui` | `packages/conversation-trace`、`packages/llm`、`packages/protocol`、`packages/subagent` |
-| `packages/verifier` | `packages/llm`、`packages/protocol`、`packages/workspace` |
-| `packages/workspace` | `packages/protocol`、`packages/sandbox`、`packages/storage` |
-| `vendor/cordis` | — |
+| 包 | 运行期直接依赖 | 仅类型依赖 |
+| --- | --- | --- |
+| `apps/cli` | — | `packages/protocol` |
+| `apps/desktop` | — | — |
+| `apps/server` | `packages/agent-core`、`packages/application`、`packages/conversation-trace`、`packages/llm`、`packages/memory`、`packages/permissions`、`packages/protocol`、`packages/runtime`、`packages/sandbox`、`packages/session`、`packages/session-projection`、`packages/skills`、`packages/storage`、`packages/storage-manager`、`packages/subagent`、`packages/system-prompt`、`packages/telemetry`、`packages/terminal-runtime`、`packages/tool-runtime`、`packages/tools`、`packages/workspace` | — |
+| `apps/web` | `packages/ui` | — |
+| `packages/agent-core` | `packages/tool-runtime`、`vendor/cordis` | `packages/llm`、`packages/protocol`、`packages/session` |
+| `packages/agent-loop` | `packages/application`、`packages/context-engine`、`packages/llm`、`packages/permissions`、`packages/protocol`、`packages/sandbox`、`packages/session`、`packages/storage`、`packages/storage-manager`、`packages/subagent`、`packages/system-prompt`、`packages/telemetry`、`packages/tool-runtime`、`packages/tools`、`packages/verifier`、`packages/workspace` | `packages/agent-core`、`packages/conversation-trace` |
+| `packages/agent-registry` | — | `packages/agent-core` |
+| `packages/application` | `packages/agent-loop`、`packages/agent-registry`、`packages/conversation-trace`、`packages/llm`、`packages/memory`、`packages/protocol`、`packages/sandbox`、`packages/session`、`packages/skills`、`packages/storage`、`packages/subagent`、`packages/tools`、`packages/workspace` | `packages/agent-core`、`packages/scheduler`、`packages/storage-manager` |
+| `packages/context-engine` | `packages/llm`、`packages/protocol`、`packages/session`、`packages/storage`、`packages/verifier` | — |
+| `packages/conversation-trace` | `packages/agent-loop`、`packages/context-engine`、`packages/llm`、`packages/protocol`、`packages/session`、`packages/session-projection`、`packages/storage`、`packages/subagent`、`packages/tool-runtime` | `packages/agent-core` |
+| `packages/llm` | `packages/agent-loop`、`packages/protocol`、`packages/sandbox`、`packages/storage`、`packages/verifier` | — |
+| `packages/memory` | `packages/application`、`packages/context-engine`、`packages/storage` | `packages/llm`、`packages/protocol` |
+| `packages/permissions` | `packages/telemetry` | — |
+| `packages/protocol` | `packages/ui` | `packages/llm`、`packages/storage` |
+| `packages/runtime` | `packages/agent-core`、`packages/agent-registry`、`packages/application`、`packages/conversation-trace`、`packages/llm`、`packages/protocol`、`packages/sandbox`、`packages/scheduler`、`packages/session`、`packages/storage`、`packages/storage-manager`、`packages/subagent`、`packages/tool-runtime`、`packages/tools`、`packages/workspace`、`vendor/cordis` | — |
+| `packages/sandbox` | `packages/storage`、`packages/storage-manager` | — |
+| `packages/scheduler` | — | `packages/agent-core`、`packages/protocol` |
+| `packages/session` | `packages/protocol`、`packages/session-projection`、`packages/storage`、`packages/workspace` | `packages/agent-core` |
+| `packages/session-projection` | `packages/session`、`packages/storage` | `packages/agent-core`、`packages/protocol` |
+| `packages/skills` | `packages/application`、`packages/context-engine`、`packages/memory`、`packages/protocol`、`packages/storage`、`packages/tools` | `packages/llm` |
+| `packages/storage` | `packages/application`、`packages/protocol`、`packages/session`、`packages/tools` | `packages/llm` |
+| `packages/storage-manager` | — | — |
+| `packages/subagent` | `packages/agent-loop`、`packages/application`、`packages/context-engine`、`packages/llm`、`packages/permissions`、`packages/protocol`、`packages/sandbox`、`packages/skills`、`packages/storage`、`packages/tool-runtime`、`packages/workspace` | `packages/conversation-trace` |
+| `packages/system-prompt` | — | — |
+| `packages/telemetry` | `packages/storage` | — |
+| `packages/terminal-runtime` | `packages/sandbox`、`packages/storage`、`packages/storage-manager`、`packages/telemetry` | `packages/tool-runtime` |
+| `packages/tool-runtime` | `packages/tools`、`vendor/cordis` | `packages/llm`、`packages/protocol` |
+| `packages/tools` | `packages/application`、`packages/memory`、`packages/protocol`、`packages/sandbox`、`packages/skills`、`packages/storage`、`packages/storage-manager`、`packages/telemetry`、`packages/terminal-runtime`、`packages/tool-runtime`、`packages/workspace` | — |
+| `packages/ui` | `packages/protocol` | `packages/conversation-trace`、`packages/llm`、`packages/subagent` |
+| `packages/verifier` | `packages/workspace` | `packages/llm`、`packages/protocol` |
+| `packages/workspace` | `packages/protocol`、`packages/sandbox`、`packages/storage` | — |
+| `vendor/cordis` | — | — |
+
+## 包间循环依赖检测
+
+### 运行期循环依赖（Runtime）
+
+- SCC #1（19 个包）：`packages/agent-loop`、`packages/application`、`packages/context-engine`、`packages/conversation-trace`、`packages/llm`、`packages/memory`、`packages/permissions`、`packages/sandbox`、`packages/session`、`packages/session-projection`、`packages/skills`、`packages/storage`、`packages/subagent`、`packages/telemetry`、`packages/terminal-runtime`、`packages/tool-runtime`、`packages/tools`、`packages/verifier`、`packages/workspace`
+  - 最短样例环：`packages/agent-loop` -> `packages/application` -> `packages/agent-loop`
+- SCC #2（2 个包）：`packages/protocol`、`packages/ui`
+  - 最短样例环：`packages/protocol` -> `packages/ui` -> `packages/protocol`
+
+### 含类型导入的全量循环依赖（Runtime + Type-Only）
+
+- SCC #1（24 个包）：`packages/agent-core`、`packages/agent-loop`、`packages/agent-registry`、`packages/application`、`packages/context-engine`、`packages/conversation-trace`、`packages/llm`、`packages/memory`、`packages/permissions`、`packages/protocol`、`packages/sandbox`、`packages/scheduler`、`packages/session`、`packages/session-projection`、`packages/skills`、`packages/storage`、`packages/subagent`、`packages/telemetry`、`packages/terminal-runtime`、`packages/tool-runtime`、`packages/tools`、`packages/ui`、`packages/verifier`、`packages/workspace`
+  - 最短样例环：`packages/agent-core` -> `packages/session` -> `packages/agent-core`

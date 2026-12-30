@@ -518,8 +518,11 @@
 - `"isSvg 识别合法 SVG 文本并排除普通 HTML"`
 - `"diffLines 与 countDiff 正确计算行级增删及超大文本兜底"`
 - `"fileChanges 与 originalOf 追踪同一对话内的文件修改历史并可回推原文"`
+- `"computeFileChangeStats 精确计算净增删、跨轮基线、编辑合并及 create_artifact 回退"`
+- `"create_artifact 新建后同轮或跨轮 edit_file 均准确识别新建基线与净增删"`
 - `"file-chips 识别文件名、跳过代码/链接节点并按对话上下文解析打开目标"`
 - `"文件名解析优先采用子任务回传和成功写入路径，保留显式目录并避开同名歧义"`
+- `"resolveFileName 从命令、脚本和正文中提取唯一的子目录路径且遇多义不猜测"`
 - `"已卸载的编辑结果保留工作区路径和行号，变更与文件名解析指向同一文件"`
 - `"highlight 正确映射语言、转义纯文本及超长代码并闭合跨行 span"`
 - `"createLiveStore 合并连续输出、截断上限并管理审批与订阅清理"`
@@ -548,6 +551,10 @@
 - `"workbenchReducer 浏览器模式支持 New Tab 原地替换、关闭末页自动收起与最大化"`
 - `"buildSessionContext 按会话真实内容聚合 Changes / Sources / Terminals"`
 - `"buildSessionContext 对 create_artifact 新建文件回退统计增删行数"`
+- `"buildSessionContext 对新建后多次 edit 及无 fileCreated 的重交 artifact 均计算净增删"`
+- `"buildSessionContext 对 create_artifact 后再 edit_file 的文件汇总为新建净行数"`
+- `"buildChangedFileTree 按目录嵌套并折叠单链空目录且排序稳定"`
+- `"filterChangesByMode 正确区分 agent / turn / created 三种变更视图"`
 - `"workbenchReducer 从 Changes 页打开文件时保留 Changes 并新开带 source 的独立文件页签"`
 - `"buildDiffSegments 与 resolveFoldWindow 正确切分并双向展开折叠区间"`
 - `"normalizeSettings 校验自定义字号、对比度与独立浅/深主题配色"`
@@ -571,6 +578,9 @@
 - `"createRehypeThreadChips 长短名防抢占，深入 strong 且跳过 code/pre/a/.file-chip"`
 - `"sameThreadRefs 按语义比较线程引用数组，避免新数组引用击穿 Markdown memo"`
 - `"isCommandApprovalMode 准确校验权限模式且覆盖/继承计算正确"`
+- `"currentPhaseEn、summarizeEn、latestThoughtPreview 与 fmtWorkedDuration 符合图一/图二规范"`
+- `"traceTokenStats 与 fmtCompactTokens 支持精确值、流式估算且分段不重复计入"`
+- `"buildTurnSegments 按 Claude 风格按正文切段并避免同一 assistant 重复计算 usage"`
 
 ### packages/verifier/test/evidence.test.mjs
 
@@ -606,6 +616,8 @@
 - `"八段结构与元数据约束拒绝错误模板、RFC 误升格和缺失替代目标"`
 - `"Markdown 锚点保留中文和同名序号，排除围栏，Mermaid 对错误语法报错"`
 - `"运行参考覆盖迁移表、显式索引、工具分级、事件、依赖、配置和测试归属"`
+- `"零依赖 docs-find.ts 支持大小写无关符号、领域简称、HTTP 路由、正文中文词与 ADR 检索"`
+- `"完整文档门禁 check-docs.ts 执行通过"`
 
 ### tests/eval-checks.test.mjs
 

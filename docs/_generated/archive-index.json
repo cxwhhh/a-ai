@@ -1,0 +1,256 @@
+{
+  "schema_version": 2,
+  "generated_by": "scripts/generate-docs.ts",
+  "documents": [
+    {
+      "path": "docs/history/2026-12-29-reasoning-summary-cot.md",
+      "title": "思考摘要（CoT 压缩）初版架构与参考（2026-12-29 历史档案）",
+      "domain": "agent-loop",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/agent-loop/SPEC.md",
+      "packages": ["packages/llm", "packages/agent-loop", "packages/conversation-trace"],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/history/2026-12-29-shared-composer-and-file-navigation.md",
+      "title": "共享流式输入单按钮与右侧目录导航文件定位（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": ["packages/ui"],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/history/2026-12-29-subagent-project-thread-dual-track.md",
+      "title": "Subagent 与项目线程双轨隔离、权限覆盖与产出物库治理（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent", "packages/agent-loop", "packages/storage", "packages/ui"],
+      "updated": "2026-12-29"
+    },
+    {
+      "path": "docs/history/2026-12-28-linux-bwrap-and-host-proxy.md",
+      "title": "Linux bwrap 沙箱与宿主联网代理双层解耦（历史档案）",
+      "domain": "runtime",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/runtime/SPEC.md",
+      "packages": ["packages/sandbox", "packages/terminal-runtime", "packages/tools"],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-read-budget-and-evidence-readback.md",
+      "title": "读取工具内联预算与上下文回读机制（aeed17d 历史档案）",
+      "domain": "context",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/context/SPEC.md",
+      "packages": ["packages/context-engine", "packages/tools", "packages/storage", "packages/subagent"],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-right-panel-browser-detail.md",
+      "title": "右栏真实网页浏览承载决策、架构与接口（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": ["packages/ui", "apps/server", "packages/protocol"],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-subagent-console-and-composer-menu.md",
+      "title": "子 Agent 管理页与子对话菜单提示交互（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": ["packages/ui"],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-28-subagent-v2-detail.md",
+      "title": "模型驱动极简子 Agent V2 与 1:1 模型强度路由（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent", "packages/llm", "packages/ui"],
+      "updated": "2026-12-28"
+    },
+    {
+      "path": "docs/history/2026-12-26-subagent-feedback-loop-and-budgets.md",
+      "title": "交付依赖、同批联调反馈与运行期额度优化（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-26"
+    },
+    {
+      "path": "docs/history/2026-12-26-workbench-thread-view.md",
+      "title": "右侧工作台线程视图与写锁核对接入（历史档案）",
+      "domain": "ui",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/ui/SPEC.md",
+      "packages": ["packages/ui"],
+      "updated": "2026-12-26"
+    },
+    {
+      "path": "docs/history/2026-12-25-project-architecture-overview.md",
+      "title": "A.ai 项目全景与架构指南（2026-12-25 复核版）",
+      "domain": "context",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/context/SPEC.md",
+      "packages": ["packages/context-engine", "packages/protocol"],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-subagent-code-review-and-analysis.md",
+      "title": "子智能体源码审查与多智能体架构深度分析（cbfd0f0）",
+      "domain": "subagent",
+      "kind": "postmortem",
+      "status": "archived",
+      "truth_source": false,
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-subagent-workflow-rollout-and-slow-gateway.md",
+      "title": "工作流引擎落地、稳定化、慢网关与跨批目标治理（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent", "packages/llm"],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-terminal-runtime-baseline.md",
+      "title": "终端运行时执行目录、探测与后台终端基线（历史档案）",
+      "domain": "runtime",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/runtime/SPEC.md",
+      "packages": ["packages/terminal-runtime", "packages/sandbox"],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-25-tool-runtime-baseline.md",
+      "title": "工具运行时主轮派发与验证证据基线（历史档案）",
+      "domain": "runtime",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/runtime/SPEC.md",
+      "packages": ["packages/tool-runtime", "packages/tools", "packages/verifier"],
+      "updated": "2026-12-25"
+    },
+    {
+      "path": "docs/history/2026-12-24-subagent-async-delegation-and-recovery.md",
+      "title": "异步委派、编排写锁、子执行引擎与 SQLite 安全恢复（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/history/2026-12-24-subagent-p0-workflow-and-planning.md",
+      "title": "多 Agent 工作流 P0 规划与 S-013 设计决策（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/history/2026-12-24-subagent-state-machine-spec.md",
+      "title": "任务状态机 12 态转换表与等待协议（历史原稿）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/_generated/subagent-transitions.md",
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-24"
+    },
+    {
+      "path": "docs/history/2026-12-13-subagent-guardrails-v1.md",
+      "title": "Subagent V1 能力范围、上下文边界与防循环护栏（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-13"
+    },
+    {
+      "path": "docs/history/2026-12-02-subagent-brute-force-28-bugs.md",
+      "title": "Subagent 暴力测试 28 道经典 Bug 与四轮修复复盘",
+      "domain": "subagent",
+      "kind": "postmortem",
+      "status": "archived",
+      "truth_source": false,
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-02"
+    },
+    {
+      "path": "docs/history/2026-12-02-subagent-v1-api-baseline.md",
+      "title": "Subagent V1 基础 API 数据字典与函数测试索引（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-02"
+    },
+    {
+      "path": "docs/history/2026-12-02-subagent-v1-overview.md",
+      "title": "Subagent V1 架构总览与 S-001~S-010 决策（历史档案）",
+      "domain": "subagent",
+      "kind": "history",
+      "status": "superseded",
+      "truth_source": false,
+      "superseded_by": "docs/domains/subagent/SPEC.md",
+      "packages": ["packages/subagent"],
+      "updated": "2026-12-02"
+    },
+    {
+      "path": "docs/external/dsh/2026-11-06-DSH项目全景分析与Agent能力研究.md",
+      "title": "DSH 项目全景分析与 Agent 能力研究（外部只读参考）",
+      "domain": "external",
+      "kind": "external",
+      "status": "external",
+      "truth_source": false,
+      "packages": [],
+      "updated": "2026-11-06"
+    }
+  ]
+}

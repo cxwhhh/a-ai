@@ -82,7 +82,7 @@ export function WorkspaceTab({ fileSessionId, messages, artifacts, refreshKey, o
         ) : page === "files" ? (
           <FileTree key={fileSessionId} sessionId={fileSessionId} refreshKey={refreshKey} onOpen={onOpenFile} />
         ) : (
-          <TurnFileChanges steps={messages} artifacts={artifacts} onOpenView={onOpenView} emptyMessage="这个对话还没有文件变更。" />
+          <TurnFileChanges steps={messages} artifacts={artifacts} defaultOpen onOpenView={onOpenView} emptyMessage="这个对话还没有文件变更。" />
         )}
       </div>
     </section>

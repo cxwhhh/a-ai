@@ -1,13 +1,27 @@
-import { pathToFileURL } from "node:url";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import GithubSlugger from "github-slugger";
 import type { DocMeta, GeneratedFile } from "./generate-docs.ts";
 import { read, type Facts } from "./docs-source.ts";
+import { search, type SectionRecord } from "./docs-find.ts";
 
-type Section = {
-  path: string; title: string; anchor: string; start: number; end: number;
-  sources: string[]; symbols: string[];
-};
+export { search };
+
+// 过滤高频通用标识符，避免 sections.json 被无区分度短词污染。
+const STOP_SYMBOLS = new Set([
+  "src", "apps", "packages", "vendor", "scripts", "docs", "test", "tests", "lib", "index",
+  "run", "env", "key", "keys", "val", "value", "data", "item", "name", "path", "file",
+  "type", "text", "line", "list", "map", "set", "get", "add", "has", "out", "res", "req",
+  "err", "error", "msg", "code", "info", "meta", "node", "root", "dir", "url", "row", "col",
+  "end", "start", "count", "size", "max", "min", "log", "now", "arg", "args", "ctx", "raw",
+  "str", "num", "obj", "api", "app", "web", "cli", "chat", "user", "role", "kind", "mode",
+  "body", "step", "task", "plan", "pool", "lock", "time", "date", "next", "prev", "last",
+  "init", "load", "save", "read", "send", "stop", "open", "push", "sync", "sort", "find",
+  "from", "with", "when", "then", "true", "false", "null", "void", "this", "self", "state",
+  "event", "input", "output", "result", "status", "config", "detail", "source", "target",
+  "record", "string", "number", "boolean", "default", "context", "message", "session",
+  "request", "response", "content", "payload", "summary", "version", "history", "unknown",
+  "agent", "Agent", "Schema", "Runtime",
+]);
 
 // 使用 Markdown 实际标题文本生成锚点，重复标题按出现次序加后缀。围栏里的 # 不参与。
 export function headings(text: string) {
@@ -22,12 +36,48 @@ export function headings(text: string) {
   });
 }
 
+function extractRoutes(body: string): string[] {
+  const routes = new Set<string>();
+  for (const m of body.matchAll(/`?(\/api\/[a-zA-Z0-9_/\[\]-]+)`?/g)) {
+    routes.add(m[1]);
+  }
+  // 从 http-routes.md 表格行 `| `/api/chat` | `POST` `GET` | ... |` 提取方法+路由组合。
+  for (const line of body.split("\n")) {
+    const row = line.match(/^\|\s*`(\/api\/[^`]+)`\s*\|\s*([^|]+)\|/);
+    if (!row) continue;
+    const url = row[1];
+    routes.add(url);
+    for (const m of row[2].matchAll(/`(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)`/g)) {
+      routes.add(`${m[1]} ${url}`);
+    }
+  }
+  return [...routes].sort();
+}
+
+function extractTerms(body: string): string[] {
+  const terms = new Set<string>();
+  for (const m of body.matchAll(/\*\*([^*`\n]{2,20})\*\*/g)) {
+    const cleaned = m[1].trim().replace(/[：:、，。()（）]/g, "");
+    if (cleaned.length >= 2 && cleaned.length <= 20) terms.add(cleaned);
+  }
+  for (const m of body.matchAll(/\b(A_[A-Z0-9_]{2,}|ADR-\d{4}|RFC-\d{4}|E0\d|T0\d)\b/g)) {
+    terms.add(m[1]);
+  }
+  // 收录中文核心机制短语（如“断线恢复”“临时授权”“写锁”），仅取反引号外正文中的短词片段避免索引膨胀。
+  for (const m of body.matchAll(/[\u4e00-\u9fa5]{2,8}/g)) {
+    terms.add(m[0]);
+  }
+  return [...terms].sort();
+}
+
 export function buildSections(docs: DocMeta[], outputs: GeneratedFile[], facts: Facts) {
-  const sections: Section[] = [];
-  const specs = docs.filter(d => d.kind === "spec" && d.status === "current" && d.truth_source)
+  const sections: SectionRecord[] = [];
+  const indexedKinds = new Set(["spec", "adr", "eval"]);
+  const currentDocs = docs
+    .filter(d => indexedKinds.has(d.kind) && d.status === "current" && d.truth_source)
     .map(d => ({ relPath: d.path, content: read(d.path) }));
   const names = new Set([...facts.symbols.values()].flatMap(s => [...s]));
-  for (const { relPath, content } of [...specs, ...outputs]) {
+  for (const { relPath, content } of [...currentDocs, ...outputs]) {
     const lines = content.trimEnd().split("\n");
     const headers = headings(content);
     let parentSource = "";
@@ -37,44 +87,30 @@ export function buildSections(docs: DocMeta[], outputs: GeneratedFile[], facts: 
       const body = lines.slice(h.start - 1, end).join("\n");
       const sources = new Set(body.match(/(?:packages|apps|scripts|vendor)\/[\w./\[\]-]+\.[cm]?[jt]sx?\b/g));
       if (parentSource) sources.add(parentSource);
-      const symbols = new Set((body.match(/[a-zA-Z_]\w*/g) ?? []).filter(t => names.has(t) && t.length > 2));
-      sections.push({ path: relPath, title: h.title, anchor: h.anchor, start: h.start, end,
-        sources: [...sources].sort(), symbols: [...symbols].sort() });
+      const symbols = new Set(
+        (body.match(/[a-zA-Z_]\w*/g) ?? []).filter(t => names.has(t) && t.length > 2 && !STOP_SYMBOLS.has(t)),
+      );
+      const routes = extractRoutes(body);
+      const terms = extractTerms(body);
+      sections.push({
+        path: relPath,
+        title: h.title,
+        anchor: h.anchor,
+        start: h.start,
+        end,
+        sources: [...sources].sort(),
+        symbols: [...symbols].sort(),
+        ...(routes.length ? { routes } : {}),
+        ...(terms.length ? { terms } : {}),
+      });
     }
   }
   // 按符号反查文件时保留所有同名声明。分离大索引，常规包查询无需读取源码或全部规范。
-  return { sections, declarations: Object.fromEntries([...facts.symbols].filter(([file]) => file.includes("/src/"))
-    .map(([file, set]) => [file, [...set].sort()])) };
-}
-
-export function search(query: string) {
-  const index = JSON.parse(read("docs/index.json"));
-  const route = index.by_package_kind[query];
-  if (route?.spec) return route;
-  const { sections, declarations }: ReturnType<typeof buildSections> = JSON.parse(read(index.section_index));
-  const paths = Object.keys(declarations).filter(p => p === query || p.endsWith("/" + query) || declarations[p].includes(query));
-  const exact = new Set(paths);
-  const matches = sections.map(s => {
-    let score = 0;
-    if (s.title === query) score += 100;
-    if (s.title.toLowerCase().includes(query.toLowerCase())) score += 35;
-    if (s.title.startsWith(query)) score += 10;
-    if (s.sources.some(p => exact.has(p))) score += 20;
-    if (s.symbols.includes(query)) score += 25;
-    if (s.path.startsWith("docs/domains/") && score) score += 5;
-    return { ...s, score };
-  }).filter(s => s.score).sort((a, b) => b.score - a.score || (a.end - a.start) - (b.end - b.start));
-  return { paths, matches: matches.slice(0, 8).map(({ path, title, anchor, start, end }) => ({ path, title, anchor, start, end })) };
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const args = process.argv.slice(2);
-  const query = args.find(arg => !arg.startsWith("--"))?.trim();
-  if (!query) throw new Error("请传入包名、文件路径、符号或主题");
-  const result = search(query);
-  const hit = result.matches?.[0];
-  if (args.includes("--read") && hit) {
-    console.log(hit.path + "#" + hit.anchor);
-    console.log(read(hit.path).split("\n").slice(hit.start - 1, hit.end).join("\n"));
-  } else console.log(JSON.stringify(result, null, 2));
+  return {
+    schema_version: 2,
+    sections,
+    declarations: Object.fromEntries(
+      [...facts.symbols].filter(([file]) => file.includes("/src/")).map(([file, set]) => [file, [...set].sort()]),
+    ),
+  };
 }

@@ -3,17 +3,16 @@
 # A.ai 开发文档总导航（AI-Native 三层架构）
 
 > 本目录采用「**现行规范 `domains/` + 机器生成参考 `_generated/` + 演进档案 `adr/rfcs/evals/history/`**」三层解耦体系。
-> 机器可读检索入口：[`index.json`](./index.json) · 重建与校验：`pnpm docs:generate && pnpm check:docs`。
+> 机器可读检索入口：[`index.json`](./index.json) · 历史档案索引：[`archive-index.json`](./_generated/archive-index.json) · 重建与校验：`pnpm docs:generate && pnpm check:docs`。
 
 ## AI 检索协议（强制）
 
 1. **先读 [`index.json`](./index.json)**，默认只加载 `status: "current"` 且 `truth_source: true`、命中目标代码包的 `SPEC.md` 与对应 `_generated/*.md`。
 2. **严禁**把 `status: "superseded"`（历史）、`status: "proposed"`（RFC 提案）或 `status: "external"`（DSH 外部参考）当作现行源码实现。
 3. 涉及具体 TypeScript 字段、HTTP 路由、内置工具策略或状态机规则时，直接查阅 `_generated/` 或源码本身。
+4. 精准检索用零外部依赖 CLI `pnpm docs:find WriteLockCoordinator`、`pnpm docs:find subagent`、`pnpm docs:find POST /api/chat` 或 `pnpm docs:find 写锁`。追加 `--read` 读取最相关片段。按包先取 `by_package_kind.spec`，需要时再取 reference、adr、eval。章节索引单独存储于 [sections.json](./_generated/sections.json)。
 
-4. 精准检索用 `pnpm docs:find WriteLockCoordinator`、`pnpm docs:find packages/subagent` 或 `pnpm docs:find 写锁`。追加 `--read` 读取最相关片段。按包先取 `by_package_kind.spec`，需要时再取 reference、adr、eval。章节索引单独存储于 [sections.json](./_generated/sections.json)。
-
-当前覆盖 4 个应用、27 个业务包。
+当前版本 `v0.2.1`（Node `>=22.13`），覆盖 4 个应用、27 个业务包。
 
 ## 文档体系架构
 
@@ -25,23 +24,23 @@ flowchart TB
     TS -.人工核对.-> SPEC["领域 SPEC"]
   end
   subgraph B["Stage II · 生成与归档"]
-    AST --> REF["自动生成参考"]
+    AST --> REF["自动生成参考与依赖环"]
     PROBE --> REF
-    META["决策、提案、评测、历史与外部资料"] --> IDX["机器索引与人类导航"]
+    META["决策、提案、评测、历史与外部资料"] --> IDX["轻量 index.json 与 archive-index.json"]
     SPEC --> IDX
     REF --> IDX
-    SPEC --> SECT["按文件、符号与标题定位章节"]
+    SPEC --> SECT["sections.json (SPEC/ADR/Eval/参考)"]
     REF --> SECT
   end
   subgraph C["Stage III · 检索与检查"]
-    IDX --> FIND["docs:find"]
+    IDX --> FIND["零依赖 docs-find.ts"]
     SECT --> FIND
     IDX --> CHECK{"check:docs"}
     SECT --> CHECK
     AST -.声明与默认值.-> CHECK
     PROBE -.外键与能力.-> CHECK
     CHECK -->|失败| FAIL["报告文件与差异"]
-    CHECK -->|通过| PASS["本地校验通过"]
+    CHECK -->|通过| PASS["本地校验与 CI 通过"]
   end
   classDef input fill:#475569,color:#fff
   classDef core fill:#4F46E5,color:#fff
@@ -114,7 +113,7 @@ erDiagram
 | [工具注册与策略](./_generated/tool-catalog.md) | 源码提取或隔离探测 | `packages/tool-runtime/src/index.ts` |
 | [数据库结构与索引](./_generated/database-schema.md) | 源码提取或隔离探测 | `packages/storage/src/db.ts` |
 | [环境变量与设置默认值](./_generated/configuration.md) | 源码提取或隔离探测 | `apps / packages` |
-| [包间直接依赖](./_generated/package-dependencies.md) | 源码提取或隔离探测 | `apps / packages / vendor` |
+| [包间直接依赖与循环检测](./_generated/package-dependencies.md) | 源码提取或隔离探测 | `apps / packages / vendor` |
 | [运行事件与消息](./_generated/runtime-events.md) | 源码提取或隔离探测 | `packages/protocol/src/lib/shared.ts + packages/storage/src/log-schema.ts` |
 | [权限矩阵](./_generated/permission-matrix.md) | 源码提取或隔离探测 | `packages/subagent/subagent-guardrails/src/capability-scope.ts` |
 | [测试目录](./_generated/test-catalog.md) | 源码提取或隔离探测 | `tests / apps / packages / vendor` |
@@ -211,7 +210,8 @@ erDiagram
 
 ## 8. 保留目录与外部参考
 
-- **开发记录（严禁重构覆盖）**：[`journal/更新日志.md`](./journal/更新日志.md) · [`journal/学习笔记.md`](./journal/学习笔记.md)
+- **更新日志（按月拆分，严禁覆写历史月份）**：[`2026-12.md`](./journal/更新日志/2026-12.md) · [`2026-11.md`](./journal/更新日志/2026-11.md)
+- **学习笔记（按月拆分，严禁覆写历史月份）**：[`2026-12.md`](./journal/学习笔记/2026-12.md) · [`2026-11.md`](./journal/学习笔记/2026-11.md) · [`2026-10.md`](./journal/学习笔记/2026-10.md)
 - **外部只读调研**：[DSH 项目全景分析与 Agent 能力研究（外部只读参考）](./external/dsh/2026-11-06-DSH项目全景分析与Agent能力研究.md)（`truth_source: false`）
 - **静态里程碑图件**：[`diagrams/architecture/`](./diagrams/architecture/) · [`diagrams/runtime/`](./diagrams/runtime/) · [`diagrams/subagent/`](./diagrams/subagent/)（39 个文件）
 - **原位保留静态资产**：`archives/ui-experiments/` · [`assets/icons/agent-icons/`](./assets/icons/agent-icons/README.md) · `assets/readme/`

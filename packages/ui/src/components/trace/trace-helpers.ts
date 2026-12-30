@@ -1,5 +1,6 @@
 import type { StoredMessage, ToolStatus } from "../../../../protocol/src/lib/shared";
 import { displayReasoning } from "../../../../protocol/src/lib/reasoning";
+import { estimateTokens } from "../../../../protocol/src/lib/tokens";
 import { PLAN_MARK } from "../../../../protocol/src/plan";
 import type { ToolCall } from "../../../../llm/src/types";
 
@@ -144,6 +145,269 @@ export function currentPhase(
   const lastThought = [...assistants].reverse().map((x) => displayReasoning(x)).find((t) => t.trim());
   if (lastThought) return thoughtLine(lastThought, true);
   return modelLive && a.content ? "正在回答" : "正在思考";
+}
+
+/** 去除单行思考摘要中的 Markdown 修饰符并截短，供顶部状态栏紧凑展示。 */
+export function stripMarkdownLine(s: string, maxChars = 88): string {
+  const cleaned = s
+    .replace(/^\s*(?:[-*+•]|\d+\.)\s+/, "")
+    .replace(/^\s*#{1,6}\s+/, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1)}…` : cleaned;
+}
+
+/** 英文版运行状态标题：思考态极简显示 "Thinking…"，工具态简洁显示英文动词与目标，避免与下方预览或盒内内容重复。 */
+export function currentPhaseEn(
+  assistants: StoredMessage[],
+  calls: ToolCall[],
+  results: Map<string, StoredMessage>,
+  running: Record<string, number>,
+  getEnRunVerb: (name: string) => string | undefined,
+): string {
+  const toolPhrase = (name: string, args: string) => {
+    const a = parsePartial(args);
+    const target = str(a.path ?? a.title ?? a.expression ?? a.url ?? a.query ?? a.pattern ?? (a.command ? `$ ${firstLine(str(a.command))}` : a.code ? firstLine(str(a.code)) : ""));
+    return `${getEnRunVerb(name) ?? `Calling ${name}`}${target ? ` ${target}` : ""}`;
+  };
+  const runningCall = calls.find((c) => running[c.id] && !results.has(c.id));
+  if (runningCall) return toolPhrase(runningCall.name, runningCall.arguments);
+
+  const a = assistants[assistants.length - 1];
+  const modelLive = a && a.durationMs === undefined;
+  const draft = modelLive ? a.drafts?.filter(Boolean).at(-1) : undefined;
+  if (draft?.name) return toolPhrase(draft.name, draft.arguments);
+  const trimmedContent = a?.content?.trim() ?? "";
+  if (modelLive && trimmedContent) {
+    return isPlan(a.content) ? "Planning…" : "Writing response…";
+  }
+  return "Thinking…";
+}
+
+/** 提取实时思考预览的末尾 N 行，保证收起态预览始终跟随最新进展而非卡在开头。 */
+export function latestThoughtPreview(text: string, maxLines = 3): string {
+  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  if (!lines.length) return "";
+  return lines.slice(-maxLines).join("\n");
+}
+
+/** 格式化顶部总控栏耗时（如 live: "4.2s" / done: "42s" / "2m 15s"）。 */
+export function fmtWorkedDuration(seconds: number, live = false): string {
+  const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+  if (safe < 60) {
+    return live ? `${safe.toFixed(1)}s` : `${Math.max(1, Math.round(safe))}s`;
+  }
+  const totalSec = Math.floor(safe);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return s > 0 ? `${m}m ${s}s` : `${m}m`;
+}
+
+/** 英文版完成态自然计数汇总（对标图一：如 "Edited 3 files, ran 4 commands"）。 */
+export function summarizeEn(
+  assistants: StoredMessage[],
+  calls: ToolCall[],
+  failed: number,
+  getEnLabel: (name: string) => string | undefined,
+  fixes = 0,
+): string {
+  if (!calls.length) {
+    const ms = assistants.reduce((n, a) => n + (a.reasoningMs ?? 0), 0);
+    return ms ? `Thought for ${sec(ms)}` : "Thought";
+  }
+
+  const bucketCount = new Map<string, number>();
+  const bump = (key: string) => bucketCount.set(key, (bucketCount.get(key) ?? 0) + 1);
+  const otherCounts = new Map<string, number>();
+
+  for (const c of calls) {
+    if (c.name === "edit_file" || c.name === "write_file" || c.name === "write_document") bump("edited");
+    else if (c.name === "read_file" || c.name === "read_document") bump("read");
+    else if (c.name === "list_files" || c.name === "glob") bump("explored");
+    else if (c.name === "grep" || c.name === "web_search" || c.name === "web_fetch") bump("searched");
+    else if (c.name === "run_command" || c.name === "run_python") bump("ran");
+    else if (c.name === "load_skill") bump("skill");
+    else if (c.name === "delegate_tasks" || c.name === "research") bump("delegated");
+    else if (c.name === "create_artifact") bump("artifact");
+    else if (c.name === "deploy_app") bump("deployed");
+    else {
+      const label = (getEnLabel(c.name) ?? c.name).toLowerCase();
+      otherCounts.set(label, (otherCounts.get(label) ?? 0) + 1);
+    }
+  }
+
+  const phraseOf = (key: string, n: number): string => {
+    switch (key) {
+      case "edited": return `edited ${n} ${n === 1 ? "file" : "files"}`;
+      case "read": return `read ${n} ${n === 1 ? "file" : "files"}`;
+      case "explored": return `explored ${n} ${n === 1 ? "path" : "paths"}`;
+      case "searched": return `searched ${n} ${n === 1 ? "time" : "times"}`;
+      case "ran": return `ran ${n} ${n === 1 ? "command" : "commands"}`;
+      case "skill": return `loaded ${n} ${n === 1 ? "skill" : "skills"}`;
+      case "delegated": return `delegated ${n} ${n === 1 ? "task" : "tasks"}`;
+      case "artifact": return `created ${n} ${n === 1 ? "artifact" : "artifacts"}`;
+      case "deployed": return `deployed ${n} ${n === 1 ? "app" : "apps"}`;
+      default: return n === 1 ? key : `${key} ×${n}`;
+    }
+  };
+
+  const parts: string[] = [];
+  for (const [key, n] of bucketCount) parts.push(phraseOf(key, n));
+  for (const [label, n] of otherCounts) parts.push(phraseOf(label, n));
+
+  const shown = parts.slice(0, 3);
+  if (parts.length > 3) shown.push(`+${parts.length - 3} more`);
+  const rawSummary = shown.join(", ");
+  const headline = rawSummary ? rawSummary[0].toUpperCase() + rawSummary.slice(1) : `${calls.length} actions`;
+  const failPart = failed ? `, ${failed} failed` : "";
+  const fixPart = fixes ? `, ${fixes} fix ${fixes === 1 ? "round" : "rounds"}` : "";
+  return `${headline}${failPart}${fixPart}`;
+}
+
+export interface TraceTokenStats {
+  input: number;
+  output: number;
+  reasoning: number;
+  total: number;
+  estimated: boolean;
+}
+
+/**
+ * 汇总某个过程块内 assistant 步骤的 token 消耗。
+ * 已有 API 返回的 usage 时累加精确值；流式尚未收尾时实时估算输出 token（标记 estimated）。
+ */
+export function traceTokenStats(assistants: StoredMessage[]): TraceTokenStats {
+  let input = 0;
+  let output = 0;
+  let reasoning = 0;
+  let estimated = false;
+  for (const a of assistants) {
+    if (a.usage) {
+      input += a.usage.inputTokens;
+      output += a.usage.outputTokens;
+      reasoning += a.usage.reasoningTokens ?? 0;
+      if (a.usage.estimated) estimated = true;
+    } else {
+      const liveText = (a.reasoning ?? "") + (a.reasoningSummary ?? "") + a.content + (a.drafts ?? []).map((d) => d.arguments).join("");
+      if (liveText) {
+        output += estimateTokens(liveText);
+        estimated = true;
+      }
+    }
+  }
+  return { input, output, reasoning, total: input + output, estimated };
+}
+
+/** 紧凑 token 文本：0 返回空字符串；其余格式化为 "420 tokens" / "1.4k tokens" / "1.25M tokens"。 */
+export function fmtCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n < 1_000) return `${Math.round(n)} tokens`;
+  if (n < 1_000_000) return `${(n / 1_000).toFixed(1).replace(/\.0$/, "")}k tokens`;
+  return `${(n / 1_000_000).toFixed(2).replace(/\.?0+$/, "")}M tokens`;
+}
+
+export type TurnSegment =
+  | { kind: "trace"; id: string; steps: StoredMessage[]; live: boolean }
+  | { kind: "text"; id: string; message: StoredMessage; text: string; isFinal: boolean; live: boolean };
+
+/**
+ * 按 Claude 客户端风格将一轮对话切分为交错的时间线段：
+ * - 连续的思考、工具调用、工具结果、【规划】与系统反馈自动合并到同一个折叠 trace 块；
+ * - 一旦模型输出面向用户的正文（非空且非【规划】），立刻外露为独立 text 段，后续思考/工具另起新 trace 块；
+ * - 若同一条 assistant 同时带思考、正文和工具调用，拆成虚拟思考片（usage 归入此片）+ 正文段 + 虚拟工具片（usage 清空防重复计费）。
+ */
+export function buildTurnSegments(steps: StoredMessage[], turnLive: boolean): TurnSegment[] {
+  const segments: TurnSegment[] = [];
+  let pending: StoredMessage[] = [];
+  let seq = 0;
+
+  const flushTrace = () => {
+    if (!pending.length) return;
+    segments.push({ kind: "trace", id: pending[0].id || `trace:${seq++}`, steps: pending, live: false });
+    pending = [];
+  };
+
+  for (const s of steps) {
+    if (s.role !== "assistant") {
+      pending.push(s);
+      continue;
+    }
+    const text = s.content.trim();
+    const hasNarration = Boolean(text) && !isPlan(s.content);
+    if (!hasNarration) {
+      pending.push(s);
+      continue;
+    }
+
+    const hasThink = Boolean(s.reasoning?.trim() || s.reasoningSummary?.trim() || s.reasoningFormat === "raw");
+    const hasTools = Boolean(s.toolCalls?.length || s.drafts?.length);
+
+    if (hasThink) {
+      pending.push({
+        ...s,
+        id: `${s.id}:think`,
+        content: "",
+        toolCalls: undefined,
+        drafts: undefined,
+      });
+    }
+    flushTrace();
+
+    segments.push({
+      kind: "text",
+      id: s.id,
+      message: s,
+      text,
+      isFinal: false,
+      live: false,
+    });
+
+    if (hasTools) {
+      pending.push({
+        ...s,
+        id: `${s.id}:tools`,
+        content: "",
+        reasoning: undefined,
+        reasoningSummary: undefined,
+        reasoningFormat: undefined,
+        reasoningSummarySource: undefined,
+        reasoningMs: undefined,
+        // 若思考片已计入该条 assistant 的 usage，工具片不再重复累加。
+        usage: hasThink ? undefined : s.usage,
+      });
+    }
+  }
+  flushTrace();
+
+  if (turnLive) {
+    if (!segments.length) {
+      segments.push({ kind: "trace", id: "live:init", steps: [], live: true });
+    } else {
+      const last = segments[segments.length - 1];
+      if (last.kind === "trace") {
+        last.live = true;
+      } else if (last.message.durationMs === undefined && !last.message.toolCalls?.length && !last.message.drafts?.length) {
+        last.live = true;
+      } else {
+        segments.push({ kind: "trace", id: "live:next", steps: [], live: true });
+      }
+    }
+  }
+
+  for (let i = segments.length - 1; i >= 0; i--) {
+    const seg = segments[i];
+    if (seg.kind === "text") {
+      if (!seg.message.toolCalls?.length && !seg.message.drafts?.length) seg.isFinal = true;
+      break;
+    }
+    // 尾部存在工具或活跃过程时，前面的正文不是最终回答。
+    if (seg.steps.some((m) => m.role === "assistant" && (m.toolCalls?.length || m.drafts?.length))) break;
+  }
+
+  return segments;
 }
 
 /** 是否处于“等模型”的空档：还没有任何输出，或最后一步的工具都已执行完、新的模型输出还没到 */

@@ -16,13 +16,17 @@ import { useApprovals, useLiveOutput, type OutputChunk } from "../../lib/live";
 import {
   cmdStatus,
   codeLang,
+  currentPhaseEn,
   extractPlanTodos,
   failedCmd,
   fieldLang,
   firstLine,
   fmtBytes,
+  fmtCompactTokens,
+  fmtWorkedDuration,
   isPlan,
   lastNonEmptyLine,
+  latestThoughtPreview,
   parse,
   parsePartial,
   planMd,
@@ -31,12 +35,23 @@ import {
   stepsProgress,
   str,
   stripEvidencePrefix,
-  summarize,
+  summarizeEn,
   thoughtLine,
+  traceTokenStats,
   waitingModel,
   type RowState,
   type TraceRecord as R,
+  type TraceTokenStats,
 } from "./trace-helpers";
+
+/** 格式化过程块/整轮总控栏的悬浮 token 明细文案。 */
+function formatTokenTip(stats: TraceTokenStats): string | undefined {
+  if (stats.total <= 0) return undefined;
+  const detail = stats.input || stats.output
+    ? ` (in ${stats.input.toLocaleString()} / out ${stats.output.toLocaleString()}${stats.reasoning ? ` / think ${stats.reasoning.toLocaleString()}` : ""})`
+    : "";
+  return `${stats.estimated ? "估算 " : ""}Total ${stats.total.toLocaleString()} tokens${detail}`;
+}
 
 export { rowState, type RowState };
 
@@ -56,14 +71,14 @@ export { rowState, type RowState };
 
 /** 每个工具的动词（完成 / 进行中）和“目标”怎么显示。新增工具在这里加一项 */
 type Ctx = { a: R; r: R | null; openFile(p: string): void };
-const TOOLS: Record<string, { done: string; run: string; label: string; opensFile?: boolean; target(c: Ctx): ReactNode }> = {
-  current_time: { done: "已获取时间", run: "正在获取时间", label: "获取时间", target: ({ a, r }) => (r ? str(r.text) : str(a.timezone) || "本地时区") },
+const TOOLS: Record<string, { done: string; run: string; label: string; enDone: string; enRun: string; enLabel: string; opensFile?: boolean; target(c: Ctx): ReactNode }> = {
+  current_time: { done: "已获取时间", run: "正在获取时间", label: "获取时间", enDone: "Got time", enRun: "Getting time", enLabel: "Time", target: ({ a, r }) => (r ? str(r.text) : str(a.timezone) || "本地时区") },
   calculator: {
-    done: "已计算", run: "正在计算", label: "计算",
+    done: "已计算", run: "正在计算", label: "计算", enDone: "Calculated", enRun: "Calculating", enLabel: "Calculate",
     target: ({ a, r }) => <code>{str(a.expression)}{r ? ` = ${str(r.result)}` : ""}</code>,
   },
   web_fetch: {
-    done: "已读取网页", run: "正在读取网页", label: "读取网页",
+    done: "已读取网页", run: "正在读取网页", label: "读取网页", enDone: "Fetched", enRun: "Fetching", enLabel: "Fetch web",
     target: ({ a, r }) => (
       <a className="tr-link" href={str(a.url)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>
         {str(r?.title) || str(a.url)}
@@ -71,122 +86,116 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
     ),
   },
   list_files: {
-    done: "已查看目录", run: "正在查看目录", label: "查看目录",
+    done: "已查看目录", run: "正在查看目录", label: "查看目录", enDone: "Listed", enRun: "Listing", enLabel: "List files",
     target: ({ a, r, openFile }) => (
       <>
         <FileLink path={str(a.path) || "."} openFile={openFile} />
-        {Array.isArray(r?.items) && <span className="tr-dim"> · {r.items.length} 项</span>}
+        {Array.isArray(r?.items) && <span className="tr-dim"> · {r.items.length} items</span>}
       </>
     ),
   },
   read_file: {
-    done: "已读取", run: "正在读取", label: "读取文件", opensFile: true,
+    done: "已读取", run: "正在读取", label: "读取文件", enDone: "Read", enRun: "Reading", enLabel: "Read file", opensFile: true,
     target: ({ a, r }) => (
       <>
-        <code>{str(r?.path) || str(a.path)}</code>
+        <span className="tr-file-name">{str(r?.path) || str(a.path)}</span>
         {r && r.totalLines !== undefined && (
-          <span className="tr-dim"> · {r.startLine > 1 || r.nextOffset ? `第 ${str(r.startLine)}–${str(r.endLine)} 行 / 共 ${str(r.totalLines)} 行` : `${str(r.totalLines)} 行`}</span>
+          <span className="tr-dim"> · {r.startLine > 1 || r.nextOffset ? `L${str(r.startLine)}–${str(r.endLine)} / ${str(r.totalLines)}` : `${str(r.totalLines)} lines`}</span>
         )}
       </>
     ),
   },
   edit_file: {
-    done: "已修改", run: "正在修改", label: "修改文件", opensFile: true,
+    done: "已修改", run: "正在修改", label: "修改文件", enDone: "Edited", enRun: "Editing", enLabel: "Edit file", opensFile: true,
     target: ({ a, r }) => (
       <>
-        <code>{str(r?.path) || str(a.path)}</code>
-        {r && <span className="tr-dim"> · {Number(r.replacements) > 1 ? `替换了 ${str(r.replacements)} 处` : `第 ${str(r.line)} 行`}</span>}
-        {r && <EditStat a={a} />}
+        <span className="tr-file-name">{str(r?.path) || str(a.path)}</span>
+        <EditStat a={a} />
       </>
     ),
   },
   glob: {
-    done: "已查找文件", run: "正在查找文件", label: "查找文件",
+    done: "已查找文件", run: "正在查找文件", label: "查找文件", enDone: "Found", enRun: "Finding", enLabel: "Find files",
     target: ({ a, r }) => (
       <>
         <code>{str(a.pattern)}</code>
-        {r && <span className="tr-dim"> · {str(r.total)} 个</span>}
+        {r && <span className="tr-dim"> · {str(r.total)} files</span>}
       </>
     ),
   },
   grep: {
-    done: "已搜索", run: "正在搜索", label: "搜索内容",
+    done: "已搜索", run: "正在搜索", label: "搜索内容", enDone: "Searched", enRun: "Searching", enLabel: "Search",
     target: ({ a, r }) => (
       <>
         <code>{str(a.pattern)}</code>
-        {a.glob && <span className="tr-dim"> 在 {str(a.glob)}</span>}
-        {r && <span className="tr-dim"> · {str(r.totalMatches)} 处 / {str(r.files)} 个文件</span>}
+        {a.glob && <span className="tr-dim"> in {str(a.glob)}</span>}
+        {r && <span className="tr-dim"> · {str(r.totalMatches)} matches</span>}
       </>
     ),
   },
   ask_user: {
-    done: "已向你提问", run: "正在提问", label: "提问",
+    done: "已向你提问", run: "正在提问", label: "提问", enDone: "Asked", enRun: "Asking", enLabel: "Ask user",
     target: ({ a }) => str(a.question),
   },
   todo_write: {
-    done: "已更新计划", run: "正在更新计划", label: "更新计划",
+    done: "已更新计划", run: "正在更新计划", label: "更新计划", enDone: "Updated steps", enRun: "Updating steps", enLabel: "Update steps",
     target: ({ a, r }) => {
       const list = (Array.isArray(a.todos) ? a.todos : []) as { content?: string; status?: string }[];
       const now = list.find((t) => t.status === "in_progress") ?? list.find((t) => t.status !== "completed");
       return (
         <>
-          {now ? str(now.content) : list.length ? "全部完成" : ""}
+          {now ? str(now.content) : list.length ? "All done" : ""}
           {r && <span className="tr-dim"> · {str(r.progress)}</span>}
         </>
       );
     },
   },
   research: {
-    done: "已调研", run: "子 agent 正在调研", label: "调研",
+    done: "已调研", run: "子 agent 正在调研", label: "调研", enDone: "Researched", enRun: "Researching", enLabel: "Research",
     target: ({ a }) => clip(str(a.task).replace(/\s+/g, " "), 80),
   },
   delegate_tasks: {
-    done: "已汇报分工结果", run: "子 Agent 分工执行中", label: "任务分工",
+    done: "已汇报分工结果", run: "子 Agent 分工执行中", label: "任务分工", enDone: "Delegated", enRun: "Delegating tasks", enLabel: "Delegate",
     target: ({ a }) => clip(str(a.objective).replace(/\s+/g, " "), 80),
   },
   recover_subagent_tasks: {
-    done: "已读取子任务恢复结果", run: "正在检查子任务恢复状态", label: "恢复子任务",
-    target: ({ a }) => Array.isArray(a.taskIds) && a.taskIds.length ? `${a.taskIds.length} 项待恢复` : "读取已保存的分工",
+    done: "已读取子任务恢复结果", run: "正在检查子任务恢复状态", label: "恢复子任务", enDone: "Recovered", enRun: "Recovering tasks", enLabel: "Recover tasks",
+    target: ({ a }) => Array.isArray(a.taskIds) && a.taskIds.length ? `${a.taskIds.length} tasks` : "Saved tasks",
   },
   web_search: {
-    done: "已搜索网页", run: "正在搜索网页", label: "搜索网页",
+    done: "已搜索网页", run: "正在搜索网页", label: "搜索网页", enDone: "Searched web", enRun: "Searching web", enLabel: "Web search",
     target: ({ a, r }) => (
       <>
         {str(a.query)}
-        {Array.isArray(r?.results) && <span className="tr-dim"> · {r.results.length} 条结果</span>}
+        {Array.isArray(r?.results) && <span className="tr-dim"> · {r.results.length} results</span>}
       </>
     ),
   },
   write_file: {
-    done: "已写入", run: "正在写入", label: "写入文件", opensFile: true,
-    target: ({ a, r }) => (
-      <>
-        <code>{str(r?.path) || str(a.path)}</code>
-        {r && <span className="tr-dim"> · {fmtBytes(Number(r.bytes))}</span>}
-      </>
-    ),
+    done: "已写入", run: "正在写入", label: "写入文件", enDone: "Wrote", enRun: "Writing", enLabel: "Write file", opensFile: true,
+    target: ({ a, r }) => <span className="tr-file-name">{str(r?.path) || str(a.path)}</span>,
   },
   read_document: {
-    done: "已读取文档", run: "正在读取文档", label: "读取文档",
+    done: "已读取文档", run: "正在读取文档", label: "读取文档", enDone: "Read doc", enRun: "Reading doc", enLabel: "Read doc",
     target: ({ a, r, openFile }) => (
       <>
         <FileLink path={str(a.path)} openFile={openFile} />
-        {a.pages && <span className="tr-dim"> 第 {str(a.pages)} 页</span>}
+        {a.pages && <span className="tr-dim"> p.{str(a.pages)}</span>}
         {r && (
           <span className="tr-dim">
             {" · "}
-            {r.totalPages !== undefined ? `${str(r.totalPages)} 页` : Array.isArray(r.sheets) ? `${r.sheets.length} 个工作表` : r.slides !== undefined ? `${str(r.slides)} 张幻灯片` : ""}
-            {r.totalChars !== undefined ? ` · ${str(r.totalChars)} 字` : ""}
+            {r.totalPages !== undefined ? `${str(r.totalPages)}p` : Array.isArray(r.sheets) ? `${r.sheets.length} sheets` : r.slides !== undefined ? `${str(r.slides)} slides` : ""}
+            {r.totalChars !== undefined ? ` · ${str(r.totalChars)} chars` : ""}
           </span>
         )}
       </>
     ),
   },
   file_op: {
-    done: "已整理文件", run: "正在整理文件", label: "整理文件",
+    done: "已整理文件", run: "正在整理文件", label: "整理文件", enDone: "Updated", enRun: "Managing file", enLabel: "File op",
     target: ({ a, r, openFile }) => (
       <>
-        {{ mkdir: "新建目录 ", move: "移动 ", copy: "复制 ", delete: "删除 " }[str(a.action)] ?? ""}
+        {{ mkdir: "mkdir ", move: "move ", copy: "copy ", delete: "delete " }[str(a.action)] ?? ""}
         <FileLink path={str(a.path)} openFile={openFile} />
         {a.to ? (
           <>
@@ -194,39 +203,39 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
             <FileLink path={str(a.to)} openFile={openFile} />
           </>
         ) : null}
-        {r?.denied ? <span className="tr-dim"> · 已拒绝</span> : null}
+        {r?.denied ? <span className="tr-dim"> · denied</span> : null}
       </>
     ),
   },
   write_document: {
-    done: "已生成文件", run: "正在生成文件", label: "生成文件", opensFile: true,
-    target: ({ a, r }) => <code>{str(r?.path) || str(a.path)}</code>,
+    done: "已生成文件", run: "正在生成文件", label: "生成文件", enDone: "Wrote doc", enRun: "Writing doc", enLabel: "Write doc", opensFile: true,
+    target: ({ a, r }) => <span className="tr-file-name">{str(r?.path) || str(a.path)}</span>,
   },
   query_data: {
-    done: "已查询数据", run: "正在查询数据", label: "查询数据",
+    done: "已查询数据", run: "正在查询数据", label: "查询数据", enDone: "Queried", enRun: "Querying data", enLabel: "Query data",
     target: ({ a, r }) => (
       <>
         <code>{firstLine(str(a.sql))}</code>
-        {r && <span className="tr-dim"> · {str(r.rowCount)} 行</span>}
+        {r && <span className="tr-dim"> · {str(r.rowCount)} rows</span>}
       </>
     ),
   },
   make_chart: {
-    done: "已画图", run: "正在画图", label: "画图",
+    done: "已画图", run: "正在画图", label: "画图", enDone: "Created chart", enRun: "Building chart", enLabel: "Chart",
     target: ({ a, r, openFile }) => (r ? <FileLink path={str(r.path)} openFile={openFile} /> : <code>{str(a.title) || str(a.type)}</code>),
   },
   archive: {
-    done: "已处理压缩包", run: "正在处理压缩包", label: "压缩包",
+    done: "已处理压缩包", run: "正在处理压缩包", label: "压缩包", enDone: "Archived", enRun: "Archiving", enLabel: "Archive",
     target: ({ a, r }) => (
       <>
         <code>{str(a.path)}</code>
-        {r && r.extracted !== undefined && <span className="tr-dim"> · 解压 {str(r.extracted)} 个文件</span>}
-        {r && r.files !== undefined && r.extracted === undefined && !Array.isArray(r.files) && <span className="tr-dim"> · {str(r.files)} 个文件</span>}
+        {r && r.extracted !== undefined && <span className="tr-dim"> · {str(r.extracted)} extracted</span>}
+        {r && r.files !== undefined && r.extracted === undefined && !Array.isArray(r.files) && <span className="tr-dim"> · {str(r.files)} files</span>}
       </>
     ),
   },
   http_request: {
-    done: "已调用接口", run: "正在调用接口", label: "调用接口",
+    done: "已调用接口", run: "正在调用接口", label: "调用接口", enDone: "Requested", enRun: "Requesting", enLabel: "HTTP",
     target: ({ a, r }) => (
       <>
         <code>{str(a.method) || "GET"} {str(a.url)}</code>
@@ -235,27 +244,27 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
     ),
   },
   load_tools: {
-    done: "已加载工具", run: "正在加载工具", label: "加载工具",
-    target: ({ a }) => <code>{(Array.isArray(a.names) ? a.names : [a.names]).map(str).join("、")}</code>,
+    done: "已加载工具", run: "正在加载工具", label: "加载工具", enDone: "Loaded tools", enRun: "Loading tools", enLabel: "Load tools",
+    target: ({ a }) => <code>{(Array.isArray(a.names) ? a.names : [a.names]).map(str).join(", ")}</code>,
   },
   load_skill: {
-    done: "已加载技能", run: "正在加载技能", label: "加载技能",
+    done: "已加载技能", run: "正在加载技能", label: "加载技能", enDone: "Loaded skill", enRun: "Loading skill", enLabel: "Load skill",
     target: ({ a }) => <code>{str(a.name)}</code>,
   },
   read_evidence: {
-    done: "已回读证据", run: "正在回读证据", label: "回读证据",
+    done: "已回读证据", run: "正在回读证据", label: "回读证据", enDone: "Read evidence", enRun: "Reading evidence", enLabel: "Read evidence",
     target: ({ a }) => <code>{str(a.id)}</code>,
   },
   deploy_app: {
-    done: "已部署应用", run: "正在部署应用", label: "部署应用",
+    done: "已部署应用", run: "正在部署应用", label: "部署应用", enDone: "Deployed", enRun: "Deploying", enLabel: "Deploy app",
     target: ({ a, r }) => <code>{str(r?.title) || str(a.title) || str(a.id)}</code>,
   },
   remember: {
-    done: "已记住", run: "正在记住", label: "记住",
+    done: "已记住", run: "正在记住", label: "记住", enDone: "Saved memory", enRun: "Saving memory", enLabel: "Memory",
     target: ({ a }) => <span>{str(a.text)}</span>,
   },
   download_file: {
-    done: "已下载", run: "正在下载", label: "下载文件",
+    done: "已下载", run: "正在下载", label: "下载文件", enDone: "Downloaded", enRun: "Downloading", enLabel: "Download",
     target: ({ a, r, openFile }) =>
       r ? (
         <>
@@ -267,23 +276,23 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
       ),
   },
   run_python: {
-    done: "已运行 Python", run: "正在运行 Python", label: "运行 Python",
+    done: "已运行 Python", run: "正在运行 Python", label: "运行 Python", enDone: "Ran Python", enRun: "Running Python", enLabel: "Run Python",
     target: ({ a, r }) => (
       <>
         <code>{firstLine(str(a.code))}</code>
-        {r && r.exitCode !== 0 && <span className="tr-err"> · {r.timedOut ? "超时" : `退出码 ${str(r.exitCode)}`}</span>}
+        {r && r.exitCode !== 0 && <span className="tr-err"> · {r.timedOut ? "Timed out" : `Exit ${str(r.exitCode)}`}</span>}
       </>
     ),
   },
-  get_environment: { done: "已检查执行环境", run: "检查执行环境", label: "检查执行环境", target: ({ r }) => str(r?.os) },
-  inspect_project: { done: "已检查项目清单", run: "检查项目清单", label: "项目清单", target: () => "" },
-  list_terminal_logs: { done: "已查询历史日志", run: "查询历史日志", label: "历史日志", target: () => "" },
-  list_terminals: { done: "已查看后台终端", run: "查看后台终端", label: "查看终端", target: () => "" },
-  read_terminal: { done: "已读取终端", run: "读取终端", label: "读取终端", target: ({ a }) => str(a.terminal_id ?? a.log_id).slice(0, 8) },
-  write_stdin: { done: "已发送输入", run: "发送终端输入", label: "终端输入", target: ({ a }) => str(a.terminal_id).slice(0, 8) },
-  stop_terminal: { done: "已停止终端", run: "停止终端", label: "停止终端", target: ({ a }) => str(a.terminal_id).slice(0, 8) },
+  get_environment: { done: "已检查执行环境", run: "检查执行环境", label: "检查执行环境", enDone: "Checked env", enRun: "Checking environment", enLabel: "Environment", target: ({ r }) => str(r?.os) },
+  inspect_project: { done: "已检查项目清单", run: "检查项目清单", label: "项目清单", enDone: "Inspected project", enRun: "Inspecting project", enLabel: "Inspect project", target: () => "" },
+  list_terminal_logs: { done: "已查询历史日志", run: "查询历史日志", label: "历史日志", enDone: "Listed logs", enRun: "Listing logs", enLabel: "Terminal logs", target: () => "" },
+  list_terminals: { done: "已查看后台终端", run: "查看后台终端", label: "查看终端", enDone: "Listed terminals", enRun: "Listing terminals", enLabel: "Terminals", target: () => "" },
+  read_terminal: { done: "已读取终端", run: "读取终端", label: "读取终端", enDone: "Read terminal", enRun: "Reading terminal", enLabel: "Read terminal", target: ({ a }) => str(a.terminal_id ?? a.log_id).slice(0, 8) },
+  write_stdin: { done: "已发送输入", run: "发送终端输入", label: "终端输入", enDone: "Sent stdin", enRun: "Writing stdin", enLabel: "Stdin", target: ({ a }) => str(a.terminal_id).slice(0, 8) },
+  stop_terminal: { done: "已停止终端", run: "停止终端", label: "停止终端", enDone: "Stopped terminal", enRun: "Stopping terminal", enLabel: "Stop terminal", target: ({ a }) => str(a.terminal_id).slice(0, 8) },
   run_command: {
-    done: "已运行", run: "正在运行", label: "运行命令",
+    done: "已运行", run: "正在运行", label: "运行命令", enDone: "Ran", enRun: "Running", enLabel: "Run command",
     target: ({ a, r }) => (
       <>
         <code title={str(a.purpose ?? a.description) || undefined}>$ {firstLine(str(a.command))}</code>
@@ -292,14 +301,20 @@ const TOOLS: Record<string, { done: string; run: string; label: string; opensFil
     ),
   },
   create_artifact: {
-    done: "已生成", run: "正在生成", label: "生成产出",
+    done: "已生成", run: "正在生成", label: "生成产出", enDone: "Created", enRun: "Creating artifact", enLabel: "Create artifact",
     target: ({ a }) => str(a.title),
   },
 };
 
 export function Trace(props: {
   sessionId?: string;
-  steps: StoredMessage[]; // 本轮的 assistant + tool 消息，按时间顺序
+  steps: StoredMessage[]; // 本段（或整轮）的 assistant + tool 消息，按时间顺序
+  /** 传入整轮 steps 供 step 进度模块读取全局最新清单；未传时回退 steps。 */
+  planStepsSource?: StoredMessage[];
+  /** 分段渲染时仅第 1 个过程块展示 step 模块，避免整轮重复出现。 */
+  showSteps?: boolean;
+  /** 分段渲染时外层已流式展示阶段正文，隐藏盒内重复的 .tr-say。 */
+  hideSay?: boolean;
   live: boolean;
   startedAt?: number; // 用户发送本轮消息的时间戳：首片到达前 steps 仍为空，用作运行计时兜底
   running: Record<string, number>; // 正在执行的工具 callId → 开始时间
@@ -309,7 +324,7 @@ export function Trace(props: {
   onOpenArtifact(id: string): void;
   onOpenFile(path: string): void;
 }) {
-  const { steps, live, running } = props;
+  const { steps, live, running, showSteps = true, hideSay = false } = props;
 
   // 默认收起（运行中也是）：只显示一行标题，用户手动点开才展示详细思考过程与每一步
   const [open, setOpen] = useState(false);
@@ -332,10 +347,25 @@ export function Trace(props: {
   const assistants = steps.filter((s) => s.role === "assistant");
   const calls = assistants.flatMap((a) => a.toolCalls ?? []);
 
-  // 提取本轮最新一次 todo_write 的步骤清单并计算圆环进度/动态旋转/完成态
-  const planTodos = useMemo(() => extractPlanTodos(assistants, results), [assistants, results]);
+  // 提取本轮最新一次 todo_write 的步骤清单并计算圆环进度/动态旋转/完成态（有 todo_write 才显示）
+  const planSource = props.planStepsSource ?? steps;
+  const planSourceResults = useMemo(() => {
+    if (planSource === steps) return results;
+    const m = new Map<string, StoredMessage>();
+    for (const s of planSource) if (s.role === "tool" && s.toolCallId) m.set(s.toolCallId, s);
+    return m;
+  }, [planSource, steps, results]);
+  const planSourceAssistants = useMemo(
+    () => (planSource === steps ? assistants : planSource.filter((s) => s.role === "assistant")),
+    [planSource, steps, assistants],
+  );
+  const planTodos = useMemo(
+    () => (showSteps ? extractPlanTodos(planSourceAssistants, planSourceResults) : []),
+    [showSteps, planSourceAssistants, planSourceResults],
+  );
   const planDone = planTodos.filter((t) => t.status === "completed").length;
-  const stepsProg = stepsProgress(planDone, planTodos.length, live);
+  const planLive = live || (planSource === steps ? live : Boolean(props.planStepsSource && planSourceAssistants.some((a) => a.durationMs === undefined)));
+  const stepsProg = stepsProgress(planDone, planTodos.length, planLive);
 
   const started = steps[0]?.createdAt || props.startedAt || liveStartRef.current || undefined;
   const lastStep = steps[steps.length - 1];
@@ -349,13 +379,30 @@ export function Trace(props: {
   const approvals = useApprovals();
   const waitingCall = calls.find((c) => approvals[c.id] && !results.has(c.id));
 
-  // 运行态顶部摘要行不透传实时思考片段，统一展示简洁的 Working... + 转圈动画（待审批提示仍优先显示）
+  // 运行态顶部标题实时展示当前执行的工具或当前思考要点（英文），后接 token 与耗时。
   const liveHeadline = waitingCall
-    ? `等待你确认：$ ${firstLine(approvals[waitingCall.id].command)}`
-    : "Working...";
+    ? `Waiting for approval: $ ${firstLine(approvals[waitingCall.id].command)}`
+    : currentPhaseEn(assistants, calls, results, running, (name) => TOOLS[name]?.enRun);
   const fixes = steps.filter((x) => x.feedback?.kind === "retry").length;
-  const headline = live ? liveHeadline : summarize(assistants, calls, failed, (name) => TOOLS[name]?.label) + (fixes ? `，自动修复 ${fixes} 轮` : "");
+  const headline = live
+    ? liveHeadline
+    : summarizeEn(assistants, calls, failed, (name) => TOOLS[name]?.enLabel, fixes);
   const summaryIcon = calls.at(-1)?.name || "thinking";
+  const tokenStats = useMemo(() => traceTokenStats(assistants), [assistants]);
+  const tokenLabel = fmtCompactTokens(tokenStats.total);
+  const tokenTip = formatTokenTip(tokenStats);
+
+  // Claude 客户端式实时思考预览：运行中且未展开完整框时柔和透出当前思考摘要，结束后自动收拢成单行。
+  const activeAssistant = assistants[assistants.length - 1];
+  const activeThinking = Boolean(
+    live && !open && activeAssistant && activeAssistant.durationMs === undefined
+    && !activeAssistant.content && !activeAssistant.toolCalls?.length && !activeAssistant.drafts?.length,
+  );
+  const activeRawPending = Boolean(
+    activeThinking && activeAssistant?.reasoningFormat === "raw"
+    && !activeAssistant.reasoningSummary?.trim() && activeAssistant.reasoningSummarySource !== "passthrough",
+  );
+  const activeThoughtPreview = activeThinking && !activeRawPending ? latestThoughtPreview(displayReasoning(activeAssistant), 3) : "";
 
   return (
     <div className={`trace ${open ? "open" : ""} ${live ? "live" : ""}`}>
@@ -364,81 +411,24 @@ export function Trace(props: {
           {!live && <TraceIcon name={summaryIcon} />}
           <span className={`trace-sum-text ${live ? "shimmer" : ""}`}>{headline}</span>
           {live && <RingSpinner label="运行中" />}
+          {tokenLabel && <span className="trace-sum-tokens" title={tokenTip}>{tokenLabel}</span>}
           <span className="trace-sum-time">{elapsed.toFixed(1)}s</span>
           <IChevron className="trace-chev" width={11} height={11} />
         </button>
-        {planTodos.length > 0 && (
-          <button
-            type="button"
-            className={`trace-steps-pill${planOpen ? " open" : ""}${stepsProg.complete ? " done" : ""}${stepsProg.spinning ? " running" : ""}`}
-            aria-expanded={planOpen}
-            onClick={() => setPlanOpen((v) => !v)}
-            title={planOpen ? "收起任务规划" : "展开任务规划"}
-          >
-            <span
-              className={`trace-steps-ring${stepsProg.complete ? " complete" : ""}${stepsProg.spinning ? " spinning" : ""}`}
-              aria-hidden
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
-                <circle cx="8" cy="8" r="5.5" className="trace-steps-track" />
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="5.5"
-                  pathLength={100}
-                  className={`trace-steps-arc${stepsProg.percent <= 0 ? " empty" : ""}`}
-                  strokeDasharray="100 100"
-                  strokeDashoffset={100 - stepsProg.percent}
-                  transform="rotate(-90 8 8)"
-                />
-                {stepsProg.spinning && (
-                  <circle
-                    cx="8"
-                    cy="8"
-                    r="5.5"
-                    pathLength={100}
-                    className={`trace-steps-spin${stepsProg.percent === 0 ? " solo" : ""}`}
-                    strokeDasharray="28 72"
-                  />
-                )}
-                {stepsProg.complete && (
-                  <path
-                    d="M5.4 8.2 7.1 9.9 10.7 6.1"
-                    pathLength={100}
-                    className="trace-steps-check"
-                  />
-                )}
-              </svg>
-            </span>
-            <span className="tnum">{stepsProg.label}</span>
-          </button>
+        {showSteps && planTodos.length > 0 && (
+          <StepsPill stepsProg={stepsProg} open={planOpen} onToggle={() => setPlanOpen((v) => !v)} />
         )}
       </div>
 
       {/* 任务规划卡片：严格位于思考展开按钮下方、详细思考过程上方 */}
-      {planTodos.length > 0 && planOpen && (
-        <div className="trace-plan-card" role="region" aria-label="任务规划">
-          {planTodos.map((item, idx) => (
-            <div key={idx} className={`trace-plan-row st-${item.status}`}>
-              <span className="trace-plan-ico" aria-hidden>
-                {item.status === "completed" ? (
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="8" cy="8" r="6" />
-                    <path d="M5.4 8.2 7.2 10l3.4-3.6" />
-                  </svg>
-                ) : item.status === "in_progress" ? (
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
-                    <path d="M6.2 4.8v6.4M9.8 4.8v6.4" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.35">
-                    <circle cx="8" cy="8" r="6" />
-                  </svg>
-                )}
-              </span>
-              <span className="trace-plan-text">{item.content}</span>
-            </div>
-          ))}
+      {showSteps && planTodos.length > 0 && (
+        <PlanCard items={planTodos} live={planLive} open={planOpen} />
+      )}
+
+      {/* 运行中且未手动展开完整框时柔和展示实时思考摘要预览，结束后自动收拢 */}
+      {(activeThoughtPreview || activeRawPending) && (
+        <div className="trace-live-think" aria-live="polite">
+          {activeRawPending ? "Refining thoughts…" : activeThoughtPreview}
         </div>
       )}
 
@@ -480,8 +470,8 @@ export function Trace(props: {
                   {(hasReasoning || thinking) && (
                     <Row
                       state={thinking ? "run" : "done"}
-                      verb={thinking ? "正在思考" : undefined}
-                      target={<span className="tr-thought">{rawPending ? "正在提炼思考要点…" : (thoughtLine(reasoning, thinking) || "…")}</span>}
+                      verb={thinking ? "Thinking" : "Thought"}
+                      target={<span className="tr-thought">{rawPending ? "Refining thoughts…" : (thoughtLine(reasoning, thinking) || "…")}</span>}
                       meta={a.reasoningMs !== undefined ? sec(a.reasoningMs) : undefined}
                     >
                       {/* 预览可能随窗口宽度截断，展开后始终显示已收到的摘要或原话全文，包括首行。 */}
@@ -499,7 +489,7 @@ export function Trace(props: {
                       <TraceIcon name="plan" />
                       <Markdown text={planMd(a.content)} />
                     </div>
-                  ) : !props.hiddenSayIds?.has(a.id) && (a.toolCalls?.length || a.drafts?.length || i < assistants.length - 1) && a.content.trim() ? (
+                  ) : !hideSay && !props.hiddenSayIds?.has(a.id) && (a.toolCalls?.length || a.drafts?.length || i < assistants.length - 1) && a.content.trim() ? (
                     <div className="tr tr-say">
                       <TraceIcon />
                       <Markdown text={a.content} />
@@ -540,8 +530,8 @@ export function Trace(props: {
               );
             })}
 
-            {/* 等待模型的空档（刚发出请求，或上一步工具刚执行完）也显示一行“正在思考” */}
-            {live && waitingModel(assistants, calls, results, running) && <Row state="run" verb="正在思考" target={<span className="tr-thought">等待模型响应…</span>} />}
+            {/* 等待模型的空档（刚发出请求，或上一步工具刚执行完）也显示一行简洁英文等待 */}
+            {live && waitingModel(assistants, calls, results, running) && <Row state="run" verb="Thinking" target={<span className="tr-thought">Waiting for response…</span>} />}
           </div>
           )}
         </div>
@@ -578,7 +568,7 @@ function ToolRow(props: {
     : call.name === "create_artifact" && artifact ? () => props.onOpenArtifact(artifact.id) : undefined;
 
   const verb =
-    state === "run" ? t?.run ?? `正在调用 ${call.name}` : status === "running" ? "终端仍在运行" : status && status !== "ok" ? `${t?.label ?? call.name}${STATUS_LABEL[status]}` : state === "err" ? `${t?.label ?? call.name}失败` : t?.done ?? `已调用 ${call.name}`;
+    state === "run" ? t?.enRun ?? `Calling ${call.name}` : status === "running" ? "Running" : status && status !== "ok" ? `${t?.enLabel ?? call.name} (${status})` : state === "err" ? `${t?.enLabel ?? call.name} failed` : t?.enDone ?? `Called ${call.name}`;
   // 模型写了“这一步的目的”（purpose）就用它当标题，比代码第一行好懂；具体内容在展开后
   const purpose = str(a.purpose);
   const target =
@@ -592,7 +582,10 @@ function ToolRow(props: {
     ) : (
       <code>{firstLine(JSON.stringify(a))}</code>
     );
-  const meta = state === "run" ? (startedAt ? `${((now - startedAt) / 1000).toFixed(1)}s` : undefined) : result?.durationMs !== undefined ? sec(result.durationMs) : undefined;
+  // 文件类操作完成态对齐图二，省略右侧 3ms/4ms 噪声耗时；运行中或慢操作保留耗时。
+  const meta = t?.opensFile && state === "done"
+    ? undefined
+    : state === "run" ? (startedAt ? `${((now - startedAt) / 1000).toFixed(1)}s` : undefined) : result?.durationMs !== undefined ? sec(result.durationMs) : undefined;
 
   // 先算出展开内容：没有内容（null）时这一行不能点开
   const body = toolBody({ call, a, r, result, onOpenFile: props.onOpenFile });
@@ -719,7 +712,7 @@ function CommandRow(props: { sessionId?: string; open: boolean; onToggle(): void
   const state: RowState = status ? rowState(status) : startedAt || live ? "run" : "err";
   const command = str(a.command);
 
-  const verb = approval ? "等待确认" : status === "running" ? "已启动后台任务" : state === "run" ? "正在运行" : status && status !== "ok" ? `命令${STATUS_LABEL[status]}` : state === "err" ? "运行命令失败" : "已运行";
+  const verb = approval ? "Waiting for approval" : status === "running" ? "Running in background" : state === "run" ? "Running" : status && status !== "ok" ? `Command ${STATUS_LABEL[status]}` : state === "err" ? "Command failed" : "Ran";
   // 运行中在行尾显示最新一行输出：不用展开也知道它没卡住（比如安装进度、训练的 epoch）
   const lastLine = state === "run" && chunks ? lastNonEmptyLine(chunks.map((c) => c.t).join("")) : "";
   // 标题：有 purpose（这条命令的目的；旧对话里叫 description）就显示目的，命令本身在展开后的终端框里；只有失败时才写状态
@@ -729,7 +722,7 @@ function CommandRow(props: { sessionId?: string; open: boolean; onToggle(): void
       <span className={state === "err" ? "tr-err" : "tr-dim"}>{firstLine(result.content.replace(/^(工具执行失败|未执行（[^）]+）)：/, ""))}</span>
     ) : (
       <>
-        {purpose ? <span className="tr-purpose">{purpose}</span> : <code>$ {firstLine(command)}</code>}
+        {purpose ? <span className="tr-purpose">{purpose}</span> : <code>{firstLine(command)}</code>}
         {r && failedCmd(r) && <span className="tr-err"> · {cmdStatus(r)}</span>}
         {lastLine && <span className="tr-dim term-last"> {lastLine}</span>}
       </>
@@ -738,11 +731,22 @@ function CommandRow(props: { sessionId?: string; open: boolean; onToggle(): void
 
   // 结束后以结果里的 output 为准（截断过、刷新页面也一样）；运行中显示实时输出
   const output: OutputChunk[] | string = r ? (r.denied ? "（用户拒绝执行这条命令）" : str(r.output)) : (chunks ?? []);
+  const shellStatus = approval
+    ? { label: "Waiting approval", tone: "run" as const }
+    : state === "run"
+      ? { label: "Running…", tone: "run" as const }
+      : r?.denied
+        ? { label: "Denied", tone: "err" as const }
+        : r && failedCmd(r)
+          ? { label: r.timedOut ? "Timed out" : r.exitCode !== undefined ? `Exit ${str(r.exitCode)}` : "Failed", tone: "err" as const }
+          : state === "err" || (status && status !== "ok" && status !== "running")
+            ? { label: status && status !== "ok" ? status : "Failed", tone: "err" as const }
+            : { label: "Success", tone: "ok" as const };
 
   return (
     <>
       <Row iconName="run_command" state={approval ? "run" : state} verb={verb} target={target} meta={meta} open={props.open} onToggle={props.onToggle} canToggle>
-        <TerminalView command={command} output={output} follow={state === "run"} />
+        <TerminalView command={command} output={output} follow={state === "run"} statusLabel={shellStatus.label} statusTone={shellStatus.tone} />
         {props.sessionId && (r?.terminal_id || r?.log_id) ? (
           <TerminalLog key={str(r.terminal_id ?? r.log_id)} session={props.sessionId} id={str(r.terminal_id ?? r.log_id)} />
         ) : null}
@@ -816,39 +820,60 @@ function TerminalLog({ session, id }: { session: string; id: string }) {
   </div>;
 }
 
-/** 终端框：第一行 $ 命令，下面是输出（stderr 标红）。运行中自动滚到底；用户往上翻就不再跟随 */
-function TerminalView({ command, output, follow }: { command: string; output: OutputChunk[] | string; follow: boolean }) {
+/** Shell 卡片（仿图一）：顶部 Shell 标签 + 命令与输出 + 右下角 Success/失败状态角标。 */
+function TerminalView({
+  command,
+  output,
+  follow,
+  statusLabel,
+  statusTone,
+}: {
+  command: string;
+  output: OutputChunk[] | string;
+  follow: boolean;
+  statusLabel?: string;
+  statusTone?: "ok" | "err" | "run";
+}) {
   const ref = useRef<HTMLPreElement>(null);
   const stick = useRef(true);
   useEffect(() => {
     const el = ref.current;
     if (el && follow && stick.current) el.scrollTop = el.scrollHeight;
   });
-  const empty = typeof output === "string" ? !output : !output.length;
+  const empty = typeof output === "string" ? !output.trim() : !output.length;
   return (
-    <pre
-      ref={ref}
-      className="term"
-      onScroll={(e) => {
-        const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-      }}
-    >
-      <span className="term-ps">$ </span>
-      {command}
-      {"\n"}
-      {empty ? (
-        <span className="term-dim">{follow ? "等待输出…" : "（没有输出）"}</span>
-      ) : typeof output === "string" ? (
-        output
-      ) : (
-        output.map((c, i) => (
-          <span key={i} className={c.s === "err" ? "term-err" : undefined}>
-            {c.t}
-          </span>
-        ))
+    <div className="term-card">
+      <div className="term-head">Shell</div>
+      <pre
+        ref={ref}
+        className="term"
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+      >
+        <span className="term-ps">$ </span>
+        {command}
+        {"\n"}
+        {empty ? (
+          <span className="term-dim">{follow ? "Waiting for output…" : "No output"}</span>
+        ) : typeof output === "string" ? (
+          output
+        ) : (
+          output.map((c, i) => (
+            <span key={i} className={c.s === "err" ? "term-err" : undefined}>
+              {c.t}
+            </span>
+          ))
+        )}
+      </pre>
+      {statusLabel && (
+        <div className={`term-status is-${statusTone ?? "ok"}`}>
+          {statusTone === "ok" ? "✓ " : statusTone === "err" ? "✕ " : ""}
+          {statusLabel}
+        </div>
       )}
-    </pre>
+    </div>
   );
 }
 
@@ -874,16 +899,16 @@ function DraftRow({ draft, onOpenFile, open, onToggle }: { draft: { name: string
   const a = parsePartial(draft.arguments);
   const field = LIVE_FIELD[draft.name];
   const body = field ? str(a[field]) : "";
-  const verb = t?.run ?? (draft.name ? `正在调用 ${draft.name}` : "正在准备工具");
+  const verb = t?.enRun ?? (draft.name ? `Calling ${draft.name}` : "Preparing tool");
   const target = t ? t.target({ a, r: null, openFile: onOpenFile }) : null;
   if (t?.opensFile || draft.name === "create_artifact") {
     return <Row iconName={draft.name} state="run" verb={verb} target={target} />;
   }
-  const meta = body ? `${body.split("\n").length} 行` : undefined;
+  const meta = body ? `${body.split("\n").length} lines` : undefined;
   return (
-    // 代码默认收起，只显示“正在运行 Python · 12 行”；写的过程中随时可以点开、再点收起
+    // 代码默认收起，只显示运行动词与行数；写的过程中随时可以点开、再点收起
     <Row iconName={draft.name} state="run" verb={verb} target={target} meta={meta} open={open} onToggle={onToggle} canToggle>
-      {body ? <CodeBlock className="io-code" code={body} lang={codeLang(draft.name, a)} /> : <span className="tr-thought">等待参数…</span>}
+      {body ? <CodeBlock className="io-code" code={body} lang={codeLang(draft.name, a)} /> : <span className="tr-thought">Waiting for arguments…</span>}
     </Row>
   );
 }
@@ -1005,4 +1030,188 @@ function useNow(active: boolean) {
     return () => clearInterval(t);
   }, [active]);
   return now;
+}
+
+/**
+ * 整轮过程总控折叠栏（图二诉求）：
+ * - 运行中默认展开，顶部显示 Working · 实时耗时；
+ * - 完成后自动收缩为单行 Worked for <总耗时>（仅保留最终输出文字），点击可展开完整思维链与中间阶段说明；
+ * - step 模块保持原样式，仅在本轮存在 todo_write 清单时显示在总控栏正下方。
+ */
+export function TurnProcess(props: {
+  allSteps: StoredMessage[];
+  turnLive: boolean;
+  /** 运行中且只有一个 trace 段时隐藏外层重复的 Working 总控栏，避免首步双转圈/双耗时镜像。 */
+  singleLiveTrace?: boolean;
+  startedAt?: number;
+  children: ReactNode;
+}) {
+  const { allSteps, turnLive, singleLiveTrace = false, startedAt, children } = props;
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const [planOpen, setPlanOpen] = useState(true);
+  const prevLiveRef = useRef(turnLive);
+  useEffect(() => {
+    // 从运行中切换到完成态时重置为自动收缩（用户之后可再次手动点击展开）。
+    if (prevLiveRef.current && !turnLive) setManualOpen(null);
+    prevLiveRef.current = turnLive;
+  }, [turnLive]);
+
+  const now = useNow(turnLive);
+  const liveStartRef = useRef<number | null>(null);
+  if (turnLive && liveStartRef.current === null) liveStartRef.current = Date.now();
+  else if (!turnLive && liveStartRef.current !== null) liveStartRef.current = null;
+
+  const assistants = useMemo(() => allSteps.filter((s) => s.role === "assistant"), [allSteps]);
+  const results = useMemo(() => {
+    const m = new Map<string, StoredMessage>();
+    for (const s of allSteps) if (s.role === "tool" && s.toolCallId) m.set(s.toolCallId, s);
+    return m;
+  }, [allSteps]);
+  const planTodos = useMemo(() => extractPlanTodos(assistants, results), [assistants, results]);
+  const planDone = planTodos.filter((t) => t.status === "completed").length;
+  const stepsProg = stepsProgress(planDone, planTodos.length, turnLive);
+
+  const started = allSteps[0]?.createdAt || startedAt || liveStartRef.current || undefined;
+  const lastStep = allSteps[allSteps.length - 1];
+  const ended = lastStep ? (lastStep.createdAt || started || now) + (lastStep.durationMs ?? 0) : started;
+  const elapsedSec = started ? Math.max(0, ((turnLive ? now : ended ?? now) - started) / 1000) : 0;
+  const durationLabel = fmtWorkedDuration(elapsedSec, turnLive);
+  const tokenStats = useMemo(() => traceTokenStats(assistants), [assistants]);
+  const tokenLabel = fmtCompactTokens(tokenStats.total);
+  const tokenTip = formatTokenTip(tokenStats);
+  const expanded = singleLiveTrace ? true : (manualOpen !== null ? manualOpen : turnLive);
+  const stepsNode = planTodos.length > 0 ? (
+    <div className="turn-process-steps">
+      <StepsPill stepsProg={stepsProg} open={planOpen} onToggle={() => setPlanOpen((v) => !v)} />
+      <PlanCard items={planTodos} live={turnLive} open={planOpen} />
+    </div>
+  ) : null;
+
+  return (
+    <div className={`turn-process${expanded ? " open" : ""}${turnLive ? " live" : ""}`}>
+      {!singleLiveTrace && (
+        <button
+          type="button"
+          className="turn-process-toggle"
+          aria-expanded={expanded}
+          onClick={() => setManualOpen(!expanded)}
+        >
+          <span className={`turn-process-label${turnLive ? " shimmer" : ""}`}>
+            {turnLive ? `Working · ${durationLabel}` : `Worked for ${durationLabel}`}
+          </span>
+          {turnLive && <RingSpinner label="运行中" />}
+          {tokenLabel && <span className="turn-process-tokens" title={tokenTip}>· {tokenLabel}</span>}
+          <IChevron className="turn-process-chev" width={11} height={11} />
+        </button>
+      )}
+
+      {!singleLiveTrace && stepsNode}
+
+      {expanded && <div className="turn-process-body">{children}</div>}
+
+      {singleLiveTrace && stepsNode}
+    </div>
+  );
+}
+
+/** 共享的步骤进度胶囊：与 PlanCard 共用柔和翠绿完成态和主题前景色有机伸缩旋转弧。 */
+function StepsPill({ stepsProg, open, onToggle }: {
+  stepsProg: ReturnType<typeof stepsProgress>;
+  open: boolean;
+  onToggle(): void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`trace-steps-pill${open ? " open" : ""}${stepsProg.complete ? " done" : ""}${stepsProg.spinning ? " running" : ""}`}
+      aria-expanded={open}
+      onClick={onToggle}
+      title={open ? "收起任务规划" : "展开任务规划"}
+    >
+      <span
+        className={`trace-steps-ring${stepsProg.complete ? " complete" : ""}${stepsProg.spinning ? " spinning" : ""}`}
+        aria-hidden
+      >
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+          {stepsProg.complete ? (
+            <>
+              <circle cx="8" cy="8" r="5.75" className="trace-steps-done-bg" />
+              <path
+                d="M5.3 8.15 7.15 9.95 10.75 6.2"
+                pathLength={100}
+                className="trace-steps-check"
+              />
+            </>
+          ) : (
+            <>
+              <circle cx="8" cy="8" r="5.5" className="trace-steps-track" />
+              <circle
+                cx="8"
+                cy="8"
+                r="5.5"
+                pathLength={100}
+                className={`trace-steps-arc${stepsProg.percent <= 0 ? " empty" : ""}`}
+                strokeDasharray="100 100"
+                strokeDashoffset={100 - stepsProg.percent}
+                transform="rotate(-90 8 8)"
+              />
+              {stepsProg.spinning && (
+                <g className="trace-steps-spinner">
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="5.5"
+                    pathLength={100}
+                    className={`trace-steps-spin${stepsProg.percent === 0 ? " solo" : ""}`}
+                  />
+                </g>
+              )}
+            </>
+          )}
+        </svg>
+      </span>
+      <span className="tnum">{stepsProg.label}</span>
+      <IChevron width={10} height={10} className="trace-steps-chev" aria-hidden />
+    </button>
+  );
+}
+
+/** 共享的任务规划展开卡片：撑满对话区宽度，带纵向连接轨、顺滑折叠动画及克制通透的三态图标。 */
+function PlanCard({ items, live, open }: {
+  items: ReturnType<typeof extractPlanTodos>;
+  live: boolean;
+  open: boolean;
+}) {
+  return (
+    <div className={`trace-plan-collapse${open ? " open" : ""}`} aria-hidden={!open}>
+      <div className="trace-plan-collapse-inner">
+        <div className="trace-plan-card" role="region" aria-label="任务规划">
+          {items.map((item, idx) => (
+            <div key={idx} className={`trace-plan-row st-${item.status}`}>
+              <span className={`trace-plan-ico${item.status === "in_progress" && !live ? " paused" : ""}`} aria-hidden>
+                {item.status === "completed" ? (
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+                    <circle cx="8" cy="8" r="5.75" className="plan-done-bg" />
+                    <path d="M5.3 8.15 7.15 9.95 10.75 6.2" pathLength={100} className="plan-done-check" />
+                  </svg>
+                ) : item.status === "in_progress" ? (
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+                    <circle cx="8" cy="8" r="5.5" className="plan-run-track" />
+                    <g className="plan-run-spin">
+                      <circle cx="8" cy="8" r="5.5" pathLength={100} className="plan-run-arc" />
+                    </g>
+                  </svg>
+                ) : (
+                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none">
+                    <circle cx="8" cy="8" r="5" className="plan-pending-ring" />
+                  </svg>
+                )}
+              </span>
+              <span className="trace-plan-text">{item.content}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }

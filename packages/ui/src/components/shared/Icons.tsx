@@ -193,6 +193,10 @@ export const ICards = (p: SVGProps<SVGSVGElement>) => (
 export const IListRows = (p: SVGProps<SVGSVGElement>) => (
   <svg {...base(p)}><path d="M5.5 4h8m-8 4h8m-8 4h8M2.5 4h.01m-.01 4h.01m-.01 4h.01" /></svg>
 );
+/** 文件列表大纲图标（左三条横线 + 右三个圆点，对应 Changes 页切换 Changed files / All files 侧栏按钮）。 */
+export const IListOutline = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}><path d="M2.5 4h7.5m-7.5 4h7.5m-7.5 4h7.5M13 4h.01M13 8h.01M13 12h.01" /></svg>
+);
 export const IClip = lib("attachment");
 export const IImage = lib("image");
 /** 重新生成：一个带箭头的圆环 */

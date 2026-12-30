@@ -1,12 +1,12 @@
 "use client";
 import { toolStatus, type Artifact, type StoredMessage } from "../../../../protocol/src/lib/shared";
-import { collectChangedPaths, type OutputItem, type UsedItem, type View } from "../../../../protocol/src/lib/outputs";
+import { collectChangedPaths, normalizeOutputPath, type OutputItem, type UsedItem, type View } from "../../../../protocol/src/lib/outputs";
 import { describeStep, rowState, type RowState } from "../trace/Trace";
 import { useEffect, useId, useMemo, useState } from "react";
-import { countDiff, diffLines, fileChanges } from "../../lib/diff";
+import { computeFileChangeStats, fileChanges } from "../../lib/diff";
 import "./OutputsCard.css";
-import { ICheck, IChevron, IFileEdit, IX } from "../shared/Icons";
-import { KindIcon } from "../shared/KindIcon";
+import { ICheck, IChevron, IDiffDoc, IX } from "../shared/Icons";
+import { FileExtBadge, KindIcon } from "../shared/KindIcon";
 import { IconPicker } from "../sidebar/IconPicker";
 import { subagentIcon } from "../../../../protocol/src/lib/agentIcons";
 import type { RunningDelegation } from "../../../../subagent/subagent-recovery/src/ownership-claim";
@@ -69,23 +69,25 @@ export function OutputsCard(props: {
       return n;
     });
 
-  // 每个写过的文件：新建还是修改、一共 +几行 -几行（把这次对话里对它的每次改动加起来）
+  // 每个写过的文件：新建还是修改、净增删行数（与 TurnFileChanges 和 Changes 页共用 computeFileChangeStats）
   const stats = useMemo(() => {
+    const artifactByPath = new Map<string, Artifact>();
+    for (const artifact of props.artifacts) {
+      if (artifact.workspaceApp || !artifact.file) continue;
+      artifactByPath.set(normalizeOutputPath(artifact.file) ?? artifact.file, artifact);
+    }
     const m = new Map<string, { add: number; del: number; isNew: boolean }>();
     for (const o of outputs) {
       if (o.view.type !== "file") continue;
-      const ch = fileChanges(messages, o.view.path);
+      const artifact = artifactByPath.get(normalizeOutputPath(o.view.path) ?? o.view.path);
+      const ch = fileChanges(messages, o.view.path, artifact);
       if (!ch.length) continue;
-      let add = 0, del = 0;
-      for (const c of ch) {
-        const d = countDiff(diffLines(c.before, c.after));
-        add += d.add;
-        del += d.del;
-      }
-      m.set(o.key, { add, del, isNew: ch[0].isNew });
+      const count = computeFileChangeStats(messages, o.view.path, artifact, messages);
+      if (!count) continue;
+      m.set(o.key, { ...count, isNew: ch[0].isNew });
     }
     return m;
-  }, [outputs, messages]);
+  }, [outputs, messages, props.artifacts]);
 
   const [allOuts, setAllOuts] = useState(false);
   // 网页使用真实首屏，文档和代码保留正文摘要。已部署网页的源码通过应用接口读取。
@@ -295,15 +297,18 @@ function Sec(props: {
   );
 }
 
-/** 按本轮成功的工具结果汇总工作区文件。同一文件被多次写入也只占一行。 */
-export function TurnFileChanges({ steps, artifacts, excludePaths, onOpenView, emptyMessage }: {
+/** 按本轮成功的工具结果汇总工作区文件。默认收起为单行紧凑条，点击展开各文件明细。 */
+export function TurnFileChanges({ steps, artifacts, allMessages, defaultOpen = false, excludePaths, onOpenView, emptyMessage }: {
   steps: StoredMessage[];
   artifacts: Artifact[];
+  /** 全会话消息，用于在多轮对话中回溯上一轮的完整基线内容。 */
+  allMessages?: StoredMessage[];
+  defaultOpen?: boolean;
   excludePaths?: ReadonlySet<string>;
   onOpenView(view: View): void;
   emptyMessage?: string;
 }) {
-  const [expanded, setExpanded] = useState(false);
+  const [open, setOpen] = useState(Boolean(defaultOpen));
   const listId = useId();
   const files = useMemo(() => {
     const referenced = new Set<string>();
@@ -312,73 +317,84 @@ export function TurnFileChanges({ steps, artifacts, excludePaths, onOpenView, em
       if (step.artifactId) referenced.add(step.artifactId);
       for (const aid of step.artifactIds ?? []) referenced.add(aid);
     }
-    const linked = new Map(artifacts.filter((artifact) => artifact.file && referenced.has(artifact.id)).map((artifact) => [artifact.file, artifact]));
+    const linked = new Map<string, Artifact>();
+    const artifactByPath = new Map<string, Artifact>();
+    for (const artifact of artifacts) {
+      if (!artifact.file || artifact.workspaceApp) continue;
+      const normPath = normalizeOutputPath(artifact.file) ?? artifact.file;
+      artifactByPath.set(normPath, artifact);
+      if (referenced.has(artifact.id)) linked.set(normPath, artifact);
+    }
     return collectChangedPaths(steps, artifacts)
       .filter((path) => !excludePaths?.has(path))
       .map((path) => {
-      const artifact = linked.get(path);
-      const view: View = artifact ? { type: "artifact", id: artifact.id } : { type: "file", path };
-      const changes = fileChanges(steps, path);
-      const counts = changes.length && changes.every((change) => change.countable)
-        ? changes.map(({ before, after }) => recordedLineCounts(before, after))
-        : artifact?.fileCreated && steps.some((step) => step.role === "tool" && step.artifactId === artifact.id && step.toolCallId === artifact.sourceToolCallId)
-          ? [recordedLineCounts("", artifact.content)] : [];
-      const stats = counts.length && counts.every((count) => count !== null)
-        ? counts.reduce((total, count) => ({ add: total.add + count!.add, del: total.del + count!.del }), { add: 0, del: 0 }) : null;
-      return { path, view, stats };
-    });
-  }, [artifacts, steps, excludePaths]);
+        const normPath = normalizeOutputPath(path) ?? path;
+        const artifact = linked.get(normPath);
+        const statArtifact = artifact ?? artifactByPath.get(normPath);
+        const view: View = artifact ? { type: "artifact", id: artifact.id } : { type: "file", path };
+        const stats = computeFileChangeStats(steps, path, statArtifact, allMessages);
+        return { path, view, stats };
+      });
+  }, [artifacts, steps, allMessages, excludePaths]);
   if (!files.length) return emptyMessage ? <div className="panel-empty">{emptyMessage}</div> : null;
 
-  const visibleCount = 3;
-  const remaining = files.length - visibleCount;
-  const heading = `已编辑 ${files.length} 个文件`;
-  const visibleFiles = expanded ? files : files.slice(0, visibleCount);
-  const completeCounts = files.every((file) => file.stats);
+  const heading = `${files.length} ${files.length === 1 ? "file" : "files"} changed`;
+  const hasAnyStats = files.some((file) => file.stats !== null);
+  const completeCounts = files.every((file) => file.stats !== null);
   const total = files.reduce((sum, { stats }) => ({ add: sum.add + (stats?.add ?? 0), del: sum.del + (stats?.del ?? 0) }), { add: 0, del: 0 });
   const review = files.find((file) => file.stats) ?? files[0];
   return (
-    <section className="turn-files" aria-label={heading}>
+    <section className={`turn-files ${open ? "open" : ""}`} aria-label={heading}>
       <div className="turn-files-heading">
-        <span className="turn-files-mark"><IFileEdit width={18} height={18} aria-hidden="true" /></span>
-        <div className="turn-files-summary">
-          <strong>{heading}</strong>
-          {completeCounts ? <ChangeCount {...total} /> : <small>{files.some((file) => file.stats) ? "部分行数未记录" : "行数未记录"}</small>}
-        </div>
-        <button type="button" className="turn-files-review" onClick={() => onOpenView({ ...review.view, source: true })}>查看变更</button>
-      </div>
-      <ul id={listId} className="turn-files-list">
-        {visibleFiles.map(({ path, stats, view }) => (
-          <li key={path}>
-            <button type="button" className="turn-files-entry" title={path} onClick={() => onOpenView({ ...view, source: true })}>
-              <span className="ellipsis turn-files-path"><span>{path.slice(0, path.lastIndexOf("/") + 1)}</span>{path.split("/").at(-1)}</span>
-              {stats ? <ChangeCount {...stats} /> : <span className="turn-files-unmeasured" aria-label="行数未记录">—</span>}
-            </button>
-          </li>
-        ))}
-      </ul>
-      {remaining > 0 && (
-        <button type="button" className="turn-files-toggle" aria-controls={listId} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "收起文件" : `再显示 ${remaining} 个文件`}
-          <IChevron width={12} height={12} aria-hidden="true" />
+        <button
+          type="button"
+          className="turn-files-toggle-bar"
+          aria-controls={listId}
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span className="turn-files-title">{heading}</span>
+          {hasAnyStats && <ChangeCount {...total} partial={!completeCounts} />}
+          <IChevron width={13} height={13} className="turn-files-chev" aria-hidden="true" />
         </button>
+        <button type="button" className="turn-files-review" onClick={() => onOpenView({ ...review.view, source: true })}>
+          <IDiffDoc width={13} height={13} aria-hidden="true" />
+          <span>Review</span>
+        </button>
+      </div>
+      {open && (
+        <ul id={listId} className="turn-files-list">
+          {files.map(({ path, stats, view }) => {
+            const slash = path.lastIndexOf("/");
+            const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
+            const name = slash >= 0 ? path.slice(slash + 1) : path;
+            return (
+              <li key={path}>
+                <button type="button" className="turn-files-entry" title={path} onClick={() => onOpenView({ ...view, source: true })}>
+                  <FileExtBadge path={path} className="turn-files-ico" />
+                  <span className="ellipsis turn-files-path">
+                    {dir && <span className="turn-files-dir">{dir}</span>}
+                    <span className="turn-files-name">{name}</span>
+                  </span>
+                  {stats ? <ChangeCount {...stats} /> : <span className="turn-files-unmeasured" aria-label="行数未记录">—</span>}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </section>
   );
 }
 
-function ChangeCount({ add, del }: { add: number; del: number }) {
-  return <span className="turn-files-count" aria-label={`新增 ${add} 行，删除 ${del} 行`}>
-    <span className="oc-add">+{add}</span><span className="oc-del">−{del}</span>
+function ChangeCount({ add, del, partial }: { add: number; del: number; partial?: boolean }) {
+  return <span
+    className="turn-files-count"
+    aria-label={partial ? `已统计新增 ${add} 行，删除 ${del} 行（部分文件行数未记录）` : `新增 ${add} 行，删除 ${del} 行`}
+    title={partial ? "部分文件行数未记录" : undefined}
+  >
+    <span className="oc-add">+{add}</span><span className="oc-del">-{del}</span>
   </span>;
-}
-
-/** 超过差异算法的精确比较范围时，不展示估算的增删数。 */
-function recordedLineCounts(before: string, after: string) {
-  const a = before.replace(/\r\n/g, "\n");
-  const b = after.replace(/\r\n/g, "\n");
-  if (a.split("\n").length * b.split("\n").length > 4_000_000) return null;
-  return countDiff(diffLines(a, b));
 }
 
 /** 鼠标停在右上角文件按钮上时弹出的文件列表（只看文件，点一下直接打开） */

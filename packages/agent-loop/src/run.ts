@@ -1174,7 +1174,8 @@ function persistArtifact(
     if (prev?.file && reserve) reserve({ raw: prev.file });
     art.file = prev?.file ?? saveArtifactFile(ctx.workspace, session.id, art, reserve ?? (() => {}));
   }
-  if (art.file && !prev?.file) art.fileCreated = true;
+  // 同标题二次提交（如 lintHtml 后重交）会复用原文件路径，需延续 fileCreated 标记以免丢失新建基线。
+  if (art.file && (!prev?.file || prev.fileCreated)) art.fileCreated = true;
   if (art.file && prev?.file && art.kind === "markdown") {
     const { full } = resolvePath(ctx.workspace, art.file, "write");
     if (existsSync(full) && !replaceWorkspaceFile(full, Buffer.from(prev.content), Buffer.from(art.content))) {

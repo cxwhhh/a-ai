@@ -438,7 +438,7 @@ export function SettingsModal(props: {
                     <dt>数据与恢复</dt>
                     <dd>SQLite 保存账号、会话、设置和事件。工作区的内置写入、编辑工具记录检查点，续聊时可核验上次写入。Docker 使用 <code>a-ai-data</code> 数据卷。<br /><code>packages/storage/</code> · <code>packages/session/session-recovery/</code></dd>
                     <dt>学习笔记</dt>
-                    <dd><code>docs/journal/学习笔记.md</code></dd>
+                    <dd><code>docs/journal/学习笔记/</code></dd>
                   </dl></Section>
                 </div>
               )}

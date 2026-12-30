@@ -1,4 +1,4 @@
-import { IChart, ICode, IDoc, IFile, IFolder, IGlobe } from "./Icons";
+import { IChart, ICode, IDoc, IFile, IFolder, IGlobe, IImage, ITable } from "./Icons";
 import { extOf, type OutputItem } from "../../../../protocol/src/lib/outputs";
 
 export type Kind = OutputItem["icon"];
@@ -18,7 +18,7 @@ export function KindIcon({ kind, size = 16, tile, className = "" }: { kind: Kind
   );
 }
 
-const EXT_BADGES: Record<string, { text: string; tone: string }> = {
+const EXT_BADGES: Record<string, { text?: string; icon?: "image" | "chart" | "doc" | "table"; tone: string }> = {
   ts: { text: "TS", tone: "ts" },
   mts: { text: "TS", tone: "ts" },
   cts: { text: "TS", tone: "ts" },
@@ -37,23 +37,42 @@ const EXT_BADGES: Record<string, { text: string; tone: string }> = {
   html: { text: "<>", tone: "html" },
   htm: { text: "<>", tone: "html" },
   xml: { text: "<>", tone: "html" },
-  svg: { text: "<>", tone: "html" },
-  py: { text: "PY", tone: "ts" },
+  py: { text: "PY", tone: "py" },
   sh: { text: "$_", tone: "sh" },
   bash: { text: "$_", tone: "sh" },
   zsh: { text: "$_", tone: "sh" },
-  sql: { text: "SQL", tone: "muted" },
-  yaml: { text: "YML", tone: "muted" },
-  yml: { text: "YML", tone: "muted" },
-  toml: { text: "TOM", tone: "muted" },
-  go: { text: "GO", tone: "md" },
+  sql: { text: "SQL", tone: "sql" },
+  yaml: { text: "YML", tone: "cfg" },
+  yml: { text: "YML", tone: "cfg" },
+  toml: { text: "TOM", tone: "cfg" },
+  go: { text: "GO", tone: "sql" },
   rs: { text: "RS", tone: "html" },
   java: { text: "JV", tone: "html" },
   c: { text: "C", tone: "ts" },
   cpp: { text: "C+", tone: "ts" },
+  svg: { icon: "chart", tone: "img" },
+  png: { icon: "image", tone: "img" },
+  jpg: { icon: "image", tone: "img" },
+  jpeg: { icon: "image", tone: "img" },
+  gif: { icon: "image", tone: "img" },
+  webp: { icon: "image", tone: "img" },
+  avif: { icon: "image", tone: "img" },
+  docx: { icon: "doc", tone: "doc" },
+  pdf: { icon: "doc", tone: "doc" },
+  txt: { icon: "doc", tone: "doc" },
+  csv: { icon: "doc", tone: "doc" },
+  pptx: { icon: "doc", tone: "doc" },
+  xlsx: { icon: "table", tone: "sh" },
 };
 
-/** 紧凑文件扩展名彩色微徽标（如 TS / JS / M↓ / {} / <>），用于变更手风琴、面包屑与页签头。 */
+const BADGE_ICONS = {
+  image: IImage,
+  chart: IChart,
+  doc: IDoc,
+  table: ITable,
+};
+
+/** 紧凑文件扩展名彩色微徽标（如 TS / JS / M↓ / {} / <> 或彩色文档/图片图标），用于变更手风琴、面包屑与页签头。 */
 export function FileExtBadge({ path, className = "" }: { path: string; className?: string }) {
   const ext = extOf(path);
   const badge = EXT_BADGES[ext];
@@ -61,6 +80,14 @@ export function FileExtBadge({ path, className = "" }: { path: string; className
     return (
       <span className={`file-ext-badge is-file ${className}`} aria-hidden>
         <IFile width={13} height={13} />
+      </span>
+    );
+  }
+  if (badge.icon) {
+    const Icon = BADGE_ICONS[badge.icon];
+    return (
+      <span className={`file-ext-badge tone-${badge.tone} ${className}`} aria-hidden>
+        <Icon width={13} height={13} />
       </span>
     );
   }

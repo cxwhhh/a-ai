@@ -6,7 +6,9 @@ import type { AgentQueueItem, Artifact, Project, SessionMeta, StoredMessage } fr
 import { PLAN_MARK } from "../../../../protocol/src/plan";
 import { Markdown } from "./Markdown";
 import { resolveFileName } from "../../lib/file-chips";
-import { Trace } from "../trace/Trace";
+import { filesUrl } from "../../lib/client";
+import { Trace, TurnProcess } from "../trace/Trace";
+import { buildTurnSegments } from "../trace/trace-helpers";
 import { SessionTrace } from "../trace/SessionTrace";
 import { SubagentTasks } from "../subagent/SubagentTasks";
 import { AskCard, findAsk } from "./AskCard";
@@ -151,10 +153,24 @@ export function ChatPane(props: {
   const latest = useRef(props);
   latest.current = props;
   const openName = useCallback((name: string) => {
-    const { messages, artifacts, onOpenArtifact, onOpenFile } = latest.current;
+    const { messages, artifacts, sessionId, onOpenArtifact, onOpenFile } = latest.current;
     const v = resolveFileName(name, messages, artifacts);
-    if (v.type === "artifact") onOpenArtifact(v.id);
-    else onOpenFile(v.path);
+    if (v.type === "artifact") {
+      onOpenArtifact(v.id);
+      return;
+    }
+    if (/[\\/]/.test(name) || v.path.includes("/") || !sessionId) {
+      onOpenFile(v.path);
+      return;
+    }
+    // 裸文件名未在历史记录中解析出子目录时，向服务端有界定位工作区内的唯一真实路径。
+    void fetch(filesUrl(sessionId, { path: v.path, locate: "1" }), { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { found?: boolean; path?: string } | null) => {
+        if (data?.found && typeof data.path === "string" && data.path) onOpenFile(data.path);
+        else onOpenFile(v.path);
+      })
+      .catch(() => onOpenFile(v.path));
   }, []);
   const handleOpenThread = useCallback((ref: InlineThreadRef) => {
     const { onOpenSubagent, onOpenAgentsPanel } = latest.current;
@@ -540,7 +556,10 @@ export function ChatPane(props: {
               const threadRefsProp = turnThreadRefs.length ? turnThreadRefs : undefined;
               const openThreadProp = turnThreadRefs.length ? handleOpenThread : undefined;
               const deliverables = isProjectChat && !live ? extractTurnDeliverables(t.steps, props.artifacts) : [];
-              const hasTrace = live || t.steps.some((s) => s.reasoning || s.toolCalls?.length || s.content.trimStart().startsWith(PLAN_MARK));
+              const segments = buildTurnSegments(t.steps, live);
+              const lastSeg = segments.length > 0 ? segments[segments.length - 1] : null;
+              const finalSeg = lastSeg && lastSeg.kind === "text" && lastSeg.isFinal ? lastSeg : null;
+              const processSegments = finalSeg ? segments.slice(0, -1) : segments;
               const ask = live ? null : findAsk(t.steps); // 这一轮以 ask_user 结束：显示提问卡片
               return (
                 <section key={t.user?.id ?? i} className="turn" data-turn-id={t.user?.id ?? String(i)}>
@@ -560,41 +579,66 @@ export function ChatPane(props: {
                     ) : (
                       <UserMsg content={t.user.content} disabled={streaming || !!props.archived || !!props.embedded} onEdit={() => setEditing(t.user!.id)} onOpenFile={props.onOpenFile} />
                     ))}
-                  {(hasTrace || answer || briefs.length > 0 || deliverables.length > 0) && (
+                  {(processSegments.length > 0 || finalSeg || deliverables.length > 0) && (
                     <div className="msg assistant">
-                      {hasTrace && (
-                        <Trace
-                          sessionId={props.sessionId}
-                          steps={t.steps}
-                          live={live}
+                      {processSegments.length > 0 && (
+                        <TurnProcess
+                          allSteps={t.steps}
+                          turnLive={live}
+                          singleLiveTrace={Boolean(live && processSegments.length === 1 && processSegments[0].kind === "trace")}
                           startedAt={t.user?.createdAt}
-                          running={props.running}
-                          artifacts={props.artifacts}
-                          hiddenSayIds={briefIds}
-                          onOpenArtifact={props.onOpenArtifact}
-                          onOpenFile={props.onOpenFile}
-                        />
+                        >
+                          {processSegments.map((seg, segIdx) => {
+                            if (seg.kind === "trace") {
+                              return (
+                                <Trace
+                                  key={seg.id}
+                                  sessionId={props.sessionId}
+                                  steps={seg.steps}
+                                  showSteps={false}
+                                  hideSay
+                                  live={seg.live}
+                                  startedAt={segIdx === 0 ? t.user?.createdAt : undefined}
+                                  running={props.running}
+                                  artifacts={props.artifacts}
+                                  hiddenSayIds={briefIds}
+                                  onOpenArtifact={props.onOpenArtifact}
+                                  onOpenFile={props.onOpenFile}
+                                />
+                              );
+                            }
+                            const isBrief = Boolean(briefIds?.has(seg.id) || briefs.some((b) => b.id === seg.id));
+                            return (
+                              <div
+                                key={seg.id}
+                                className={`answer turn-narration${isBrief ? " dispatch-brief-text" : ""}`}
+                              >
+                                <Markdown
+                                  text={seg.text}
+                                  onOpenFile={openName}
+                                  threadRefs={threadRefsProp}
+                                  onOpenThread={openThreadProp}
+                                />
+                                {seg.live && (
+                                  <span className="answer-spinner">
+                                    <RingSpinner size={18} label="正在输出" />
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </TurnProcess>
                       )}
-                      {briefs.map((brief) => (
-                        <div key={brief.id} className="answer dispatch-brief-text">
+                      {finalSeg && (
+                        <div key={finalSeg.id} className="answer">
                           <Markdown
-                            text={brief.content}
-                            onOpenFile={openName}
-                            threadRefs={threadRefsProp}
-                            onOpenThread={openThreadProp}
-                          />
-                        </div>
-                      ))}
-                      {answer && (
-                        <div className="answer">
-                          <Markdown
-                            text={answer}
+                            text={finalSeg.text}
                             onOpenFile={openName}
                             threadRefs={threadRefsProp}
                             onOpenThread={openThreadProp}
                           />
                           {/* 回答仍在输出时，在末尾显示稍大的运行圆环。 */}
-                          {live && (
+                          {finalSeg.live && (
                             <span className="answer-spinner">
                               <RingSpinner size={18} label="正在输出" />
                             </span>
@@ -608,6 +652,7 @@ export function ChatPane(props: {
                         <TurnFileChanges
                           steps={t.steps}
                           artifacts={props.artifacts}
+                          allMessages={props.messages}
                           excludePaths={isProjectChat && deliverables.length > 0
                             ? new Set(deliverables.map((a) => a.file).filter((f): f is string => Boolean(f)))
                             : undefined}

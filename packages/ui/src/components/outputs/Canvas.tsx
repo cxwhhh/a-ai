@@ -1,19 +1,20 @@
 "use client";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { Artifact, StoredMessage } from "../../../../protocol/src/lib/shared";
 import { fileChanges, originalOf } from "../../lib/diff";
-import { artifactExt, extOf, iconForExt, type View } from "../../../../protocol/src/lib/outputs";
+import { artifactExt, extOf, iconForExt, normalizeOutputPath, type View } from "../../../../protocol/src/lib/outputs";
 import { FileExtBadge, KindIcon } from "../shared/KindIcon";
 import { Markdown } from "../chat/Markdown";
 import { WorkspaceAppCanvas } from "./WorkspaceAppCanvas";
-import { CodeLines, FileBody, fmtSize, useFile } from "./FileDrawer";
+import { CodeLines, FileBody, fmtSize, join, useFile } from "./FileDrawer";
 import { SvgFrame } from "../shared/SvgFrame";
 import { FileDiff, diffStat } from "../chat/Code";
-import { ICheck, IChevron, IClock, ICopy, IDownload, IFolder, IRetry, IX } from "../shared/Icons";
+import { ICheck, IChevron, ICode, ICopy, IDiffDoc, IDownload, IEye, IFolder, IRetry, ISearch, IX } from "../shared/Icons";
 import { api, filesUrl } from "../../lib/client";
 import { FileTree } from "./FileTree";
 import { resolveCanvasModes, type CanvasMode } from "../workspace/workbench-fsm";
+import { cx } from "../../utils/cx";
 import "./Canvas.css";
 
 /**
@@ -50,11 +51,16 @@ export function Canvas(props: {
   const refreshFiles = () => setRefresh((count) => count + 1);
   const treeId = useId();
 
-  // 文件在本次对话里的改动（edit_file / write_file）
-  const changes = useMemo(() => (view.type === "file" ? fileChanges(props.messages, view.path) : []), [view, props.messages]);
-  const viewKey = JSON.stringify(view);
-
   const selectedArtifact = view.type === "artifact" ? props.artifacts.find((a) => a.id === view.id) : undefined;
+  const fileArtifact = view.type === "file"
+    ? props.artifacts.find((a) => !a.workspaceApp && a.file && (normalizeOutputPath(a.file) ?? a.file) === (normalizeOutputPath(view.path) ?? view.path))
+    : selectedArtifact;
+  // 文件在本次对话里的改动（write_file / create_artifact / edit_file）
+  const changes = useMemo(
+    () => (view.type === "file" ? fileChanges(props.messages, view.path, fileArtifact) : []),
+    [view, props.messages, fileArtifact],
+  );
+  const viewKey = JSON.stringify(view);
   // Markdown 产出的聊天快照还能用于回看，右侧可编辑视图以工作区文件为准。
   const sourcePath = view.type === "file" ? view.path : selectedArtifact?.file ?? "";
   const { res: fileRes, setRes: setFileRes, reload } = useFile(props.sessionId, sourcePath, refreshKey, props.splitSource);
@@ -209,35 +215,26 @@ export function Canvas(props: {
         ? <FileDiff before="" after={createdAfter} lang={filePath} />
         : <div className="view-empty">当前文件暂无可对比的改动记录。</div>;
 
-  const breadcrumbPath = view.type === "file" ? view.path : artifact?.file ?? "";
-  const crumbParts = breadcrumbPath && breadcrumbPath !== "." ? breadcrumbPath.split("/").filter(Boolean) : [];
-  const crumbName = crumbParts.length ? crumbParts[crumbParts.length - 1] : title;
-  const crumbDirs = crumbParts.length > 1 ? crumbParts.slice(0, -1) : [];
+  const rawBreadcrumb = view.type === "file" ? view.path : artifact?.file ?? "";
+  const breadcrumbPath = rawBreadcrumb === "." ? "." : (normalizeOutputPath(rawBreadcrumb) ?? rawBreadcrumb);
   const openTreeFile = (path: string) => {
-    if (view.type === "file" && path === view.path) refreshFiles();
-    else props.onOpenFile(path);
+    const normalized = path === "." ? "." : (normalizeOutputPath(path) ?? path);
+    if (view.type === "file" && normalized === view.path) refreshFiles();
+    else props.onOpenFile(normalized);
   };
 
   return (
     <section className="viewer">
       <div className={props.embeddedInTab ? "viewer-subbar" : "viewer-head"}>
         {props.embeddedInTab && (
-          <div className="viewer-breadcrumb" title={breadcrumbPath || title}>
-            {crumbDirs.map((seg, idx) => {
-              const dir = crumbDirs.slice(0, idx + 1).join("/");
-              return (
-                <span key={dir} className="viewer-crumb-seg">
-                  <button type="button" className="viewer-crumb-link ellipsis" title={dir} aria-label={`打开目录 ${dir}`}
-                    onClick={() => props.onOpenFile(dir)}>{seg}</button>
-                  <span className="viewer-crumb-sep" aria-hidden>›</span>
-                </span>
-              );
-            })}
-            <span className="viewer-crumb-file">
-              {isDir ? <IFolder width={14} height={14} aria-hidden /> : breadcrumbPath && breadcrumbPath !== "." && <FileExtBadge path={breadcrumbPath} />}
-              <span className="viewer-crumb-name ellipsis">{crumbName}</span>
-            </span>
-          </div>
+          <BreadcrumbNav
+            sessionId={props.sessionId}
+            path={breadcrumbPath}
+            fallbackTitle={title}
+            isDir={isDir}
+            refreshKey={refreshKey}
+            onOpenFile={props.onOpenFile}
+          />
         )}
         {!props.embeddedInTab && <>
           {props.onBack && (
@@ -263,37 +260,21 @@ export function Canvas(props: {
         {!split && modes.length > 1 && (
           <div className="seg text canvas-mode-seg" role="tablist" aria-label="查看模式">
             {modes.includes("preview") && (
-              <button type="button" role="tab" aria-selected={mode === "preview"} className={mode === "preview" ? "on" : ""} onClick={() => selectMode("preview")}>
-                预览
+              <button type="button" role="tab" aria-selected={mode === "preview"} aria-label="预览" title="预览" className={mode === "preview" ? "on" : ""} onClick={() => selectMode("preview")}>
+                <IEye width={15} height={15} aria-hidden />
               </button>
             )}
             {modes.includes("source") && (
-              <button type="button" role="tab" aria-selected={mode === "source"} className={mode === "source" ? "on" : ""} onClick={() => selectMode("source")}>
-                源码
+              <button type="button" role="tab" aria-selected={mode === "source"} aria-label="源码" title="源码" className={mode === "source" ? "on" : ""} onClick={() => selectMode("source")}>
+                <ICode width={15} height={15} aria-hidden />
               </button>
             )}
             {modes.includes("diff") && (
-              <button type="button" role="tab" aria-selected={mode === "diff"} className={mode === "diff" ? "on" : ""} onClick={() => selectMode("diff")} title="查看本次改动差异">
-                改动
-                {total && (
-                  <span className="tab-stat">
-                    <b className="add">+{total.add}</b>
-                    <b className="del">-{total.del}</b>
-                  </span>
-                )}
+              <button type="button" role="tab" aria-selected={mode === "diff"} aria-label="改动" title={total ? `改动 (+${total.add} -${total.del})` : "改动"} className={mode === "diff" ? "on" : ""} onClick={() => selectMode("diff")}>
+                <IDiffDoc width={15} height={15} aria-hidden />
               </button>
             )}
           </div>
-        )}
-        {props.embeddedInTab && sourcePath && (
-          <button type="button" className="icon-btn" onClick={refreshFiles} title="刷新文件" aria-label="刷新文件">
-            <IRetry width={14} height={14} />
-          </button>
-        )}
-        {props.onLocateTurn && (
-          <button type="button" className="icon-btn" onClick={props.onLocateTurn} title="定位到生成轮次" aria-label="定位到生成轮次">
-            <IClock width={15} height={15} />
-          </button>
         )}
         {file?.type === "file" && file.binary && (
           <a className="icon-btn" href={filesUrl(props.sessionId, { path: file.path, download: "1" })} download title="下载">
@@ -430,4 +411,200 @@ function ArtifactVersionDiff({ sessionId, artifact, lang }: { sessionId: string;
 
 function safeName(s: string) {
   return s.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 60) || "artifact";
+}
+
+/**
+ * 交互式 IDE 面包屑路径定位器：
+ * - 始终以「工作区」为根节点，点击任意路径段弹出目录选择器（不离开当前文件页签即可逐级下钻、返回上级并一键切换同级文件）。
+ * - 点击当前文件名直接列出其父目录下的兄弟文件并高亮当前项。
+ */
+function BreadcrumbNav({ sessionId, path, fallbackTitle, isDir, refreshKey, onOpenFile }: {
+  sessionId: string;
+  path: string;
+  fallbackTitle: string;
+  isDir: boolean;
+  refreshKey: string;
+  onOpenFile(path: string): void;
+}) {
+  const [menu, setMenu] = useState<{ key: string; dir: string } | null>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) setMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenu(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menu]);
+
+  const parts = path && path !== "." ? path.split("/").filter(Boolean) : [];
+  const dirs = parts.length > 1 ? parts.slice(0, -1) : [];
+  const leafName = parts.length ? parts[parts.length - 1] : (path === "." ? "" : fallbackTitle);
+  const parentDir = dirs.length ? dirs.join("/") : ".";
+  const toggleMenu = (key: string, dir: string) => setMenu((prev) => (prev?.key === key ? null : { key, dir }));
+
+  return (
+    <div className="viewer-crumb-wrap" ref={wrapRef}>
+      <nav className="viewer-breadcrumb" aria-label="文件路径导航" title={path || fallbackTitle}>
+        <span className="viewer-crumb-seg">
+          <button
+            type="button"
+            className={cx("viewer-crumb-btn", menu?.key === "root" && "open")}
+            aria-expanded={menu?.key === "root"}
+            onClick={() => toggleMenu("root", ".")}
+          >
+            <IFolder width={13} height={13} aria-hidden />
+            <span>工作区</span>
+          </button>
+        </span>
+        {dirs.map((seg, idx) => {
+          const dir = dirs.slice(0, idx + 1).join("/");
+          const key = `dir:${dir}`;
+          return (
+            <span key={dir} className="viewer-crumb-seg">
+              <span className="viewer-crumb-sep" aria-hidden>›</span>
+              <button
+                type="button"
+                className={cx("viewer-crumb-btn ellipsis", menu?.key === key && "open")}
+                title={dir}
+                aria-expanded={menu?.key === key}
+                onClick={() => toggleMenu(key, dir)}
+              >
+                {seg}
+              </button>
+            </span>
+          );
+        })}
+        {leafName && (
+          <span className="viewer-crumb-seg viewer-crumb-leaf">
+            <span className="viewer-crumb-sep" aria-hidden>›</span>
+            <button
+              type="button"
+              className={cx("viewer-crumb-btn viewer-crumb-file", menu?.key === "leaf" && "open")}
+              title={path || fallbackTitle}
+              aria-expanded={menu?.key === "leaf"}
+              onClick={() => toggleMenu("leaf", isDir && path ? path : parentDir)}
+            >
+              {isDir ? <IFolder width={13} height={13} aria-hidden /> : path && path !== "." && <FileExtBadge path={path} />}
+              <span className="viewer-crumb-name ellipsis">{leafName}</span>
+            </button>
+          </span>
+        )}
+      </nav>
+
+      {menu && sessionId && (
+        <BreadcrumbMenu
+          sessionId={sessionId}
+          initialDir={menu.dir}
+          activePath={path}
+          refreshKey={refreshKey}
+          onSelectFile={(target) => {
+            setMenu(null);
+            onOpenFile(target);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function BreadcrumbMenu({ sessionId, initialDir, activePath, refreshKey, onSelectFile }: {
+  sessionId: string;
+  initialDir: string;
+  activePath: string;
+  refreshKey: string;
+  onSelectFile(path: string): void;
+}) {
+  const [browseDir, setBrowseDir] = useState(initialDir);
+  const [filter, setFilter] = useState("");
+  useEffect(() => {
+    setBrowseDir(initialDir);
+    setFilter("");
+  }, [initialDir]);
+
+  const { res } = useFile(sessionId, browseDir, refreshKey, true, false);
+  const items = res && "type" in res && res.type === "dir" ? res.items : [];
+  const kw = filter.trim().toLowerCase();
+  const visible = kw ? items.filter((it) => it.name.toLowerCase().includes(kw)) : items;
+  const parent = browseDir.includes("/") ? browseDir.slice(0, browseDir.lastIndexOf("/")) : ".";
+
+  return (
+    <div className="viewer-crumb-pop" role="menu" aria-label="浏览工作区路径">
+      <div className="viewer-crumb-pop-head">
+        {browseDir !== "." && (
+          <button
+            type="button"
+            className="viewer-crumb-pop-up"
+            title="返回上级目录"
+            aria-label="返回上级目录"
+            onClick={() => { setBrowseDir(parent); setFilter(""); }}
+          >
+            <IChevron width={12} height={12} style={{ transform: "rotate(180deg)" }} aria-hidden />
+          </button>
+        )}
+        <span className="viewer-crumb-pop-dir ellipsis mono" title={browseDir === "." ? "工作区根目录" : browseDir}>
+          {browseDir === "." ? "工作区" : browseDir}
+        </span>
+      </div>
+      {items.length > 6 && (
+        <div className="viewer-crumb-pop-filter">
+          <ISearch width={12} height={12} aria-hidden />
+          <input
+            type="text"
+            placeholder="筛选文件或目录…"
+            value={filter}
+            aria-label="筛选路径项"
+            onChange={(e) => setFilter(e.target.value)}
+            autoFocus
+          />
+        </div>
+      )}
+      <div className="viewer-crumb-pop-list">
+        {!res ? (
+          <div className="viewer-crumb-pop-empty">读取中…</div>
+        ) : "error" in res ? (
+          <div className="viewer-crumb-pop-empty">{res.error}</div>
+        ) : visible.length === 0 ? (
+          <div className="viewer-crumb-pop-empty">{kw ? "无匹配项" : "空目录"}</div>
+        ) : (
+          visible.map((entry) => {
+            const target = join(browseDir, entry.name);
+            const active = target === activePath;
+            return (
+              <button
+                key={target}
+                type="button"
+                role="menuitem"
+                className={cx("viewer-crumb-pop-item", active && "active")}
+                onClick={() => {
+                  if (entry.dir) {
+                    setBrowseDir(target);
+                    setFilter("");
+                  } else {
+                    onSelectFile(target);
+                  }
+                }}
+              >
+                {entry.dir ? <KindIcon kind="folder" size={14} /> : <FileExtBadge path={target} />}
+                <span className="ellipsis">{entry.name}</span>
+                {entry.dir ? (
+                  <IChevron className="viewer-crumb-pop-chev" width={12} height={12} aria-hidden />
+                ) : active ? (
+                  <ICheck className="viewer-crumb-pop-chev" width={12} height={12} aria-hidden />
+                ) : null}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
 }

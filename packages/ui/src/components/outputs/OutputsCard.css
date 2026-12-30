@@ -101,44 +101,48 @@
 .right .viewer { min-width: 280px; }
 .panel.oc { padding: 6px 6px 4px; }
 
-/* 变更概览沿用 A.ai 的边框、表面和差异配色，文件名与行数分别对齐。 */
+/* 变更概览：默认紧凑单行条（X files changed +add -del > | Review），点击展开文件明细。 */
 .turn-files {
   min-width: 0; overflow: hidden;
-  border: 1px solid var(--edge); border-radius: 12px; background: var(--surface);
+  border: 1px solid var(--edge); border-radius: 10px; background: var(--surface);
   font-size: 13px; color: var(--fg);
 }
 .turn-files-heading {
-  display: flex; align-items: center; gap: 10px; padding: 11px 14px;
-  background: var(--surface-2); border-bottom: 1px solid var(--edge);
+  display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 4px 6px 4px 12px;
+  background: var(--surface-2);
 }
-.turn-files-mark {
-  display: grid; place-items: center; flex: none; width: 33px; height: 33px;
-  background: var(--soft); color: var(--fg-2); border-radius: 8px;
+.turn-files.open .turn-files-heading { border-bottom: 1px solid var(--edge); }
+.turn-files-toggle-bar {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 28px;
+  padding: 2px 0; text-align: start; color: var(--fg-2);
 }
-.turn-files-summary { flex: 1; min-width: 0; display: grid; justify-items: start; gap: 2px; }
-.turn-files-summary strong { font-weight: 560; }
-.turn-files-summary small { color: var(--fg-2); }
+.turn-files-toggle-bar:hover .turn-files-title,
+.turn-files-toggle-bar:hover .turn-files-chev { color: var(--fg); }
+.turn-files-title { font-weight: 500; color: var(--fg-2); white-space: nowrap; }
+.turn-files-chev { flex: none; color: var(--fg-3); transition: transform 0.15s ease; }
+.turn-files.open .turn-files-chev { transform: rotate(90deg); }
 .turn-files-review {
-  flex: none; border: 1px solid var(--edge); border-radius: 7px;
-  padding: 5px 9px; font-size: 12px; background: var(--surface);
+  flex: none; display: inline-flex; align-items: center; gap: 5px; height: 26px;
+  padding: 0 9px; border: 1px solid var(--edge); border-radius: 7px;
+  font-size: 12px; font-weight: 500; color: var(--fg-2); background: var(--surface);
 }
+.turn-files-review:hover { background: var(--hover); color: var(--fg); }
 .turn-files-list { margin: 0; padding: 0; list-style: none; }
 .turn-files-entry {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 34px;
-  padding: 6px 14px; text-align: start;
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px;
+  padding: 5px 12px; text-align: start;
 }
 .turn-files-list li + li { border-top: 1px solid var(--edge); }
+.turn-files-ico { flex: none; }
 .turn-files-path { flex: 1; min-width: 0; }
-.turn-files-path > span, .turn-files-unmeasured { color: var(--fg-2); }
-.turn-files-count { flex: none; display: inline-flex; gap: 6px; font-variant-numeric: tabular-nums; }
-.turn-files-toggle {
-  display: inline-flex; align-items: center; gap: 5px; margin: 4px 8px;
-  padding: 5px 6px; border-radius: 6px; color: var(--fg-2);
+.turn-files-dir, .turn-files-unmeasured { color: var(--fg-3); }
+.turn-files-name { color: var(--fg); }
+.turn-files-count {
+  flex: none; display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12.5px; font-weight: 500; font-variant-numeric: tabular-nums;
 }
-.turn-files-toggle svg { transform: rotate(90deg); }
-.turn-files-toggle[aria-expanded="true"] svg { transform: rotate(-90deg); }
-.turn-files :is(.turn-files-entry, .turn-files-toggle, .turn-files-review):hover { background: var(--hover); }
-.turn-files :is(.turn-files-entry, .turn-files-toggle, .turn-files-review):focus-visible { outline-offset: -2px; }
+.turn-files-entry:hover { background: var(--hover); }
+.turn-files :is(.turn-files-entry, .turn-files-toggle-bar, .turn-files-review):focus-visible { outline-offset: -2px; }
 
 /* 顶部：状态点 + 状态 + 摘要 + 关闭 */
 .oc-head { display: flex; align-items: center; gap: 10px; padding: 6px 2px 8px 10px; }
